@@ -1145,9 +1145,12 @@ export function collectDiff({ save = false } = {}) {
   const previous = raw?.state && typeof raw.state === 'object' ? raw : null
   const migrate = previous && !previous.redactedHooks
   if (migrate) {
-    // Old keys may end mid-credential. Rebase only the inventories derived from commands.
+    // Old hook keys may end mid-credential. Keep directory baselines even if a hook now names the same app.
     previous.state.hooks = state.hooks
-    previous.state.apps = state.apps
+    previous.state.apps = Object.fromEntries([
+      ...Object.entries(state.apps).filter(([, app]) => !app.dirs.length),
+      ...Object.entries(previous.state.apps || {}).filter(([, app]) => app?.dirs?.length),
+    ])
   }
 
   const rows = []
