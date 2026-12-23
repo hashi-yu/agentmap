@@ -525,11 +525,11 @@ def real_scenario(cols, rows):
         a.key(ESC)
 
         failed, opened = [], 0
-        for c in ('agents', 'hooks', 'apps', 'plugins', 'mcp', 'files', 'worktrees', 'skills'):
+        for c in ('agents', 'hooks', 'apps', 'plugins', 'mcp', 'files', 'worktrees', 'memory', 'skills'):
             a.goto('cat:' + c)
             a.key(SPACE); opened += 1; a.explained() or failed.append(c); a.keys(SPACE, ENTER)
             for i in range(a.st['items']):
-                if c != 'skills' or i % 9 == 0:
+                if c not in ('skills', 'memory') or i % 9 == 0:
                     a.key(SPACE); opened += 1; a.explained() or failed.append(a.st['sel']); a.key(ESC)
                     a.key(ENTER); a.key(LEFT)
                 elif cols == 80:  # every description is laid out at least once on its own page
@@ -602,7 +602,7 @@ def real_upgrades(cols, rows):
         # scope
         a.key(TAB); top = a.text()
         ok('Tab shows this project and says so', a.st['scope'] == 'repo' and f'agentmap  ·  This project: {name}' in top and 'Tab all Mac' in foot(), top)
-        ok('categories without anything of this project say so calmly', 'Uses global settings only' in top and len(re.findall(r'^\s+(?:> )?(?:AI Tools|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files)\b', top, re.M)) == 8, top)
+        ok('categories without anything of this project say so calmly', 'Uses global settings only' in top and len(re.findall(r'^\s+(?:> )?(?:AI Tools|Chat Memory|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files)\b', top, re.M)) == 9, top)
         ok('findings about other places are gone', not re.search('Codex loads|deleted folder|see \\d+ skill', top))
         snapshot(a, '2-top-this-project')
         repo_cfgs = [p for p in ('CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.mcp.json', '.claude/settings.json', '.claude/settings.local.json', '.codex/config.toml') if os.path.exists(os.path.join(REPO, p))]
@@ -728,6 +728,7 @@ def finding_ids(a):
 def real_sizes(cols, rows):
     with App(cols, rows) as a:
         a.ready().keys(SPACE, DOWN, ENTER, SPACE, PGDN, ESC, ESC).goto('cat:files').keys(ENTER, ENTER, PGDN, PGUP, SPACE)
+        a.keys(ESC, ESC, ESC).goto('cat:memory').keys(ENTER, SPACE, SPACE, DOWN, SPACE, SPACE, ENTER, SPACE, SPACE, ENTER, ESC, ESC, PGDN)
         code = a.finish()
         v = a.verdicts(f'{cols}x{rows}')
         return {f'{cols}x{rows}: no width errors, layout rules hold, clean exit{"" if all(v.values()) else "  " + str([k for k in v if not v[k]])}': code == 0 and all(v.values())}, a.screens, a.summaries
@@ -920,9 +921,9 @@ def fingerprint(root):
     return out
 
 
-PAGE_KINDS = {'top', 'cat', 'list', 'agent', 'skill', 'hook', 'app', 'plugin', 'mcp', 'wt', 'file'}
+PAGE_KINDS = {'top', 'cat', 'list', 'agent', 'skill', 'hook', 'app', 'plugin', 'mcp', 'wt', 'file', 'memory'}
 FINDING_KINDS = {'secret', 'codex', 'changes', 'claude-missing', 'hook', 'folders', 'plugins', 'shortcut'}
-CATEGORIES = {'agents', 'skills', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees', 'files'}
+CATEGORIES = {'agents', 'memory', 'skills', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees', 'files'}
 
 
 def mock_walk(cols, rows):
@@ -1169,6 +1170,83 @@ def linked_skills(cols, rows):
     return out, {}, {}
 
 
+def chat_memory(cols, rows):
+    """What fills a chat at its start: sizes looked up on disk and in `agentmap bloat`, not asked of the screen."""
+    tag, out = f'chat memory {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-memory-{cols}'))
+    at = lambda rel: os.path.join(home, rel)
+    for i, n in ((1, 'big'), (2, 'small')):
+        write(at(f'.agents/skills/{n}/SKILL.md'), f'---\nname: {n}\ndescription: {"word " * (900 // i)}end.\n---\nBody.\n')
+    write(os.path.join(tmp, 'agentmap-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': ['auto-one', 'big', 'demo', 'manual-0', 'manual-1']}))
+    write(at('projects/app/AGENTS.md'), 'Read the notes.\n' * 150)
+    os.makedirs(at('.agents/skills/locked')); os.symlink('../../../.codex/auth.json', at('.agents/skills/locked/SKILL.md'))
+    app, before, calls = at('projects/app'), fingerprint(home), codex_calls()
+    size = lambda b: f'{b / 1000:.1f} KB' if b >= 1000 else f'{b} byte' + 's' * (b != 1)
+    listing = lambda: [re.sub(r'\s+', ' ', l).strip().removeprefix('> ') for l in a.list_rows() if l.strip()]
+    bar = lambda l: l.count('━')
+
+    # the command, with a Codex of its own that gives the same answer
+    stub = os.path.join(TMP, 'memory-bin'); write(os.path.join(stub, 'codex'), '#!/bin/sh\n' + ''.join(f"echo '- {n}: x (file: r0/a) '\n" for n in ('auto-one', 'big', 'demo', 'manual-0', 'manual-1')), 0o755)
+    rows_ = json.loads(subprocess.run(['node', CLI, 'bloat', '--json'], capture_output=True, text=True, check=True, cwd=app, env=dict(CLEAN_ENV, HOME=home, TMPDIR=tmp, PATH=stub + ':' + os.environ['PATH'])).stdout)
+    told = {r['path']: r['bytes'] for r in rows_ if r['bytes']}
+    real = {k: v for k, v in told.items() if k.endswith('.md')}
+    ok('the command measured what is on disk', real and all(os.path.getsize(p.replace('~', home, 1)) == b for p, b in real.items()), real)
+
+    def walk_rows():
+        got, last = [], None
+        while a.st['sel'] != last:
+            last = a.st['sel']
+            got.append((last, re.sub(r'\s+', ' ', next(l for l in a.list_rows() if l.startswith('  > '))).strip()[2:])); a.key(DOWN)
+        return got
+
+    for color, env in (('colour', None), ('NO_COLOR', {'NO_COLOR': '1'})):
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env) as a:
+            a.ready().goto('cat:memory')
+            ok(f'{color}: the first screen gives the total', re.search(r'Chat Memory +up to \d+\.\d KB', a.text()), a.text())
+            a.key(ENTER); snapshot(a, f'memory-{color}'); first = listing()
+            heads = [h for h in ('By kind', 'Biggest first', 'Linked, not confirmed to load', 'Size not measured') if any(l.startswith(h) for l in first)]
+            ok(f'{color}: kinds first, then the biggest', heads[:2] == ['By kind', 'Biggest first'], first)
+            got = walk_rows(); ids = [i for i, _ in got]; text = dict(got)
+            ok(f'{color}: every row is listed once', len(ids) == len(set(ids)), ids)
+            kinds, items = [i for i in ids if i.startswith('memory:')], [i for i in ids if not i.startswith('memory:')]
+            ok(f'{color}: the 3 kinds', sorted(kinds) == ['memory:instruction', 'memory:mcp', 'memory:skill'] and 'not measured' in text['memory:mcp'] and not bar(text['memory:mcp']), kinds)
+            shown = {i.split(':', 1)[1]: t for i, t in got if i in items and not i.startswith('mcp:')}
+            ok(f'{color}: each size is the one of "agentmap bloat"', set(told) <= set(shown) and all(f' {size(b)} ━' in shown[p] for p, b in told.items()), (told, shown))
+            sure = [i.split(':', 1)[1] for i in items if i.split(':', 1)[1] in told]
+            ok(f'{color}: ranked, biggest first, and bars never grow down the list', [told[p] for p in sure] == sorted(told.values(), reverse=True) and items[0] == 'skill:~/.agents/skills/big' and [bar(shown[p]) for p in sure] == sorted((bar(shown[p]) for p in sure), reverse=True) and bar(shown[sure[0]]) >= 2 * bar(shown['~/projects/app/AGENTS.md']) - 1 > 1, [text[i] for i in items])
+            rest = [i for i in items if not i.startswith('mcp:') and i.split(':', 1)[1] not in told]
+            ok(f'{color}: skills no tool has confirmed come after those, and manual-only ones are left out', items.index(rest[0]) == len(sure) and rest[0] == 'skill:~/.agents/skills/small' and not any(n in ' '.join(rest) for n in ('manual-2', 'locked')), rest)
+            ok(f'{color}: MCP servers come last, without a bar, and only those that are on', all(i.startswith('mcp:') for i in items[len(sure) + len(rest):]) and any(i.endswith('#home-web') for i in items) and not any(i.endswith('.mcp.json#home-tool') for i in items) and not any(bar(text[i]) for i in items if i.startswith('mcp:')), items)
+
+            a.goto('memory:', UP).goto('memory:instruction', UP)
+            for kind, words, below in (('instruction', 'files of notes for your AI tools', 'file:~/.claude/CLAUDE.md'), ('skill', 'Only the name and description', 'skill:~/.agents/skills/big'), ('mcp', 'what it offers', 'mcp:~/.claude.json#home-web')):
+                a.goto('memory:' + kind, UP).key(SPACE); t = a.pane()
+                ok(f'{color}: Explain for {kind}', a.explained() and words in t and 'agentmap ' in t, t)
+                a.keys(SPACE, ENTER); page = a.st['page']
+                ok(f'{color}: {kind} opens its own list', page == 'memory:' + kind and {r.split(':')[0] for r, _ in walk_rows()} == {below.split(':')[0]}, a.text())
+                a.goto(below, UP).key(SPACE); ok(f'{color}: Explain for {below}', a.explained(), a.pane()); a.keys(SPACE, ENTER)
+                flat = re.sub(r'\s+', ' ', a.text())
+                ok(f'{color}: Enter opens the real {kind}', a.st['page'] == below and {'instruction': 'password: <REDACTED>', 'skill': f'Chat memory {size(told["~/.agents/skills/big"])} when a chat starts', 'mcp': 'Connects to https://<REDACTED>@mcp.example.com'}[kind] in flat, a.text())
+                a.key(LEFT); ok(f'{color}: and Left comes back to it', a.st['page'] == page and a.st['sel'] == below); a.key(LEFT)
+            a.type('/big').key(ENTER); ok(f'{color}: the list can be searched', a.st['sel'] == 'skill:~/.agents/skills/big' and a.st['items'] == 1, a.text()); a.keys(ESC, ESC)
+
+            a.key(TAB).goto('cat:memory').key(SPACE); ok(f'{color}: Explain for the page', a.explained() and 'counted once' in a.pane(), a.pane()); a.keys(SPACE, ENTER)
+            mine = [i for i, _ in walk_rows()]
+            ok(f'{color}: This project holds only what is its own', mine == ['memory:instruction', 'memory:skill', 'memory:mcp', 'file:~/projects/app/AGENTS.md', 'file:~/projects/app/CLAUDE.md', 'skill:~/projects/app/.claude/skills/app-skill', *[i for i in mine if i.startswith('mcp:~/projects/app/')]] and len(mine) == 9, mine)
+            code = a.finish(); n = len(COLOR_SGR.findall(bytes(a.raw)))
+            ok(f'{color}: exits 0, and colour is used only when allowed', code == 0 and (n > 0) == (env is None))
+            words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
+            ok(f'{color}: 0 banned words', not words, words)
+            out.update(a.verdicts(f'{tag}, {color}'))
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets) as a:
+        a.ready().key(TAB).goto('cat:memory'); ok('a folder without anything of its own says so', re.search('Chat Memory +Uses global settings only', a.text()), a.text())
+        a.key(ENTER); ok('and so does its page', a.st['items'] == 0 and 'Nothing here belongs to this project alone' in a.text(), a.text()); a.finish()
+    ok('codex was not started', codex_calls() == calls)
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
 def contents(root):
     """What is in every file and link, and its mode. Unlike fingerprint(), equal again after a change was undone."""
     return {p: (oct(os.lstat(p).st_mode), os.readlink(p) if os.path.islink(p) else None if os.path.isdir(p) else open(p, 'rb').read()) for d, dirs, files in os.walk(root) for p in (os.path.join(d, n) for n in dirs + files)}
@@ -1390,7 +1468,7 @@ DUMP = '''
 const T = await import(process.argv[1])
 const S = { n: 3, total: 9, key: 'KEY_NAME', app: 'app', name: 'name', tool: 'Tool', toolId: 'codex', script: 'run.sh', moment: 'when a chat starts', by: 'App', role: 'A file.', manual: 3, hooks: 2, changed: 2, commits: 4, other: 1, linked: 5, hasRemote: true, file: 'settings.json' }
 const variants = [S, { ...S, linked: 1, off: 2 }, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
-  { ...S, checked: true, codex: true, state: 'missing', event: 'script', unused: true, appGone: true, secret: true, open: true }, { ...S, checked: true, manual: 1, state: 'checking', enabled: true }, { ...S, checked: true, manual: 0, state: 'running-no-app', codex: true, missing: true, project: true, commits: 0, unknown: true, changed: 0 }, { ...S, here: true, commits: 0, changed: 0, off: true, hasRemote: false, inRepo: true }]
+  { ...S, checked: true, codex: true, state: 'missing', event: 'script', unused: true, appGone: true, secret: true, open: true }, { ...S, checked: true, manual: 1, state: 'checking', enabled: true }, { ...S, checked: true, manual: 0, state: 'running-no-app', codex: true, missing: true, project: true, commits: 0, unknown: true, changed: 0, standing: true }, { ...S, here: true, commits: 0, changed: 0, off: true, hasRemote: false, inRepo: true }]
 const strings = new Set(), titles = new Set(), explains = []
 const walk = v => {
   if (typeof v === 'string') strings.add(v)
@@ -1442,7 +1520,7 @@ def screen_checks(check, screens, summaries):
     corpus += ''.join(read(os.path.join(HOME, p)) for p in ('.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md', '.codex/config.toml', '.claude/settings.json'))
     foreign = [(p, run) for t, (p, _) in screens.items() for run in JP_RUN.findall(t) if run not in corpus]
     check(f'screens: 0 Japanese outside the user\'s own data ({len(screens)} different screens)', len(screens) > 500 and not foreign, foreign[:3])
-    ours = {t: p for t, (p, s) in screens.items() if not re.match(r'file:|skill:|cat:skills|list:', p) and not s.startswith('skill:')}  # screens without other people's prose
+    ours = {t: p for t, (p, s) in screens.items() if not re.match(r'file:|skill:|cat:skills|cat:memory|memory:|list:', p) and not s.startswith('skill:')}  # screens without other people's prose
     hits = [(p, b.pattern) for t, p in ours.items() for b in BANNED if b.search(t)]
     check(f'screens: 0 banned words ({len(ours)} screens without file or skill text)', len(ours) > 200 and not hits, hits[:3])
     touch = [l for t, (p, _) in screens.items() if not p.startswith('file:') for l in t.split('\n') if re.search(r'[^ ]│|[^ ] │', l)]
@@ -1502,6 +1580,8 @@ def codex_only_on_r(check):
         a.keys(ESC, ESC)
         a.key(b'r').wait(lambda: a.st['ready'], what='refresh')
         check('r starts codex exactly once and the finding appears', codex_calls() == n0 + 1 and 'Codex loads 2 manual-only skills' in a.text())
+        a.goto('cat:memory').key(ENTER).goto('skill:~/.agents/skills/manual-0')
+        check('and Chat Memory counts the skills Codex named', a.text().index('Biggest first') < a.text().index('manual-0') < a.text().index('Linked, not confirmed'), a.text())
         a.finish()
         check('r with secrets around: 0 characters leaked', not leaked(secrets, a.raw))
     for where in ('page', 'list'):  # r where the linked skills are shown: the selected row goes away when the answer comes
@@ -1555,6 +1635,7 @@ def main():
         ('this Mac, every category', [go(real_scenario, c, r) for c, r in reversed(SIZES)]),
         ('mock HOME, every screen', [go(mock_walk, c, r) for c, r in reversed(SIZES)]),
         ('scope, search, work only on this Mac, tools per skill', [go(fn, c, r) for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in SIZES]),
+        ('chat memory', [go(chat_memory, c, r) for c, r in SIZES]),
         ('fix, preview and undo', [go(changes, c, r) for c, r in SIZES]),
         ('other sizes and live resize', [go(real_sizes, c, r) for c, r in [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]] + [go(real_resize)]),
         ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))]),
