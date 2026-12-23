@@ -31,6 +31,25 @@ const lstatOrNull = p => { try { return fs.lstatSync(p) } catch { return null } 
 const existsLstat = p => lstatOrNull(p) !== null
 const readJsonOrNull = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 
+// A 1-line `@<relative-file>` include (as Claude Code reads from CLAUDE.md) is an
+// intentional reference to another instruction file, not a diverged duplicate.
+function includeTargetOf(filePath) {
+  let text = ''
+  try { text = fs.readFileSync(filePath, 'utf8') } catch { return null }
+  const trimmed = text.trim()
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null
+  const match = /^@\s*(\S+)$/.exec(trimmed)
+  if (!match) return null
+  return path.resolve(path.dirname(filePath), match[1])
+}
+
+function isIncludeOf(fromPath, toPath) {
+  const target = includeTargetOf(fromPath)
+  if (!target) return false
+  if (target === path.resolve(toPath)) return true
+  try { return fs.realpathSync(target) === fs.realpathSync(toPath) } catch { return false }
+}
+
 function tilde(p, homeDir) {
   const home = String(homeDir || os.homedir()).replace(/[\\/]+$/, '')
   if (p === home) return '~'
@@ -439,6 +458,7 @@ export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = n
       } else if (stA && stB) {
         let same = null
         try { same = fs.readFileSync(pair.a).equals(fs.readFileSync(pair.b)) } catch {}
+        if (same === false && (isIncludeOf(pair.a, pair.b) || isIncludeOf(pair.b, pair.a))) same = true
         if (same === false) {
           add('sync-instructions', {
             target: tilde(pair.a, homeDir),

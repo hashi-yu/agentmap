@@ -192,3 +192,40 @@ test('unreadable, binary, oversized and hostile files fail closed', () => {
   assert.ok(performance.now() - start < 3000, 'pathological lines must not hang the screen')
   assert.equal(REDACTED, '<REDACTED>')
 })
+
+test('sync-instructions: @file includes are synced, real divergence is still flagged', async () => {
+  const { planFix } = await import('../src/mutate.mjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmap-sync-'))
+  try {
+    const makeProject = (name, claude, agents) => {
+      const homeDir = path.join(root, name + '-home')
+      const cwd = path.join(root, name)
+      fs.mkdirSync(homeDir, { recursive: true })
+      fs.mkdirSync(cwd, { recursive: true })
+      if (claude !== null) fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), claude)
+      if (agents !== null) fs.writeFileSync(path.join(cwd, 'AGENTS.md'), agents)
+      return { homeDir, cwd }
+    }
+    const syncRows = opts => planFix({ ...opts, kinds: ['sync-instructions'] }).rows
+
+    for (const [name, claude, agents] of [
+      ['at-agents', '@AGENTS.md\n', '# Agents\nUse small steps.\n'],
+      ['at-dot-agents', '@./AGENTS.md', '# Agents\nUse small steps.\n'],
+      ['at-claude', '# Agents\nUse small steps.\n', '  @CLAUDE.md  \n\n'],
+    ]) {
+      assert.deepEqual(syncRows(makeProject(name, claude, agents)), [], name)
+    }
+
+    const diverged = syncRows(makeProject('diverged', '# Claude\nBe brief.\n', '# Agents\nUse small steps.\n'))
+    assert.equal(diverged.length, 1, 'diverged pair is reported')
+    assert.equal(diverged[0].blocked, 'files differ — merge manually')
+
+    const mixed = syncRows(makeProject('mixed', '@AGENTS.md\n\n# Extra rules\n', '# Agents\nUse small steps.\n'))
+    assert.equal(mixed.length, 1, 'include plus extra content is still diverged')
+
+    const wrongTarget = syncRows(makeProject('wrong-target', '@OTHER.md\n', '# Agents\nUse small steps.\n'))
+    assert.equal(wrongTarget.length, 1, 'include of another file is still diverged')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
