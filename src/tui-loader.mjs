@@ -26,7 +26,7 @@ const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')
 
 const SKILL_DIRS = ['.agents/skills', '.claude/skills', '.codex/skills', '.pi/agent/skills', '.config/opencode/skills', '.gemini/skills', '.gemini/config/skills']
 // Where each tool looks for skills, under HOME and under a project folder. Several tools read the shared folder themselves.
-const TOOL_SKILL_DIRS = {
+export const TOOL_SKILL_DIRS = {
   'claude-code': ['.claude/skills'],
   codex: ['.agents/skills', '.codex/skills'],
   pi: ['.agents/skills', '.pi/agent/skills'],
@@ -95,6 +95,16 @@ function loadWarmCache(name) {
   if (!st || Date.now() - st.mtimeMs > 24 * 3600e3) return null
   const value = readJson(cacheFile(name))
   return value && { value, at: st.mtimeMs }
+}
+
+// Ids name the thing itself, not its place in the list: after a change the same id must never mean something else.
+function withIds(list, idOf) {
+  const seen = new Map()
+  for (const x of list) {
+    const id = idOf(x), n = (seen.get(id) || 0) + 1
+    seen.set(id, n)
+    x.id = n > 1 ? `${id}#${n}` : id
+  }
 }
 
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
@@ -258,7 +268,6 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const addHook = (agent, file, event, rawWhat, scope = 'global') => {
     const safeWhat = redactInline(rawWhat)
     hooks.push({
-      id: `${agent}:${hooks.length}`,
       scope,
       agent,
       event,
@@ -283,6 +292,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   for (const name of list(home('.pi/agent/extensions'))) addHook('pi', home('.pi/agent/extensions', name), 'extension', name)
   for (const name of list(home('.config/opencode/plugins'))) addHook('opencode', home('.config/opencode/plugins', name), 'plugin', name)
 
+  withIds(hooks, h => `${h.agent}:${h.event}:${h.script}:${h.file}`)
   for (const h of hooks) h.unused = h.event === 'script' && !codexHooksText.includes(h.script) && !codexTomlText.includes(h.script)
 
   // 3. Apps (fs-only; running state fills in Phase 2)
@@ -319,7 +329,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     const entries = Array.isArray(rawEntries) ? rawEntries : [rawEntries]
     for (const e of entries) {
       if (!e || typeof e !== 'object') continue
-      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: e.version || null, project: e.projectPath ? tilde(e.projectPath) : null, configFile: '~/.claude/settings.json' })
+      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: e.version || null, project: e.projectPath ? tilde(e.projectPath) : null, installed: true, configFile: '~/.claude/settings.json' })
     }
   }
   for (const [full, enabled] of Object.entries(enabledMap)) {
@@ -342,6 +352,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     plugins.push({ agent: 'claude-code', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: enabled === true, version: null, configFile: tilde(file), scope: 'repo' })
   }
   for (const p of plugins) p.scope ||= p.project && p.project === project.path ? 'repo' : 'global'
+  withIds(plugins, p => `${p.agent}:${p.name}@${p.marketplace || ''}:${p.project || p.configFile}`)
 
   // 5. MCP (fs-only)
   const repoCodex = isRepoFile('.codex/config.toml') ? parseTomlSections(readText(repo('.codex/config.toml'))) : []
