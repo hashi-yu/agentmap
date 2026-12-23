@@ -1,8 +1,12 @@
-// Interactive view for `agentmap tui`: one adaptive screen, plain English, one-key Explain. Keyboard only, read-only.
+// Interactive view for `agentmap tui`: one adaptive screen, plain English, one-key Explain. Keyboard only.
+// Read-only until a previewed change is confirmed; every write goes through mutate.mjs, which saves an undo copy first.
 // Every segment is drawn at an absolute position, so a terminal that disagrees about a character's width
 // can never shift its neighbours. Importing this file does nothing; runTui() owns the terminal until it exits.
 import fs from 'node:fs'
-import { loadPhase1, startPhase2 } from './tui-loader.mjs'
+import os from 'node:os'
+import { loadPhase1, startPhase2, TOOL_SKILL_DIRS } from './tui-loader.mjs'
+import { tilde } from './collect.mjs'
+import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import * as T from './tui-copy.mjs'
 
@@ -237,7 +241,7 @@ export function runTui({ color = true } = {}) {
     apps: s => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state])),
     plugins: s => {
       const tools = [...new Set(s.plugins.map(p => p.agent))]
-      const pick = (tool, on) => s.plugins.filter(p => p.agent === tool && p.enabled === on).map(p => row('plugin:' + state.plugins.indexOf(p), p.name, pluginTag(p)))
+      const pick = (tool, on) => s.plugins.filter(p => p.agent === tool && p.enabled === on).map(p => row('plugin:' + p.id, p.name, pluginTag(p)))
       return grouped([...tools.map(t => [T.GROUP.pluginsOff(agentName(t)), pick(t, false)]), ...tools.map(t => [T.GROUP.pluginsOn(agentName(t)), pick(t, true)])])
     },
     mcp: s => s.mcp.map(m => row('mcp:' + m.id, m.name, m.enabled ? '' : T.TAG.off)),
@@ -263,7 +267,7 @@ export function runTui({ color = true } = {}) {
         skills: () => s.skills.map(k => ({ ...skillRow(k), find: k.description, why: T.TAG.mentioned })),
         hooks: () => s.hooks.map(h => row('hook:' + h.id, hookTitle(h), agentName(h.agent), null, `${h.by || ''} ${h.file} ${T.HOOK_MOMENT[h.event] || ''}`)),
         apps: () => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state], null, a.dirs.join(' '))),
-        plugins: () => s.plugins.map(p => row('plugin:' + state.plugins.indexOf(p), p.name, [agentName(p.agent), p.enabled ? '' : T.TAG.off].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
+        plugins: () => s.plugins.map(p => row('plugin:' + p.id, p.name, [agentName(p.agent), p.enabled ? '' : T.TAG.off].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
         mcp: () => s.mcp.map(m => row('mcp:' + m.id, m.name, agentName(m.agent), null, `${m.target} ${m.file}`)),
         worktrees: () => s.worktrees.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w), null, `${w.repo} ${w.branch} ${w.path}`)),
         files: () => s.configFiles.map(f => row('file:' + f.path, f.path, '', null, `${agentName(f.agent)} ${T.fileRole(f.path)}`)),
@@ -303,7 +307,7 @@ export function runTui({ color = true } = {}) {
       }
       case 'find': {
         const f = findings().find(x => x.id === id)
-        return f ? { kind, title: T.FINDINGS[f.key].title(f.data), badge: f.badge, facts: f.facts, go: f.target, rows: () => [], explain: () => T.FINDINGS[f.key].explain(f.data) } : none
+        return f ? { kind, title: T.FINDINGS[f.key].title(f.data), badge: f.badge, facts: f.facts, go: f.target, rows: () => [], explain: () => T.FINDINGS[f.key].explain({ ...f.data, fix: !!fixFor(id) }) } : none
       }
       case 'cat': return { kind, title: T.CATEGORY[key].name, line: T.CATEGORY[key].line, facts: [], rows: () => { const rows = CATS[key](scoped()); return rows.length || scope === 'global' ? rows : [NOTE(T.SCOPE.emptyPage)] }, explain: () => T.explain(id) }
       case 'agent': {
@@ -327,7 +331,7 @@ export function runTui({ color = true } = {}) {
           linked: () => skills.linked.map(skillRow), off: () => skills.off.map(skillRow),
           hooks: () => hookGroups(s.hooks.filter(h => h.agent === tool)), folders: () => s.deadProjects.map(p => row('folder:' + p, p)) }[which]
         const title = { missing: T.LISTS.claudeMissing, manual: tool === 'codex' ? T.LISTS.codexManual : T.LISTS.toolManual, skills: T.LISTS.toolSkills, linked: T.LISTS.toolLinked, off: T.LISTS.toolOff, hooks: T.LISTS.toolHooks, folders: T.LISTS.deletedFolders }[which]
-        return { kind, title, facts: [[F.tool, agentName(tool)], [F.count, String(itemsOf(rows()).length)]], rows, explain: () => which === 'folders' ? T.explain('folder') : T.explain('list:' + which, { tool: agentName(tool) }) }
+        return { kind, title, facts: [[F.tool, agentName(tool)], [F.count, String(itemsOf(rows()).length)]], rows, explain: () => which === 'folders' ? T.explain('folder', {}) : T.explain('list:' + which, { tool: agentName(tool) }) }
       }
       case 'skill': {
         const found = s.skills.find(x => x.path === key)
@@ -337,7 +341,7 @@ export function runTui({ color = true } = {}) {
         const missing = s.missingClaudeSkills.includes(found) && !k.linked['claude-code'], works = reach(k)
         const from = (V.origin[k.source.kind] || V.origin.unknown)(k.source.ref)
         return { kind, title: k.name, text: k.description, facts: [...works.map(([st, ids], n) => [n ? '' : F.works, V.reach(ids.map(agentName).join(', '), T.REACH[st])]), [F.starts, k.mode === 'user' ? V.manual : V.auto], ...(k.uses == null ? [] : [[F.used, V.times(k.uses, k.lastUsedAt)]]), scopeFact(k.scope === 'repo'), [F.source, from], [F.added, k.created], [F.folder, k.path]],
-          explain: () => T.explain('skill', { manual: k.mode === 'user', codex: !!k.loaded.codex, missing, off: !!k.disabledIn['claude-code'] }),
+          explain: () => T.explain('skill', { manual: k.mode === 'user', codex: !!k.loaded.codex, missing, off: !!k.disabledIn['claude-code'], fix: !!fixFor(id) }),
           rows: () => [fileRow(k.skillFile, T.REL.instructions), ...works.flatMap(([st, ids]) => ids.map(a => agentRow(a, T.REACH[st]))), ...(k.source.record ? [fileRow(k.source.record, T.REL.record)] : [])] }
       }
       case 'hook': {
@@ -345,7 +349,7 @@ export function runTui({ color = true } = {}) {
         if (!h) return none
         const app = s.apps.find(a => a.app === h.by), tool = agentName(h.agent), moment = T.hookMoment(h.event, tool, h.unused)
         return { kind, title: hookTitle(h), facts: [[F.runs, moment || h.event], [F.tool, tool], ...(h.by ? [[F.addedBy, h.by]] : []), scopeFact(h.scope === 'repo'), [F.file, h.file]],
-          explain: () => T.explain('hook', { event: h.event, tool, script: h.script, moment, by: h.by, unused: h.unused, appGone: app?.state === 'missing' }),
+          explain: () => T.explain('hook', { event: h.event, tool, script: h.script, moment, by: h.by, unused: h.unused, appGone: app?.state === 'missing', fix: !!fixFor(id) }),
           rows: () => [fileRow(h.file, h.event in T.HOOK_MOMENT ? T.REL.settings : T.REL.script), ...(app ? [row('app:' + app.app, app.app, T.REL.addedIt)] : []), agentRow(h.agent, T.REL.runsIt)] }
       }
       case 'app': {
@@ -355,10 +359,10 @@ export function runTui({ color = true } = {}) {
           explain: () => T.explain('app', { app: a.app, state: a.state, hooks: a.hooks, folders: a.dirs.length }), rows: () => hookGroups(a.wrote) }
       }
       case 'plugin': {
-        const p = s.plugins[Number(key)]
+        const p = s.plugins.find(x => x.id === key)
         if (!p) return none
         return { kind, title: p.name, facts: [[F.status, p.enabled ? V.on : V.off], [F.tool, agentName(p.agent)], ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : [scopeFact(p.scope === 'repo')])],
-          explain: () => T.explain('plugin', { name: p.name, tool: agentName(p.agent), toolId: p.agent, enabled: p.enabled }), rows: () => [fileRow(p.configFile, T.REL.settings), agentRow(p.agent, T.REL.usesIt)] }
+          explain: () => T.explain('plugin', { name: p.name, tool: agentName(p.agent), toolId: p.agent, enabled: p.enabled, fix: !!fixFor(id) }), rows: () => [fileRow(p.configFile, T.REL.settings), agentRow(p.agent, T.REL.usesIt)] }
       }
       case 'mcp': {
         const m = s.mcp.find(x => x.id === key)
@@ -373,7 +377,7 @@ export function runTui({ color = true } = {}) {
           explain: () => T.explain('worktree', { isMain: w.isMain, changed: w.changedFiles, commits: w.commits, other: w.otherCommits, hasRemote: w.hasRemote, unknown: unchecked(w) }),
           rows: () => s.worktrees.filter(x => x.repoPath === w.repoPath && x.path !== w.path).map(x => row('wt:' + x.path, worktreeLabel(x), x.isMain ? T.REL.mainFolder : '')) }
       }
-      case 'folder': return { kind, title: key, facts: [[F.file, '~/.codex/config.toml']], go: 'file:~/.codex/config.toml', rows: () => [], explain: () => T.explain('folder') }
+      case 'folder': return { kind, title: key, facts: [[F.file, '~/.codex/config.toml']], go: 'file:~/.codex/config.toml', rows: () => [], explain: () => T.explain('folder', { fix: !!fixFor(id) }) }
       case 'file': {
         const f = parseFile(key), skill = f.path.endsWith('/SKILL.md')
         return { kind, title: base(f.path), line: T.fileRole(f.path), facts: [[F.file, f.path], scopeFact(fileInRepo(f.path))], file: f, rows: () => [],
@@ -381,6 +385,126 @@ export function runTui({ color = true } = {}) {
       }
     }
     return none
+  }
+
+  // ---- changes: what f can fix, planned and carried out by mutate.mjs ----
+  // What f would fix for one id: { kind, wanted: the targets by name, total: how many items the id stands for }, or null.
+  function fixFor(id) {
+    const i = id.indexOf(':'), group = id.slice(0, i), key = id.slice(i + 1), s = state
+    const gone = app => s.apps.find(a => a.app === app)?.state === 'missing' // "Checking…" may still turn out to be running
+    const fix = (kind, all, can, target) => { const wanted = all.filter(can).map(target); return wanted.length ? { kind, wanted: new Set(wanted), total: all.length } : null }
+    const links = list => fix('missing-link', list, () => true, k => `~/.claude/skills/${k.name}`)
+    const folders = list => fix('dead-project', list, () => true, p => p)
+    const scripts = list => fix('orphan-hook', list, h => h.unused && (!h.by || gone(h.by)), h => h.file)
+    // Taking an installed plugin off this list could turn it back on, so only leftovers count.
+    const plugins = list => fix('disabled-plugin', list, p => p.agent === 'claude-code' && !p.enabled && !p.installed && p.scope === 'global', p => p.marketplace ? `${p.name}@${p.marketplace}` : p.name)
+    switch (group) {
+      case 'find': { const f = findings().find(x => x.id === id); return f ? fixFor(f.target) : null }
+      case 'list': return key === 'claude-code/missing' ? links(scoped().missingClaudeSkills) : key === 'codex/folders' ? folders(scoped().deadProjects) : null
+      case 'cat': return key === 'plugins' ? plugins(scoped().plugins.filter(p => !p.enabled)) : null
+      case 'skill': return links(s.missingClaudeSkills.filter(k => k.path === key))
+      case 'folder': return folders(s.deadProjects.filter(p => p === key))
+      case 'app': return scripts(scoped().apps.find(a => a.app === key)?.wrote || [])
+      case 'hook': return scripts(s.hooks.filter(h => h.id === key))
+      case 'plugin': return plugins(s.plugins.filter(p => p.id === key))
+      case 'file': return fix('broken-symlink', s.brokenLinks.filter(l => l.path === key && l.scope !== 'repo'), () => true, l => l.path)
+    }
+    return null
+  }
+  const nameOf = action => action.kind === 'dead-project' ? tilde(action._op.projects[0]) : action.target
+  function plan({ kind, wanted }) {
+    const make = FIX_KINDS.includes(kind) ? planFix : planClean
+    return make({ kinds: [kind] }).rows.filter(a => !a.blocked && wanted.has(nameOf(a)))
+  }
+  const toolsReading = link => Object.keys(TOOL_SKILL_DIRS).filter(t => TOOL_SKILL_DIRS[t].some(d => link.startsWith(`~/${d}/`)))
+
+  // One change at a time: idle -> preview -> result -> idle. Only a confirmed preview, or u on a result, writes anything.
+  //   preview: { fix, actions, impact } to apply, or { undo, rows } to undo; seen = it has been on screen, so keys typed blind cannot confirm it
+  //   result:  { lines, undo? }
+  // undo outlives them: the changes made in this session, latest last.
+  let change = { phase: 'idle' }
+  const undo = []
+  const canStart = () => change.phase === 'idle' && !state.loading.codex // a reload would throw Codex's answer away
+  function fixTarget() { // the selected row, or else the item whose page this is
+    const v = view()
+    return [v.target, ...(/^(?:skill|app|hook|plugin):/.test(v.fr.id) ? [v.fr.id] : [])].find(fixFor)
+  }
+  const attempt = fn => { try { return fn() } catch { return null } }
+  function previewFix(id, note = '') {
+    const fix = fixFor(id), actions = (fix && attempt(() => plan(fix))) || []
+    change = { phase: 'preview', id, fix, actions, impact: planImpact(actions), note, scroll: 0, seen: false }
+  }
+  const onDisk = p => attempt(() => fs.lstatSync(p.replace(/^~/, os.homedir())))
+  const undoRows = last => attempt(() => restoreBackup({ id: last.id }).rows)
+  function previewUndo(last) { change = { phase: 'preview', undo: last, rows: undoRows(last), scroll: 0, seen: false } }
+  function finish(ok, title, lines, more = {}) { change = { phase: 'result', ok, title, lines: lines.filter(Boolean), scroll: 0, seen: false, ...more } }
+
+  function applyFix() {
+    const { id, fix, actions } = change, now = attempt(() => plan(fix))
+    if (JSON.stringify(now) !== JSON.stringify(actions)) { reload(); return previewFix(id, T.PREVIEW_CHANGE.moved) }
+    const run = attempt(() => executePlan(actions, { apply: true, label: 'tui' }))
+    const done = run ? run.results.filter(r => r.status === 'applied').length : 0, failed = actions.length - done
+    const backupId = run?.backupDir && base(run.backupDir)
+    if (!done) {
+      if (backupId) attempt(() => restoreBackup({ id: backupId, apply: true, discard: true })) // no change, so no copy to keep
+      reload()
+      return finish(false, T.RESULT.failed, [T.RESULT.failedWhy])
+    }
+    const last = { id: backupId, path: tilde(run.backupDir), from: view().fr.sel, title: T.CHANGE[fix.kind].done(done) }
+    undo.push(last)
+    explaining = false
+    reload()
+    finish(true, last.title, [failed && `${T.RESULT.partly(failed)}. ${T.RESULT.failedWhy}`, T.RESULT.undoHint, change.impact.privateFiles.length && T.RESULT.privateKept], { undo: last })
+  }
+  function applyUndo(last) {
+    const back = attempt(() => restoreBackup({ id: last.id, apply: true, discard: true }))
+    if (back) undo.splice(undo.indexOf(last), 1)
+    reload(last.from)
+    if (!back) return finish(false, T.RESULT.undoFailed, [T.RESULT.undoFailedWhy(last.path)])
+    finish(true, T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)])
+  }
+  function changeLines(w) {
+    const P = T.PREVIEW_CHANGE, c = change, out = []
+    const say = (text, mark = '') => out.push(...wrap(clean(text), w).map(l => line(l, mark)))
+    const facts = list => out.push(line(), ...factLines(list.flatMap(([k, values]) => values.map((v, i) => [i ? '' : k, v])), w))
+    const warn = list => { if (list.length) { out.push(line(), line(P.checkFirst, COLOR.yellow + BOLD)); for (const text of list) say(text) } }
+    if (c.phase === 'result') {
+      say(c.title, BOLD)
+      for (const text of c.lines) { out.push(line()); say(text) }
+      if (c.undo) facts([[P.savedTo, [c.undo.path]]])
+      return out
+    }
+    say(c.undo ? P.undoHeading : P.heading, CYAN + BOLD)
+    out.push(line())
+    if (c.undo) {
+      if (!c.rows) { say(P.undoGone(c.undo.path), BOLD); return out }
+      say(P.undoTitle, BOLD); say(P.undoEffect)
+      facts([[P.undoes, [c.undo.title]], [P.restores, c.rows.map(r => tilde(r.path))]])
+      warn(c.rows.filter(r => r.changed).map(r => P.editedSince(tilde(r.path))))
+      return out
+    }
+    if (!c.actions.length) { say(P.nothing, BOLD); say(P.nothingWhy); return out }
+    const kind = c.fix.kind, words = T.CHANGE[kind], names = c.actions.map(nameOf), left = c.fix.total - names.length
+    const file = { 'dead-project': '~/.codex/config.toml', 'disabled-plugin': '~/.claude/settings.json' }[kind]
+    const tools = { 'missing-link': ['claude-code'], 'disabled-plugin': ['claude-code'], 'broken-symlink': [...new Set(names.flatMap(toolsReading))] }[kind] || ['codex']
+    if (c.note) { say(c.note, COLOR.yellow); out.push(line()) }
+    say(words.title(names.length), BOLD); say(words.effect)
+    facts([[words.items, names], ...(file ? [[P.file, [file]]] : []), [P.tools, [tools.map(agentName).join(', ')]], [P.savedTo, ['~/.agentmap-backups']]])
+    warn([
+      ...c.impact.folders.map(f => [f, [f.hasRemote === false && P.noCopy, f.changed && P.unsaved(f.changed), f.commits && f.hasRemote && P.notSent(f.commits), [f.hasRemote, f.changed, f.commits].includes(null) && P.unknown].filter(Boolean)])
+        .filter(([, facts_]) => facts_.length).map(([f, facts_]) => P.folder(f.path, facts_.join(', '))),
+      ...c.impact.privateFiles.map(P.privateFile),
+      ...(left > 0 ? [P.left(left)] : []),
+    ])
+    return out
+  }
+  const confirmable = () => change.phase === 'preview' && !!(change.undo ? change.rows : change.actions.length)
+  function changeBlock(w, h) { // scrolls when it is too long; the question always stays in view
+    const all = changeLines(w), ask = confirmable() ? [line(), line(T.PREVIEW_CHANGE.prompt, CYAN + BOLD)] : [], room = Math.max(1, h - ask.length)
+    change.more = Math.max(0, all.length - room)
+    change.scroll = Math.max(0, Math.min(change.scroll, change.more))
+    page = Math.max(1, room - 1)
+    return [...all.slice(change.scroll, change.scroll + room), ...ask]
   }
 
   const previews = new Map()
@@ -505,14 +629,16 @@ export function runTui({ color = true } = {}) {
   let frameNo = 0, forceClear = false, page = 10 // page = how far PageUp and PageDown go: what the last frame could show
   function footer(v, cols, wide) {
     const items = v.items.length > 0
-    const keys = typing ? ['typing', 'done', 'clear']
+    const keys = change.phase === 'preview' ? [confirmable() ? 'apply' : null, 'cancel', change.more ? 'scroll' : null, 'quit'].filter(Boolean)
+      : change.phase === 'result' ? [change.undo ? 'undo' : null, 'done', change.more ? 'scroll' : null, 'quit'].filter(Boolean)
+      : typing ? ['typing', 'endTyping', 'clear']
       : [leaf() ? 'scroll' : items ? 'move' : null, !leaf() && items ? 'open' : null,
         !explaining && !leaf() && v.fr.filter ? 'clearSearch' : stack.length > 1 ? (explaining ? 'backOnly' : 'back') : null, // each key is named once
-        explaining ? 'close' : 'explain', leaf() || v.fr.filter ? null : 'search', scope === 'repo' ? 'scopeAll' : state.project.inRepo ? 'scopeProject' : 'scopeFolder', 'refresh', 'quit'].filter(Boolean)
+        explaining ? 'close' : 'explain', canStart() && fixTarget() ? 'fix' : null, canStart() && undo.length ? 'undo' : null, leaf() || v.fr.filter ? null : 'search', scope === 'repo' ? 'scopeAll' : state.project.inRepo ? 'scopeProject' : 'scopeFolder', 'refresh', 'quit'].filter(Boolean)
     const gap = wide ? '    ' : '  '
     const text = () => keys.map(k => T.FOOTER[k][wide ? 1 : 0]).join(gap)
     const tab = ['scopeAll', 'scopeProject', 'scopeFolder']
-    for (const k of stack.length > 1 ? [...tab, 'refresh', 'search', 'move', 'scroll'] : ['refresh', 'search', 'move', ...tab]) if (sw(text()) > cols - 4 && keys.includes(k)) keys.splice(keys.indexOf(k), 1)
+    for (const k of stack.length > 1 ? [...tab, 'refresh', 'search', 'move', 'scroll', 'undo', 'fix'] : ['refresh', 'search', 'move', 'undo', 'fix', ...tab]) if (sw(text()) > cols - 4 && keys.includes(k)) keys.splice(keys.indexOf(k), 1)
     return text()
   }
   function buildSegments() { // [{ row, x, w, t, s, bar }]
@@ -531,27 +657,33 @@ export function runTui({ color = true } = {}) {
     // title row
     const pending = state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
     let div = null, fits = true
+    const changing = change.phase !== 'idle'
     if (wide) {
       const listW = Math.max(52, Math.min(68, Math.floor(cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
       div = M + listW + 3
       const rx = div + 4, rw = cols - rx - M
       listLines(v, listW, h, null).forEach((l, i) => put(bodyTop + i, M, listW, l))
       for (let i = 0; i < h; i++) segs.push({ row: bodyTop + i, x: div, w: 2, t: '│', s: DIM })
-      let right = []
-      if (explaining) {
+      let right = changing ? changeBlock(rw, h) : []
+      if (changing) fits = !change.more
+      else if (explaining) {
         const n = node(v.target), head = []
         if (n.badge) head.push(line(T.BADGE[n.badge].text, COLOR[T.BADGE[n.badge].color]))
         right = [...head, line(clean(n.title), BOLD), line(), ...explainLines(v.target, rw), line()]
         fits = right.length <= h
       }
       const rest = Math.max(0, h - right.length)
-      if (leaf()) right.push(...previewLines(rw, rest))
+      if (changing) {}
+      else if (leaf()) right.push(...previewLines(rw, rest))
       else if (v.sel) {
         const facts = glance(v.sel, rw, { title: !right.length })
         if (right.length && facts.length) right.push(line(node(v.sel).kind === 'skill' ? T.LABEL.aboutSkill : T.LABEL.about, CYAN + BOLD))
         right.push(...facts)
       }
       right.slice(0, h).forEach((l, i) => put(bodyTop + i, rx, rw, l))
+    } else if (changing) {
+      changeBlock(full, h).forEach((l, i) => put(bodyTop + i, M, full, l))
+      fits = !change.more
     } else if (leaf()) {
       const block = explaining ? [...explainLines(v.target, full), line()] : []
       fits = block.length < h
@@ -579,7 +711,7 @@ export function runTui({ color = true } = {}) {
       segs.push({ row: top0 + 1, x: M, w: full - (fw ? fw + 2 : 0), t: `${v.fr.id === 'top' ? T.LABEL.searchAll : T.LABEL.search}: ${plain(v.fr.filter)}${typing ? '_' : ''}`, s: CYAN + BOLD })
     }
     segs.push({ row: rows - 1, x: M, w: full, t: footer(v, cols, wide), s: DIM })
-    return { segs, info: { scope, frame: v.fr.id, page: top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, bodyTop, bodyEnd: bodyTop + h, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
+    return { segs, info: { scope, frame: v.fr.id, page: changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, bodyTop, bodyEnd: bodyTop + h, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
   }
   function render() {
     const { rows } = size(), { segs, info } = buildSegments()
@@ -592,6 +724,7 @@ export function runTui({ color = true } = {}) {
       out += `${at}${sg.s}${sg.bar ? fit(sg.t, sg.w) : fit(sg.t, sg.w).trimEnd()}\x1b[0m`
     }
     process.stdout.write(out + '\x1b[?2026l')
+    change.seen = true
     if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, ...info }) + '\n') } catch {}
   }
 
@@ -626,20 +759,38 @@ export function runTui({ color = true } = {}) {
   }
   let stopLoading = () => {}
   function refresh() {
-    if (state.loading.codex) return
+    if (!state.loading.codex) reload(undefined, { runCodex: true })
+  }
+  // Read everything again. The cursor goes to `want`, or stays on its row, or moves to the nearest row that is left.
+  function reload(want, { runCodex = false } = {}) {
+    const { fr, items, at } = view(), ids = items.map(r => r.id)
     stopLoading()
     const old = state
     state = loadPhase1()
     state.worktrees = old.worktrees // keep showing what we have until the new answers arrive
+    if (!runCodex) state.codexFailed = old.codexFailed
     for (const a of state.apps) if (a.state === 'checking') a.state = old.apps.find(x => x.app === a.app)?.state || a.state
     previews.clear()
     for (const f of stack) f.wrapW = null
-    stopLoading = startPhase2(state, render, { runCodex: true })
+    while (stack.length > 1 && (node(top().id).kind === 'gone' || leaf() && !onDisk(node(top().id).file.path))) stack.pop() // its page went away with it
+    const left = new Set(itemsOf(rowsOf(fr)).map(r => r.id))
+    fr.sel = [want, ...ids.slice(at), ...ids.slice(0, at).reverse()].find(id => left.has(id)) ?? null
+    stopLoading = startPhase2(state, render, { runCodex })
   }
   const KEYS = { '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', '[5~': 'pageUp', '[6~': 'pageDown' }
+  function handleChange(k, nav) { // while a preview or a result is open, no other key does anything
+    const c = change, yes = k === '\r' || k === 'y'
+    if (nav === 'up' || nav === 'down') c.scroll += nav === 'up' ? -1 : 1
+    else if (nav === 'pageUp' || nav === 'pageDown') c.scroll += nav === 'pageUp' ? -page : page
+    else if (k === 'q') quit(0)
+    else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r') change = { phase: 'idle' }
+    else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.undo ? applyUndo(c.undo) : applyFix()
+    else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) undoRows(c.undo)?.every(r => !r.changed) ? applyUndo(c.undo) : previewUndo(c.undo)
+  }
   function handle(k) {
     if (k === '\x03') quit(130)
     const nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
+    if (change.phase !== 'idle') return handleChange(k, nav)
     if (k === '\t') return switchScope()
     if (typing) {
       const fr = top(), before = fr.filter
@@ -660,6 +811,8 @@ export function runTui({ color = true } = {}) {
     if (k === ' ') { explaining = !explaining; return }
     if (k === '/' && !leaf()) { typing = true; explaining = false; return }
     if (k === 'r') return refresh()
+    if (k === 'f' && canStart()) { const id = fixTarget(); if (id) previewFix(id); return }
+    if (k === 'u' && canStart() && undo.length) return previewUndo(undo.at(-1))
     if (k === 'q') quit(0)
   }
   function onData(s) {

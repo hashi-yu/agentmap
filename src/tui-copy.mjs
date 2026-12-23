@@ -54,6 +54,73 @@ export const LABEL = {
   position: (i, n) => `${i} of ${n}`,
 }
 
+// ── Changes: the preview before one, and what happened after it. One entry per kind of change. ──
+export const CHANGE = {
+  'missing-link': {
+    title: n => `Add ${plural(n, 'shortcut')} for Claude Code`,
+    done: n => `Added ${plural(n, 'shortcut')} for Claude Code`,
+    effect: 'Claude Code will see these skills in new chats. The skills themselves stay as they are.',
+    items: 'Adds',
+  },
+  'dead-project': {
+    title: n => `Remove ${plural(n, 'deleted folder')} from Codex config`,
+    done: n => `Removed ${plural(n, 'deleted folder')} from Codex config`,
+    effect: 'Codex will forget these folders. The rest of the file stays as it is.',
+    items: 'Forgets',
+  },
+  'orphan-hook': {
+    title: n => `Delete ${plural(n, 'leftover script')}`,
+    done: n => `Deleted ${plural(n, 'leftover script')}`,
+    effect: 'No Codex setting uses this, so Codex will work as before.',
+    items: 'Deletes',
+  },
+  'disabled-plugin': {
+    title: n => `Remove ${plural(n, 'disabled plugin')} from settings`,
+    done: n => `Removed ${plural(n, 'disabled plugin')} from settings`,
+    effect: 'Claude Code will no longer list these. They are already off and not installed, so nothing stops working.',
+    items: 'Removes',
+  },
+  'broken-symlink': {
+    title: n => `Delete ${plural(n, 'broken shortcut')}`,
+    done: n => `Deleted ${plural(n, 'broken shortcut')}`,
+    effect: 'The skill it points to is already gone, so nothing stops working.',
+    items: 'Deletes',
+  },
+}
+export const PREVIEW_CHANGE = {
+  heading: 'Preview. Nothing has changed yet.',
+  undoHeading: 'Preview. Nothing has been undone yet.',
+  prompt: 'Press Enter or y to apply. Press Esc to cancel.',
+  undoTitle: 'Undo the last change',
+  undoEffect: 'This puts everything below back as it was before the change.',
+  undoGone: path => `The undo copy is no longer in ${path}, so this change cannot be undone here.`,
+  nothing: 'Nothing here can be fixed automatically',
+  nothingWhy: 'This app found nothing it can change safely here. Your files are as they were.',
+  moved: 'Your files changed while this was open, so the preview was updated. Please read it again.',
+  checkFirst: 'Before you apply',
+  file: 'In file', tools: 'Affects', savedTo: 'Undo copy', restores: 'Puts back', undoes: 'Undoes',
+  left: n => `${plural(n, 'other item')} here cannot be fixed by this app and will stay as ${n === 1 ? 'it is' : 'they are'}.`,
+  privateFile: file => `${file} holds private values, and the undo copy will hold them too. Only your user account can open the copy. Undoing deletes it.`,
+  folder: (path, facts) => `${path} is a Git folder with ${facts}. This change lands in that folder.`,
+  unsaved: n => plural(n, 'unsaved edit'),
+  notSent: n => `${plural(n, 'commit')} not sent`,
+  noCopy: 'no online copy',
+  unknown: 'work this app could not check',
+  editedSince: file => `${file} was edited after this change. Undoing also loses those later edits.`,
+}
+export const RESULT = {
+  undoHint: 'Press u to undo this, now or any time until you quit. After that, the command "agentmap backup" can still do it.',
+  undone: 'Undone. Everything is back as it was.',
+  copyDeleted: 'The undo copy was deleted.',
+  copyKept: path => `The undo copy could not be deleted. It is still in ${path}.`,
+  privateKept: 'The undo copy holds private values. If you do not undo, delete its folder when you no longer need it.',
+  partly: n => `${plural(n, 'item')} could not be changed`,
+  failed: 'Nothing was changed',
+  failedWhy: 'This app could not write to one of the files. Check that you are allowed to edit it, then try again.',
+  undoFailed: 'Could not undo everything',
+  undoFailedWhy: path => `The undo copy is safe in ${path}. Close this and press u to try again.`,
+}
+
 export const EXPLAIN_HEADINGS = { means: 'What this means', matters: 'Why it matters', todo: 'What you can do', hint: 'Terminal check' }
 
 // ── Footer. Each entry is dropped whole, when the terminal is too narrow. ──
@@ -71,8 +138,13 @@ export const FOOTER = {
   scopeAll: ['Tab all Mac', 'Tab all Mac'],
   refresh: ['r refresh', 'r refresh'],
   quit: ['q quit', 'q quit'],
+  fix: ['f fix', 'f preview fix'],
+  undo: ['u undo', 'u undo'],
+  apply: ['Enter or y apply', 'Enter or y apply'],
+  cancel: ['Esc cancel', 'Esc cancel'],
+  done: ['Enter or Esc close', 'Enter or Esc close'],
   typing: ['Type to search', 'Type to search'],
-  done: ['Enter done', 'Enter done'],
+  endTyping: ['Enter done', 'Enter done'],
   clear: ['Esc clear', 'Esc clear'],
   clearSearch: ['Esc clear search', 'Esc clear search'],
 }
@@ -239,6 +311,7 @@ const FILE_ROLE_RULES = [
 export const fileRole = p => FILE_ROLE[p] || FILE_ROLE_RULES.find(([re]) => re.test(p))?.[1] || (p.endsWith('/SKILL.md') ? 'The instructions inside this skill.' : 'A file used by your AI tools.')
 
 // ── Findings: glance title (6 words or fewer), one-line summary, explain ──
+const UNTIL_YOU_CONFIRM = 'Nothing changes until you confirm.'
 export const FINDINGS = {
   secret: {
     badge: 'security',
@@ -275,7 +348,7 @@ export const FINDINGS = {
     explain: d => ({
       means: `${plural(d.n, 'skill')} ${d.n === 1 ? 'is' : 'are'} in your shared skills folder, but without a shortcut for Claude Code.`,
       matters: `Claude Code cannot use ${d.n === 1 ? 'it' : 'them'}, even when you ask by name. Other tools may still work. Not a security risk.`,
-      todo: 'Press Enter to see which ones. The command below shows how to add the shortcuts and changes nothing by itself.',
+      todo: d.fix ? `Press f to preview adding the shortcuts. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see which ones.',
       hint: 'agentmap fix --kind missing-link',
     }),
   },
@@ -285,7 +358,7 @@ export const FINDINGS = {
     explain: d => ({
       means: `The ${d.app} app is not installed, but ${d.n === 1 ? 'a script it added is' : `${d.n} scripts it added are`} still on this Mac.`,
       matters: d.unused ? 'Harmless clutter. No hook setting uses it, and it is not a security risk by itself.' : 'Mostly clutter, but your AI tools may still try to run it. Not a security risk by itself.',
-      todo: 'Press Enter to see what is left. If you no longer use the app, you can delete the file.',
+      todo: d.fix ? `Press Enter to see what is left, or f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see what is left. If you no longer use the app, you can delete the file.',
       hint: 'agentmap hooks',
     }),
   },
@@ -295,7 +368,7 @@ export const FINDINGS = {
     explain: d => ({
       means: `Codex remembers ${plural(d.total, 'project folder')}. ${d.n} of them no longer ${d.n === 1 ? 'exists' : 'exist'}.`,
       matters: 'Harmless clutter. It makes the file longer but does not fill up your chats or create a security risk.',
-      todo: 'Press Enter to see the folders. You can remove their entries from config.toml.',
+      todo: d.fix ? `Press Enter to see the folders, or f to preview removing them. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the folders. You can remove their entries from config.toml.',
       hint: 'agentmap unused',
     }),
   },
@@ -305,7 +378,7 @@ export const FINDINGS = {
     explain: d => ({
       means: `${plural(d.n, 'plugin')} ${d.n === 1 ? 'is' : 'are'} turned off but still in your settings.`,
       matters: 'Harmless clutter. A plugin that is off does not run, fill up your chats, or create a security risk.',
-      todo: 'Press Enter to see them. Uninstall the ones you will not turn on again.',
+      todo: d.fix ? `Press Enter to see them, or f to preview removing the ones that are not installed. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see them. Uninstall the ones you will not turn on again.',
       hint: 'agentmap plugins',
     }),
   },
@@ -315,7 +388,7 @@ export const FINDINGS = {
     explain: d => ({
       means: `The shortcut ${d.name} points to a skill folder that no longer exists.`,
       matters: 'Harmless clutter. Your AI tools skip it. It is not a security risk.',
-      todo: 'Press Enter to see the shortcut. You can delete it if you do not need the skill.',
+      todo: d.fix ? `Press f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the shortcut. You can delete it if you do not need the skill.',
       hint: 'agentmap audit',
     }),
   },
@@ -378,14 +451,14 @@ export const EXPLAIN = {
     matters: d.manual && d.codex ? 'Wasted chat memory. Codex loads its description in every chat anyway. Not a security risk.'
       : d.manual ? 'No known waste: no tool is recorded as loading it early. Not a security risk.'
         : 'Its description uses a little chat memory in every chat. That is normal, and not a security risk.',
-    todo: 'Press Enter, then open SKILL.md to read its instructions.',
+    todo: d.fix ? `Press f to preview adding a shortcut. ${UNTIL_YOU_CONFIRM}` : 'Press Enter, then open SKILL.md to read its instructions.',
     hint: d.missing ? 'agentmap fix --kind missing-link' : null,
   }),
   hook: d => ({
     means: d.event === 'script' ? `This is a script file in the ${d.tool} folder.${d.unused ? ' No hook setting uses it.' : ''}` : `${d.tool} runs ${d.script} ${d.moment || 'at a set moment'}.`,
     matters: d.appGone ? 'Harmless clutter if it never runs. The app that added it is not installed.'
       : `It runs with your permissions${d.by ? `. It was added by ${d.by}` : ''}. That is fine if you trust the source.`,
-    todo: 'Press Enter to see the app and file behind it.',
+    todo: d.fix ? `Press f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the app and file behind it.',
   }),
   app: d => ({
     means: d.state === 'installed' ? `${d.app} is installed${d.hooks ? ` and added ${plural(d.hooks, 'hook')} to your AI tools` : ''}.`
@@ -397,7 +470,7 @@ export const EXPLAIN = {
   plugin: d => ({
     means: `${d.name} is a plugin for ${d.tool}. It is turned ${d.enabled ? 'on' : 'off'}.`,
     matters: d.enabled ? 'It can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : 'Harmless clutter. It does not run, fill up your chats, or create a security risk.',
-    todo: d.enabled ? 'Press Enter to see the settings file that lists it.' : 'Press Enter to see where it is listed. Uninstall it if you do not need it.',
+    todo: d.fix ? `Press f to preview removing it from settings. ${UNTIL_YOU_CONFIRM}` : d.enabled ? 'Press Enter to see the settings file that lists it.' : 'Press Enter to see where it is listed. Uninstall it if you do not need it.',
     hint: 'agentmap plugins',
   }),
   mcp: d => ({
@@ -423,10 +496,10 @@ export const EXPLAIN = {
         : 'Your AI tools depend on it. It is not clutter, and being listed does not mean something is wrong.',
     todo: d.open ? 'Use ↑ and ↓ to read it. Private values are hidden here.' : 'Press Enter to read it. Private values are hidden here.',
   }),
-  folder: () => ({
+  folder: d => ({
     means: 'Codex remembers this project folder, but the folder no longer exists.',
     matters: 'Harmless clutter. It does not fill up your chats or create a security risk.',
-    todo: 'Press Enter to open config.toml. You can remove the entry for this folder.',
+    todo: d.fix ? `Press f to preview removing it from config.toml. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to open config.toml. You can remove the entry for this folder.',
   }),
   'list:manual': d => ({
     means: `These skills are meant to run only when you ask, but ${d.tool} loads them in every chat.`,
