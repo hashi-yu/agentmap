@@ -254,3 +254,128 @@ test('sync-instructions: @file includes are synced, real divergence is still fla
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+// ---- changes and their rollback backups ----
+const M = await import('../src/mutate.mjs')
+const modeOf = p => fs.lstatSync(p).mode & 0o777
+function changeHome(name) {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), `agentmap-change-${name}-`)), at = (...p) => path.join(homeDir, ...p)
+  const put = (rel, text, mode = 0o644) => { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.writeFileSync(at(rel), text); fs.chmodSync(at(rel), mode) }
+  const token = secret()
+  put('.codex/config.toml', `model = "gpt"\n[mcp_servers.a.env]\nTOKEN = "${token}"\n[projects."/no/such/one"]\ntrust_level = "trusted"\n[projects."/no/such/two"]\ntrust_level = "trusted"\n`, 0o640)
+  put('.claude/settings.json', JSON.stringify({ env: { API_KEY: token }, enabledPlugins: { 'off@m': false, 'on@m': true } }, null, 2))
+  put('.codex/old.sh', '#!/bin/sh\necho hello\n', 0o755)
+  put('.agents/skills/demo/SKILL.md', 'Body.\n')
+  fs.mkdirSync(at('.claude/skills'))
+  fs.symlinkSync('/no/such/skill', at('.claude/skills/ghost'))
+  const read = rel => fs.readFileSync(at(rel), 'utf8')
+  return { homeDir, at, put, read, token, clean: kind => M.planClean({ homeDir, kinds: [kind], appsDir: at('Applications') }).rows, fix: kind => M.planFix({ homeDir, kinds: [kind] }).rows, end: () => fs.rmSync(homeDir, { recursive: true, force: true }) }
+}
+const applyIn = (h, rows) => M.executePlan(rows, { apply: true, homeDir: h.homeDir, label: 'tui' })
+const idOf = run => path.basename(run.backupDir)
+
+test('every change can be undone exactly, and discard leaves no copy behind', () => {
+  const h = changeHome('undo')
+  try {
+    const list = () => fs.readdirSync(h.homeDir, { recursive: true }).sort().map(rel => { const p = h.at(rel), st = fs.lstatSync(p); return [rel, st.mode, st.isSymbolicLink() ? fs.readlinkSync(p) : st.isFile() ? fs.readFileSync(p, 'utf8') : ''] })
+    const before = list()
+    for (const rows of [h.clean('dead-project'), h.clean('broken-symlink'), h.clean('orphan-hook'), h.clean('disabled-plugin'), h.fix('missing-link')]) {
+      assert.ok(rows.length, 'has something to do')
+      const run = applyIn(h, rows)
+      assert.ok(run.results.every(r => r.status === 'applied'))
+      assert.notDeepEqual(list().filter(([rel]) => !rel.startsWith('.agentmap-backups')), before)
+      assert.equal(modeOf(h.at('.agentmap-backups')), 0o700)
+      assert.equal(modeOf(run.backupDir), 0o700)
+      for (const e of fs.readdirSync(run.backupDir, { recursive: true, withFileTypes: true })) assert.equal(modeOf(path.join(e.parentPath ?? e.path, e.name)), e.isDirectory() ? 0o700 : 0o600, e.name)
+      assert.ok(!fs.readFileSync(path.join(run.backupDir, 'manifest.json'), 'utf8').includes(h.token), 'the manifest holds no values')
+      const back = M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
+      assert.equal(back.discarded, true)
+      assert.deepEqual(list(), before, rows[0].kind)
+    }
+  } finally { h.end() }
+})
+
+test('restore keeps its backup unless told to discard it', () => {
+  const h = changeHome('keep')
+  try {
+    const run = applyIn(h, h.clean('dead-project'))
+    M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true })
+    assert.equal(M.listBackups({ homeDir: h.homeDir }).length, 1)
+  } finally { h.end() }
+})
+
+test('planImpact names files with private values, never the values, and changes nothing', () => {
+  const h = changeHome('impact')
+  try {
+    const config = M.planImpact(h.clean('dead-project'), { homeDir: h.homeDir })
+    assert.deepEqual(config, { paths: ['~/.codex/config.toml'], privateFiles: ['~/.codex/config.toml'], folders: [] })
+    assert.deepEqual(M.planImpact(h.clean('disabled-plugin'), { homeDir: h.homeDir }).privateFiles, ['~/.claude/settings.json'])
+    assert.deepEqual(M.planImpact(h.clean('orphan-hook'), { homeDir: h.homeDir }).privateFiles, [], 'a script without private values')
+    assert.deepEqual(M.planImpact(h.fix('missing-link'), { homeDir: h.homeDir }), { paths: ['~/.claude/skills/demo'], privateFiles: [], folders: [] })
+    h.put('.codex/old.sh', 'x'.repeat(300 * 1024))
+    assert.deepEqual(M.planImpact(h.clean('orphan-hook'), { homeDir: h.homeDir }).privateFiles, ['~/.codex/old.sh'], 'too big to check counts as private')
+    assert.ok(!fs.existsSync(h.at('.agentmap-backups')))
+  } finally { h.end() }
+})
+
+test('a settings file that is a link into a Git folder: the link survives, and the folder is reported', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const h = changeHome('dotfiles')
+  try {
+    const git = (...a) => execFileSync('git', ['-C', h.at('dotfiles'), '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { stdio: 'pipe' })
+    fs.mkdirSync(h.at('dotfiles'))
+    fs.renameSync(h.at('.codex/config.toml'), h.at('dotfiles/config.toml'))
+    fs.symlinkSync('../dotfiles/config.toml', h.at('.codex/config.toml'))
+    git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x')
+    fs.writeFileSync(h.at('dotfiles/new.txt'), 'x')
+    const original = h.read('.codex/config.toml'), rows = h.clean('dead-project')
+    assert.deepEqual(M.planImpact(rows, { homeDir: h.homeDir }).folders, [{ path: '~/dotfiles', hasRemote: false, changed: 1, commits: 1 }])
+    const run = applyIn(h, rows)
+    assert.equal(fs.readlinkSync(h.at('.codex/config.toml')), '../dotfiles/config.toml')
+    assert.ok(!h.read('dotfiles/config.toml').includes('/no/such'))
+    M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
+    assert.equal(h.read('dotfiles/config.toml'), original)
+    assert.equal(fs.readlinkSync(h.at('.codex/config.toml')), '../dotfiles/config.toml')
+    fs.writeFileSync(h.at('dotfiles/.git/index'), 'broken')
+    assert.equal(M.planImpact(rows, { homeDir: h.homeDir }).folders[0].changed, null, 'what Git cannot answer is unknown, not zero')
+  } finally { h.end() }
+})
+
+test('a change that could not be made leaves the backup restorable', () => {
+  const h = changeHome('denied')
+  try {
+    fs.chmodSync(h.at('.claude/skills'), 0o555)
+    const run = applyIn(h, h.clean('broken-symlink'))
+    assert.equal(run.results[0].status, 'failed')
+    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true }).discarded, true)
+    assert.equal(fs.readlinkSync(h.at('.claude/skills/ghost')), '/no/such/skill')
+    fs.chmodSync(h.at('.claude/skills'), 0o755)
+  } finally { h.end() }
+})
+
+test('restore reports edits made after the change', () => {
+  const h = changeHome('drift')
+  try {
+    const run = applyIn(h, h.clean('dead-project')), dry = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir }).rows.map(r => r.changed)
+    assert.deepEqual(dry(), [false])
+    fs.appendFileSync(h.at('.codex/config.toml'), '# mine\n')
+    assert.deepEqual(dry(), [true])
+  } finally { h.end() }
+})
+
+test('an incomplete backup is refused before anything is removed, and a failed backup leaves no copy', () => {
+  const h = changeHome('broken')
+  try {
+    const run = applyIn(h, h.clean('dead-project')), now = h.read('.codex/config.toml')
+    fs.rmSync(path.join(run.backupDir, 'data'), { recursive: true })
+    assert.throws(() => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true }), /incomplete/)
+    assert.equal(h.read('.codex/config.toml'), now)
+    assert.ok(fs.existsSync(run.backupDir))
+    fs.rmSync(run.backupDir, { recursive: true })
+    const rows = [...h.clean('disabled-plugin'), ...h.clean('orphan-hook')], settings = h.read('.claude/settings.json')
+    fs.chmodSync(h.at('.codex/old.sh'), 0) // the second file cannot be copied
+    assert.throws(() => applyIn(h, rows))
+    assert.equal(h.read('.claude/settings.json'), settings)
+    assert.deepEqual(fs.readdirSync(h.at('.agentmap-backups')), [])
+  } finally { h.end() }
+})
