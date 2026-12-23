@@ -371,7 +371,7 @@ export const EXPLAIN = {
     matters: !d.checked ? 'Without a confirmed list, wasted chat memory cannot be measured. It does not mean something is wrong.'
       : d.manual ? 'Wasted chat memory. Manual-only skills take up room before you need them. Not a security risk.' : 'Nothing is wasted here, and this is not a security risk.',
     todo: d.codex && !d.checked ? 'Press r to check. This starts Codex briefly, and Codex may update its own cache.' : 'Press Enter to see its skills, hooks and settings files.',
-    hint: !d.checked && !d.codex ? 'agentmap skills --ask' : null,
+    hint: !d.checked && !d.codex && !d.inProject ? 'agentmap skills --ask' : null,
   }),
   skill: d => ({
     means: `${d.manual ? 'This skill is meant to run only when you ask for it by name.' : 'You can ask for this skill, and the AI can also start it when it seems useful.'}${d.missing ? " Claude Code can't see it, because it has no shortcut to it." : d.off ? ' It is turned off in Claude Code settings.' : ''}`,

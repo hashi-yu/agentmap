@@ -138,7 +138,7 @@ export function runTui({ color = true } = {}) {
     const s = state
     if (scope === 'global') return s
     const own = list => list.filter(x => x.scope === 'repo'), hooks = own(s.hooks)
-    const part = { ...s, hooks, skills: s.skills.filter(k => k.inProject), missingClaudeSkills: [], plugins: own(s.plugins), mcp: own(s.mcp), configFiles: own(s.configFiles), brokenLinks: own(s.brokenLinks), secretKeys: own(s.secretKeys), deadProjects: [],
+    const part = { ...s, hooks, skills: s.skills.filter(k => k.inProject).map(k => ({ ...k, ...k.inProject })), missingClaudeSkills: [], plugins: own(s.plugins), mcp: own(s.mcp), configFiles: own(s.configFiles), brokenLinks: own(s.brokenLinks), secretKeys: own(s.secretKeys), deadProjects: [],
       apps: s.apps.map(a => ({ ...a, wrote: a.wrote.filter(h => h.scope === 'repo') })).filter(a => a.wrote.length).map(a => ({ ...a, hooks: a.wrote.length })), worktrees: s.worktrees.filter(w => w.isCurrentRepo) }
     const used = new Set([...hooks, ...part.plugins, ...part.mcp, ...part.configFiles].map(x => x.agent).concat(part.skills.flatMap(k => Object.keys(k.linked).filter(a => k.linked[a]))))
     return { ...part, agents: s.agents.filter(a => used.has(a.id)) }
@@ -316,7 +316,7 @@ export function runTui({ color = true } = {}) {
         const skillRows = confirmed ? [...(manual.length ? [listRow('manual', T.LISTS.toolManual, manual)] : []), listRow('skills', T.LISTS.toolSkills, loaded)]
           : [...(linked.length ? [listRow('linked', T.LISTS.toolLinked, linked)] : []), ...(off.length ? [listRow('off', T.LISTS.toolOff, off)] : [])]
         return { kind, title: a.name, facts: [[F.skills, skillsFact], [F.hooks, String(hooks || V.none)], ...(codex && confirmed && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
-          explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length }),
+          explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length, inProject: scope === 'repo' }),
           rows: () => [...skillRows,
             ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length))] : []),
             ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length))] : []), ...part.configFiles.filter(f => f.agent === key).map(f => fileRow(f.path))] }
@@ -330,9 +330,11 @@ export function runTui({ color = true } = {}) {
         return { kind, title, facts: [[F.tool, agentName(tool)], [F.count, String(itemsOf(rows()).length)]], rows, explain: () => which === 'folders' ? T.explain('folder') : T.explain('list:' + which, { tool: agentName(tool) }) }
       }
       case 'skill': {
-        const k = s.skills.find(x => x.path === key)
-        if (!k) return none
-        const missing = s.missingClaudeSkills.includes(k), works = reach(k)
+        const found = s.skills.find(x => x.path === key)
+        if (!found) return none
+        const here = scope === 'repo' && found.inProject // inside a project a tool sees its global links and the project's own
+        const k = here ? { ...found, linked: Object.fromEntries(s.agents.map(a => [a.id, found.linked[a.id] || here.linked[a.id]])), disabledIn: here.disabledIn } : found
+        const missing = s.missingClaudeSkills.includes(found) && !k.linked['claude-code'], works = reach(k)
         const from = (V.origin[k.source.kind] || V.origin.unknown)(k.source.ref)
         return { kind, title: k.name, text: k.description, facts: [...works.map(([st, ids], n) => [n ? '' : F.works, V.reach(ids.map(agentName).join(', '), T.REACH[st])]), [F.starts, k.mode === 'user' ? V.manual : V.auto], ...(k.uses == null ? [] : [[F.used, V.times(k.uses, k.lastUsedAt)]]), scopeFact(k.scope === 'repo'), [F.source, from], [F.added, k.created], [F.folder, k.path]],
           explain: () => T.explain('skill', { manual: k.mode === 'user', codex: !!k.loaded.codex, missing, off: !!k.disabledIn['claude-code'] }),

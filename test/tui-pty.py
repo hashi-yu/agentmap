@@ -1112,7 +1112,7 @@ def linked_skills(cols, rows):
         a.goto('list:claude-code/linked').key(ENTER)
         ok('in a project, only its own skills are listed', names() == ['app-skill'], a.text())
         a.keys(ESC, ESC).goto('agent:codex').key(SPACE)
-        ok('in a project, Explain counts only its own skills and does not blame this Mac', a.explained() and 'Codex has 0 linked skills.' in a.pane() and 'on this Mac' not in a.pane(), a.pane())
+        ok('in a project, Explain counts only its own skills and does not blame this Mac', a.explained() and 'Codex has 0 linked skills.' in a.pane() and 'on this Mac' not in a.pane() and 'Terminal check' not in a.pane() and 'skills --ask' not in a.pane(), a.pane())
         a.keys(SPACE, ENTER)
         ok('in a project, Codex is not confirmed, and r is not offered as the way to do it', '0 linked (not confirmed)' in flat() and 'Checked' not in flat(), a.text())
         a.finish(); out.update(a.verdicts(tag))
@@ -1133,6 +1133,39 @@ def linked_skills(cols, rows):
         ok('the other list holds just that skill', 'Linked skills turned off' in a.text() and names() == ['manual-2'], a.text())
         a.key(ENTER); ok('and the skill agrees', 'Claude Code: turned off in settings' in flat(), a.text())
         a.finish(); out.update(a.verdicts(tag + ', one off'))
+
+    # two global skills linked into the project as well: one Claude Code only gets here, one this project turns off
+    app = os.path.join(home, 'projects/app')
+    for n in ('demo', 'auto-one'):
+        os.symlink(f'../../../../.agents/skills/{n}', os.path.join(app, '.claude/skills', n))
+    settings = os.path.join(app, '.claude/settings.json')
+    write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'auto-one': False}}))
+    with session() as a:
+        a.ready()
+        ok('a link inside one project does not hide that Claude Code misses the skill elsewhere', "Claude Code can't see 2 skills" in a.text(), a.text())
+        a.goto('cat:agents').key(ENTER).goto('agent:claude-code')
+        ok('links and settings of a project leave the global count alone', row() == '> Claude Code 6 linked', row())
+        a.key(ENTER); ok('and the global number of skills turned off', '6 linked, 1 off (not confirmed)' in flat(), a.text())
+        a.goto('list:claude-code/linked').key(ENTER).goto('skill:~/.agents/skills/auto-one').key(ENTER)
+        ok('a skill only this project turns off is still linked globally', re.search(r'^    Claude Code +linked\b', a.text(), re.M), a.text())
+        a.key(TAB).goto('cat:agents').key(ENTER)
+        ok('in a project, tools without a link there are not listed', not re.search(r'^  (?:  |> )(?:pi|Antigravity)\b', a.text(), re.M), a.text())
+        a.goto('agent:codex', UP); ok('in a project, Codex does not claim links from outside it', row() == '> Codex', row())
+        a.goto('agent:opencode'); ok('in a project, opencode counts what it reads there', row() == '> opencode 3 linked', row())
+        a.goto('agent:claude-code', UP).key(SPACE)
+        ok('in a project, Explain counts its links and names no command that only checks outside it', a.explained() and '2 linked skills, and 1 more turned off' in a.pane() and 'Terminal check' not in a.pane(), a.pane())
+        a.keys(SPACE, ENTER)
+        ok('in a project, Claude Code says 2 linked, 1 off (not confirmed)', '2 linked, 1 off (not confirmed)' in flat(), a.text())
+        a.goto('list:claude-code/linked').key(ENTER)
+        ok('a global skill linked into the project is listed there', names() == ['app-skill', 'demo'], a.text())
+        a.goto('skill:~/.agents/skills/demo').key(SPACE)
+        ok('Explain does not say Claude Code misses a skill this project links', a.explained() and "can't see" not in a.pane(), a.pane())
+        a.keys(SPACE, ENTER)
+        ok('and its page agrees, without losing what is known globally', re.search(r'^    Claude Code +linked\b', a.text(), re.M) and re.search(r'^    Codex +loads it\b', a.text(), re.M), a.text())
+        a.keys(ESC, ESC).goto('list:claude-code/off').key(ENTER)
+        ok('a global skill the project turns off is listed as off', names() == ['auto-one'], a.text())
+        a.key(ENTER); ok('and its page agrees', 'Claude Code: turned off in settings' in flat(), a.text())
+        a.finish(); out.update(a.verdicts(tag + ', linked into a project'))
     return out, {}, {}
 
 
