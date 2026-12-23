@@ -430,25 +430,34 @@ export function runTui({ color = true } = {}) {
     return [v.target, ...(/^(?:skill|app|hook|plugin):/.test(v.fr.id) ? [v.fr.id] : [])].find(fixFor)
   }
   const attempt = fn => { try { return fn() } catch { return null } }
-  function previewFix(id, note = '') {
+  function proposal(id) { // everything the preview tells the user, so that it can be compared with the truth when they answer
     const fix = fixFor(id), actions = (fix && attempt(() => plan(fix))) || []
-    change = { phase: 'preview', id, fix, actions, impact: planImpact(actions), note, scroll: 0, seen: false }
+    return { id, fix, actions, impact: planImpact(actions) }
   }
+  const sameProposal = (a, b) => { const all = c => JSON.stringify([c.fix && [...c.fix.wanted, c.fix.total], c.actions, c.impact]); return all(a) === all(b) }
+  function previewFix(p, note = '') { change = { phase: 'preview', ...p, note, scroll: 0, seen: false } }
   const onDisk = p => attempt(() => fs.lstatSync(p.replace(/^~/, os.homedir())))
-  const undoRows = last => attempt(() => restoreBackup({ id: last.id }).rows)
-  function previewUndo(last) { change = { phase: 'preview', undo: last, rows: undoRows(last), scroll: 0, seen: false } }
+  const drop = last => undo.splice(undo.indexOf(last), 1)
+  // `now` is what would be undone, and what is on disk at this moment; null when the undo copy is unusable.
+  function previewUndo(last, now = attempt(() => restoreBackup({ id: last.id })), note = '') {
+    if (!now) drop(last) // or it would stand in the way of the changes before it
+    change = { phase: 'preview', undo: last, rows: now?.rows, expect: now?.seen, note, scroll: 0, seen: false }
+  }
   function finish(ok, title, lines, more = {}) { change = { phase: 'result', ok, title, lines: lines.filter(Boolean), scroll: 0, seen: false, ...more } }
 
   function applyFix() {
-    const { id, fix, actions } = change, now = attempt(() => plan(fix))
-    if (JSON.stringify(now) !== JSON.stringify(actions)) { reload(); return previewFix(id, T.PREVIEW_CHANGE.moved) }
+    const { actions, id } = change
+    load() // what is on disk now decides, not what was there when the preview opened
+    const now = proposal(id)
+    if (!sameProposal(now, change)) { startLoading(); return previewFix(now, T.PREVIEW_CHANGE.moved) }
+    const { fix } = now
     const run = attempt(() => executePlan(actions, { apply: true, label: 'tui' }))
     const done = run ? run.results.filter(r => r.status === 'applied').length : 0, failed = actions.length - done
     const backupId = run?.backupDir && base(run.backupDir)
     if (!done) {
-      if (backupId) attempt(() => restoreBackup({ id: backupId, apply: true, discard: true })) // no change, so no copy to keep
+      const cleared = !backupId || attempt(() => restoreBackup({ id: backupId, apply: true, discard: true }))?.discarded // no change, so no copy to keep
       reload()
-      return finish(false, T.RESULT.failed, [T.RESULT.failedWhy])
+      return finish(false, T.RESULT.failed, [T.RESULT.failedWhy, !cleared && T.RESULT.copyKept(tilde(run.backupDir))])
     }
     const last = { id: backupId, path: tilde(run.backupDir), from: view().fr.sel, title: T.CHANGE[fix.kind].done(done) }
     undo.push(last)
@@ -456,11 +465,15 @@ export function runTui({ color = true } = {}) {
     reload()
     finish(true, last.title, [failed && `${T.RESULT.partly(failed)}. ${T.RESULT.failedWhy}`, T.RESULT.undoHint, change.impact.privateFiles.length && T.RESULT.privateKept], { undo: last })
   }
-  function applyUndo(last) {
-    const back = attempt(() => restoreBackup({ id: last.id, apply: true, discard: true }))
-    if (back) undo.splice(undo.indexOf(last), 1)
+  function applyUndo(last, expect) {
+    let back, error
+    try { back = restoreBackup({ id: last.id, apply: true, discard: true, expect }) } catch (e) { error = e }
+    if (back?.moved) return previewUndo(last, back, T.PREVIEW_CHANGE.moved)
+    const lost = error?.code === 'BACKUP_UNUSABLE'
+    if (back || lost) drop(last)
     reload(last.from)
-    if (!back) return finish(false, T.RESULT.undoFailed, [T.RESULT.undoFailedWhy(last.path)])
+    if (lost) return finish(false, T.RESULT.undoImpossible, [T.PREVIEW_CHANGE.undoGone(last.path)])
+    if (error) return finish(false, T.RESULT.undoFailed, [T.RESULT.undoFailedWhy(last.path)])
     finish(true, T.RESULT.undone, [`${T.PREVIEW_CHANGE.undoes}: ${last.title}.`, back.discarded ? T.RESULT.copyDeleted : T.RESULT.copyKept(last.path)])
   }
   function changeLines(w) {
@@ -476,6 +489,7 @@ export function runTui({ color = true } = {}) {
     }
     say(c.undo ? P.undoHeading : P.heading, CYAN + BOLD)
     out.push(line())
+    if (c.note) { say(c.note, COLOR.yellow); out.push(line()) }
     if (c.undo) {
       if (!c.rows) { say(P.undoGone(c.undo.path), BOLD); return out }
       say(P.undoTitle, BOLD); say(P.undoEffect)
@@ -487,7 +501,6 @@ export function runTui({ color = true } = {}) {
     const kind = c.fix.kind, words = T.CHANGE[kind], names = c.actions.map(nameOf), left = c.fix.total - names.length
     const file = { 'dead-project': '~/.codex/config.toml', 'disabled-plugin': '~/.claude/settings.json' }[kind]
     const tools = { 'missing-link': ['claude-code'], 'disabled-plugin': ['claude-code'], 'broken-symlink': [...new Set(names.flatMap(toolsReading))] }[kind] || ['codex']
-    if (c.note) { say(c.note, COLOR.yellow); out.push(line()) }
     say(words.title(names.length), BOLD); say(words.effect)
     facts([[words.items, names], ...(file ? [[P.file, [file]]] : []), [P.tools, [tools.map(agentName).join(', ')]], [P.savedTo, ['~/.agentmap-backups']]])
     warn([
@@ -762,7 +775,9 @@ export function runTui({ color = true } = {}) {
     if (!state.loading.codex) reload(undefined, { runCodex: true })
   }
   // Read everything again. The cursor goes to `want`, or stays on its row, or moves to the nearest row that is left.
-  function reload(want, { runCodex = false } = {}) {
+  function reload(want, options) { load(want, options); startLoading(options) }
+  const startLoading = ({ runCodex = false } = {}) => { stopLoading = startPhase2(state, render, { runCodex }) }
+  function load(want, { runCodex = false } = {}) {
     const { fr, items, at } = view(), ids = items.map(r => r.id)
     stopLoading()
     const old = state
@@ -775,7 +790,6 @@ export function runTui({ color = true } = {}) {
     while (stack.length > 1 && (node(top().id).kind === 'gone' || leaf() && !onDisk(node(top().id).file.path))) stack.pop() // its page went away with it
     const left = new Set(itemsOf(rowsOf(fr)).map(r => r.id))
     fr.sel = [want, ...ids.slice(at), ...ids.slice(0, at).reverse()].find(id => left.has(id)) ?? null
-    stopLoading = startPhase2(state, render, { runCodex })
   }
   const KEYS = { '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', '[5~': 'pageUp', '[6~': 'pageDown' }
   function handleChange(k, nav) { // while a preview or a result is open, no other key does anything
@@ -784,8 +798,11 @@ export function runTui({ color = true } = {}) {
     else if (nav === 'pageUp' || nav === 'pageDown') c.scroll += nav === 'pageUp' ? -page : page
     else if (k === 'q') quit(0)
     else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r') change = { phase: 'idle' }
-    else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.undo ? applyUndo(c.undo) : applyFix()
-    else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) undoRows(c.undo)?.every(r => !r.changed) ? applyUndo(c.undo) : previewUndo(c.undo)
+    else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.undo ? applyUndo(c.undo, c.expect) : applyFix()
+    else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) {
+      const now = attempt(() => restoreBackup({ id: c.undo.id }))
+      now?.rows.every(r => !r.changed) ? applyUndo(c.undo, now.seen) : previewUndo(c.undo, now)
+    }
   }
   function handle(k) {
     if (k === '\x03') quit(130)
@@ -811,7 +828,7 @@ export function runTui({ color = true } = {}) {
     if (k === ' ') { explaining = !explaining; return }
     if (k === '/' && !leaf()) { typing = true; explaining = false; return }
     if (k === 'r') return refresh()
-    if (k === 'f' && canStart()) { const id = fixTarget(); if (id) previewFix(id); return }
+    if (k === 'f' && canStart()) { const id = fixTarget(); if (id) previewFix(proposal(id)); return }
     if (k === 'u' && canStart() && undo.length) return previewUndo(undo.at(-1))
     if (k === 'q') quit(0)
   }

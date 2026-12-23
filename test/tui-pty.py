@@ -1299,6 +1299,61 @@ def changes(cols, rows):
         ok('a change that fails says so and leaves nothing behind', 'Nothing was changed' in t and 'could not write' in t and not os.path.exists(backups) and contents(home) == original, a.text())
         do(ESC); end('edits made elsewhere')
 
+    # something else writes while a preview is open, or between a change and its undo
+    demo, asks = f'{skills}/demo', lambda: a.st['page'] == 'change:preview' and 'the preview was updated' in a.pane()
+    kept = lambda: len(os.listdir(backups)) == 1 if os.path.isdir(backups) else False
+    with session() as a:
+        a.ready(); page_of('cat:skills', 'skill:~/.agents/skills/demo'); do(b'f', ENTER, ENTER, b'u')
+        os.unlink(demo); write(f'{demo}/SKILL.md', 'mine')
+        do(ENTER); t = a.pane()
+        ok('race: a folder put in place of the shortcut stops the undo and is shown', asks() and '~/.claude/skills/demo was edited after this change' in t and read(f'{demo}/SKILL.md') == 'mine' and kept(), a.text())
+        do(ESC); shutil.rmtree(demo); os.symlink('../../.agents/skills/manual-2', demo)
+        do(b'u'); ok('race: a shortcut that now leads elsewhere is a reason to ask', '~/.claude/skills/demo was edited after this change' in a.pane() and os.path.islink(demo), a.text())
+        do(ENTER); ok('race: and is removed once confirmed', 'Undone.' in a.pane() and not os.path.lexists(demo), a.text())
+        do(ESC); ok('race: undone in the end', contents(home) == original, a.text())
+
+        page_of('find:folders'); do(b'f', ENTER, ENTER, b'u')
+        write(config, read(config) + '# new work\n'); do(ENTER)
+        ok('later: an edit made while the undo preview is open stops it', asks() and 'config.toml was edited after this change' in a.pane() and '# new work' in read(config) and kept(), a.text())
+        do(ENTER); ok('later: confirming what is now shown undoes it', 'Undone.' in a.pane() and contents(home) == original, a.text()); do(ESC)
+
+        page_of('find:folders'); do(b'f', ENTER); os.chmod(config, 0o600); do(b'u')
+        ok('mode: changed permissions are a reason to ask', a.st['page'] == 'change:preview' and 'permissions' in a.pane() and os.stat(config).st_mode & 0o777 == 0o600 and kept(), a.text())
+        do(ENTER); ok('mode: put back once confirmed', contents(home) == original); do(ESC)
+
+        page_of('cat:skills', 'skill:~/.agents/skills/demo'); do(b'f', ENTER); os.chmod(skills, 0o555)
+        for how, ks in (('at once', [b'u']), ('later', [ESC, b'u', ENTER])):
+            do(*ks); t = a.pane()
+            ok(f'deny: an undo {how} that cannot remove the shortcut says so and keeps the copy', 'Could not undo everything' in t and 'press u to try again' in t and 'Everything is back' not in t and os.path.islink(demo) and kept(), a.text())
+        os.chmod(skills, 0o755); do(ESC, b'u', ENTER)
+        ok('deny: trying again works', 'Undone.' in a.pane() and contents(home) == original, a.text()); do(ESC)
+
+        for how in ('before u', 'after u'):
+            page_of('find:folders'); do(b'f', ENTER); applied_config = read(config)
+            if how == 'after u':
+                do(ESC, b'u')
+            shutil.rmtree(os.path.join(backups, os.listdir(backups)[0], 'data')); do(ENTER if how == 'after u' else b'u'); t = a.pane()
+            ok(f'missingcopy, {how}: it says the copy is unusable and promises nothing', 'is missing or damaged' in t and 'cannot be undone here' in t and not re.search(r'safe|try again|Press Enter|Undone\.', t) and read(config) == applied_config, a.text())
+            was = do(ESC).text(); ok(f'missingcopy, {how}: u is no longer offered', 'u undo' not in was)
+            shutil.rmtree(backups); write(config, original[config][1].decode())
+            page_of('find:shortcut'); do(b'f', ENTER, b'u', ESC)  # reads everything again
+
+        page_of('find:plugins'); do(b'f'); assert_off = 'offplugin@market' in a.pane()
+        installed = write(at('.claude/plugins/installed_plugins.json'), json.dumps({'plugins': {'offplugin@market': [{'version': '1'}]}})); held = read(settings)
+        do(ENTER); t = a.pane()
+        ok('newinstall: a plugin installed meanwhile stays in the settings', assert_off and asks() and 'Nothing here can be fixed automatically' in t and 'Press Enter' not in t and read(settings) == held and not os.path.exists(backups), a.text())
+        do(ENTER, b'y'); ok('newinstall: and cannot be confirmed any more', read(settings) == held and not os.path.exists(backups)); do(ESC)
+        shutil.rmtree(os.path.dirname(installed))
+
+        write(config, '[projects."/no/such/folder/one"]\ntrust_level = "trusted"\n'); page_of('find:shortcut'); do(b'f', ENTER, b'u', ESC)
+        page_of('find:folders'); do(b'f'); calm = 'private values' not in a.pane()
+        write(config, read(config) + f'[mcp_servers.demo.env]\nDEMO_API_KEY = "{secrets["toml env"]}"\n'); held = read(config)
+        do(ENTER); ok('private: a key added meanwhile is warned about before anything is copied', calm and asks() and 'config.toml holds private values' in a.pane() and read(config) == held and not os.path.exists(backups), a.text())
+        do(ENTER); ok('private: confirming the warning applies it', '/no/such' not in read(config) and 'undo copy holds private values' in a.pane())
+        do(b'u'); ok('private: and undo deletes the copy', read(config) == held and not os.path.exists(backups))
+        write(config, original[config][1].decode())
+        end('writes from elsewhere')
+
     # settings kept in a Git folder of their own, with work that is only on this Mac
     os.makedirs(at('dotfiles')); os.rename(config, at('dotfiles/config.toml')); os.symlink('../dotfiles/config.toml', config)
     for args in (['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x']):

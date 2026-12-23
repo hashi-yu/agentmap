@@ -93,7 +93,7 @@ export const PREVIEW_CHANGE = {
   prompt: 'Press Enter or y to apply. Press Esc to cancel.',
   undoTitle: 'Undo the last change',
   undoEffect: 'This puts everything below back as it was before the change.',
-  undoGone: path => `The undo copy is no longer in ${path}, so this change cannot be undone here.`,
+  undoGone: path => `The undo copy in ${path} is missing or damaged, so this change cannot be undone here. Your files were left as they are.`,
   nothing: 'Nothing here can be fixed automatically',
   nothingWhy: 'This app found nothing it can change safely here. Your files are as they were.',
   moved: 'Your files changed while this was open, so the preview was updated. Please read it again.',
@@ -106,7 +106,7 @@ export const PREVIEW_CHANGE = {
   notSent: n => `${plural(n, 'commit')} not sent`,
   noCopy: 'no online copy',
   unknown: 'work this app could not check',
-  editedSince: file => `${file} was edited after this change. Undoing also loses those later edits.`,
+  editedSince: file => `${file} was edited after this change (its content, type or permissions). Undoing loses that and brings back the older version.`,
 }
 export const RESULT = {
   undoHint: 'Press u to undo this, now or any time until you quit. After that, the command "agentmap backup" can still do it.',
@@ -118,7 +118,8 @@ export const RESULT = {
   failed: 'Nothing was changed',
   failedWhy: 'This app could not write to one of the files. Check that you are allowed to edit it, then try again.',
   undoFailed: 'Could not undo everything',
-  undoFailedWhy: path => `The undo copy is safe in ${path}. Close this and press u to try again.`,
+  undoFailedWhy: path => `This app could not write to one of the files. Check that you are allowed to edit it, then close this and press u to try again. The undo copy is kept in ${path}.`,
+  undoImpossible: 'This change can no longer be undone here',
 }
 
 export const EXPLAIN_HEADINGS = { means: 'What this means', matters: 'Why it matters', todo: 'What you can do', hint: 'Terminal check' }
