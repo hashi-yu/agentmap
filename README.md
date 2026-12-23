@@ -31,6 +31,7 @@ ln -sf "$(pwd)/agentmap.mjs" ~/.local/bin/agentmap
 - **Cross-category search:** press `/` on the top screen to search across findings, skills, hooks, apps, plugins, MCP servers, worktrees, and config files at once.
 - **Work only on this Mac:** flags local commits and branches that have not been pushed to any remote, alongside unsaved edits and last-edited age.
 - **Per-tool skill visibility:** shows which tools load, link, disable, or miss each skill, plus fast usage recency from `~/.claude.json`.
+- **Chat Memory:** ranks what fills a chat before you type anything (standing instructions, skills, MCP servers) with a bar for each measured size, the same sizes as `agentmap bloat`. Each item counts once, skills that no tool has confirmed loading are listed apart, and MCP servers show as not measured. It is worked out after the first frame.
 - **Confirmed cleanup and fixes:** press `f` on a missing skill shortcut, deleted Codex folder, leftover script, disabled plugin, or broken shortcut to preview exactly what would change. Nothing is written until you confirm, an undo copy is saved first, and `u` puts everything back.
 - **Adaptive layout & wide-character safety:** switches cleanly between wide 2-pane (`>= 110` columns) and narrow 1-pane (`< 110` columns) using CUP-anchored ANSI rendering so CJK filenames and Japanese `SKILL.md` files never shift borders.
 

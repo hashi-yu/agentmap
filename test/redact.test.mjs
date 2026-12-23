@@ -516,3 +516,26 @@ test('a folder with read-only parts is restored completely', () => {
     fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o755)
   } finally { h.end() }
 })
+
+test('chat memory in the TUI has the sizes of collectBloat, starts no program and opens no credential file', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const h = changeHome('memory')
+  try {
+    const skill = (name, more = '') => h.put(`.agents/skills/${name}/SKILL.md`, `---\nname: ${name}\ndescription: What ${name} does.\n${more}---\nBody.\n`)
+    skill('auto'); skill('manual', 'disable-model-invocation: true\n'); skill('asked', 'disable-model-invocation: true\n')
+    fs.mkdirSync(h.at('.agents/skills/linked'))
+    h.put('.codex/auth.json', `{"OPENAI_API_KEY":"${secret()}"}`)
+    fs.symlinkSync('../../../.codex/auth.json', h.at('.agents/skills/linked/SKILL.md'))
+    h.put('.claude/CLAUDE.md', 'x'.repeat(5000)); h.put('.codex/AGENTS.md', '')
+    h.put('app/AGENTS.md', 'y'.repeat(300)); h.put('app/.claude/skills/own/SKILL.md', '---\nname: own\ndescription: Own.\n---\n'); fs.mkdirSync(h.at('app/.git'))
+    h.put('tmp/agentmap-cache/codex-native.json', '{"skills":["asked"]}')
+    for (const cmd of ['git', 'codex', 'grep', 'which']) h.put(`bin/${cmd}`, `#!/bin/sh\necho ${cmd} >> "${h.at('ran')}"\n`, 0o755)
+    const script = `const L = await import(${JSON.stringify(new URL('../src/tui-loader.mjs', import.meta.url).href)}); console.log(JSON.stringify(L.measureMemory(L.loadPhase1())))`
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: h.at('app'), env: { HOME: h.homeDir, TMPDIR: h.at('tmp'), PATH: h.at('bin') }, encoding: 'utf8' })
+    assertClean(out, 'chat memory')
+    const { global, repo } = JSON.parse(out), brief = list => list.map(m => [m.name, m.bytes, m.confirmed])
+    assert.deepEqual(brief(global), [['~/.claude/CLAUDE.md', 5000, true], ['AGENTS.md', 300, true], ['asked', 'asked: What asked does.'.length, true], ['auto', 'auto: What auto does.'.length, false], ['own', 9, false], ['demo', 5, false]]) // demo comes with changeHome
+    assert.deepEqual(brief(repo), [['AGENTS.md', 300, true], ['own', 9, false]])
+    assert.ok(!fs.existsSync(h.at('ran')))
+  } finally { h.end() }
+})

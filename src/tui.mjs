@@ -196,6 +196,18 @@ export function runTui({ color = true } = {}) {
     if (p.project) return T.TAG.forProject(shortNames(state.plugins.filter(x => x.project).map(x => x.project)).get(p.project))
     return count(state.plugins, x => x.agent === p.agent && x.name === p.name) > 1 && p.marketplace ? T.TAG.from(p.marketplace) : ''
   }
+  // What fills a chat at its start, in the active scope: what was measured, then the servers, whose size nobody knows.
+  function memory(part) {
+    const measured = (state.memory?.[scope] || []).filter(m => m.kind !== 'skill' || state.skills.some(k => k.path === m.path)) // after a reload, until it is measured again
+    return { measured, servers: part.mcp.filter(m => m.enabled), upTo: measured.some(m => !m.confirmed) }
+  }
+  const bytesOf = list => list.reduce((sum, m) => sum + m.bytes, 0)
+  function memoryTag(part) {
+    const { measured, servers, upTo } = memory(part)
+    if (measured.length) return T.MEMORY.size(bytesOf(measured), upTo)
+    if (!state.memory) return state.loading.memory ? T.VALUE.counting : T.MEMORY.notMeasured
+    return servers.length ? T.MEMORY.notMeasured : scope === 'repo' ? T.SCOPE.globalOnly : T.VALUE.none
+  }
   const hookTitle = h => ['script', 'extension', 'plugin'].includes(h.event) ? h.script : `${h.event}  ${h.script}`
 
   function findings() {
@@ -234,7 +246,24 @@ export function runTui({ color = true } = {}) {
     return grouped([...groups])
   }
 
+  // Bars compare the items of one page with its biggest one.
+  function memoryGroups({ measured, servers }) {
+    const most = measured[0]?.bytes || 1
+    const label = m => m.kind === 'instruction' && m.scope === 'repo' && scope === 'global' ? `${state.project.name}/${m.name}` : m.name
+    const itemRow = m => ({ ...row(`${m.kind === 'skill' ? 'skill' : 'file'}:${m.path}`, label(m), T.MEMORY.size(m.bytes)), bar: m.bytes / most })
+    return [[T.MEMORY.ranked, measured.filter(m => m.confirmed).map(itemRow)], [T.MEMORY.maybe, measured.filter(m => !m.confirmed).map(itemRow)], [T.MEMORY.unknownSize, servers.map(m => row('mcp:' + m.id, m.name))]]
+  }
+  const memoryNote = () => state.memory ? [] : [NOTE(state.loading.memory ? T.VALUE.counting : T.MEMORY.failed), GAP]
+
   const CATS = {
+    memory: s => {
+      const all = memory(s), kinds = ['instruction', 'skill'].map(kind => [kind, all.measured.filter(m => m.kind === kind)]).filter(([, list]) => list.length).sort((a, b) => bytesOf(b[1]) - bytesOf(a[1]))
+      const most = kinds.length ? bytesOf(kinds[0][1]) : 1
+      return [...memoryNote(), ...grouped([[T.MEMORY.byKind, [
+        ...kinds.map(([kind, list]) => ({ ...row('memory:' + kind, T.MEMORY.kind[kind], T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed))), bar: bytesOf(list) / most })),
+        ...(all.servers.length ? [row('memory:mcp', T.MEMORY.kind.mcp, T.MEMORY.notMeasured)] : []),
+      ]], ...memoryGroups(all)])]
+    },
     agents: s => s.agents.map(a => row('agent:' + a.id, a.name, agentTag(a, s))),
     skills: s => grouped([[T.GROUP.autoSkills, s.skills.filter(k => k.mode === 'auto').map(skillRow)], [T.GROUP.manualSkills, s.skills.filter(k => k.mode === 'user').map(skillRow)]]),
     hooks: s => hookGroups(s.hooks),
@@ -278,6 +307,10 @@ export function runTui({ color = true } = {}) {
       return [title, [...named, ...rest.map(r => (r.why ? { ...r, tag: r.why } : r))]]
     }))
   }
+  function memoryFact(kind, path) {
+    const m = state.memory?.[scope].find(x => x.kind === kind && x.path === path)
+    return m ? [[T.FACT.memory, T.MEMORY.atStart(m.bytes, m.confirmed)]] : []
+  }
   const itemsOf = rows => rows.filter(r => r.id)
 
   function parseFile(key) { // path[#jsonKey[:highlightedName]]
@@ -301,7 +334,7 @@ export function runTui({ color = true } = {}) {
           else if (!s.agents.find(a => a.id === 'codex').checked && !s.loading.codex) out.push(NOTE(T.LABEL.codexUnchecked))
           return [...out, GAP, H(T.LABEL.browse), ...Object.keys(T.CATEGORY).map(c => {
             const n = itemsOf(CATS[c](part)).length
-            return row('cat:' + c, T.CATEGORY[c].name, c === 'worktrees' && s.loading.worktrees && !s.worktrees.length ? V.counting : here && !n ? (c === 'worktrees' ? T.SCOPE.noFolders : T.SCOPE.globalOnly) : String(n))
+            return row('cat:' + c, T.CATEGORY[c].name, c === 'memory' ? memoryTag(part) : c === 'worktrees' && s.loading.worktrees && !s.worktrees.length ? V.counting : here && !n ? (c === 'worktrees' ? T.SCOPE.noFolders : T.SCOPE.globalOnly) : String(n))
           })]
         } }
       }
@@ -310,6 +343,11 @@ export function runTui({ color = true } = {}) {
         return f ? { kind, title: T.FINDINGS[f.key].title(f.data), badge: f.badge, facts: f.facts, go: f.target, rows: () => [], explain: () => T.FINDINGS[f.key].explain({ ...f.data, fix: !!fixFor(id) }) } : none
       }
       case 'cat': return { kind, title: T.CATEGORY[key].name, line: T.CATEGORY[key].line, facts: [], rows: () => { const rows = CATS[key](scoped()); return rows.length || scope === 'global' ? rows : [NOTE(T.SCOPE.emptyPage)] }, explain: () => T.explain(id) }
+      case 'memory': {
+        const { measured, servers } = memory(scoped()), list = measured.filter(m => m.kind === key), on = key === 'mcp' ? servers : list
+        return { kind: 'list', title: T.MEMORY.kind[key], facts: [[F.memory, list.length ? T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed)) : key === 'mcp' ? T.MEMORY.notMeasured : V.none], [F.count, String(on.length)]],
+          explain: () => T.explain(id), rows: () => grouped(memoryGroups({ measured: list, servers: key === 'mcp' ? servers : [] })) }
+      }
       case 'agent': {
         const a = s.agents.find(x => x.id === key)
         if (!a) return none
@@ -340,7 +378,7 @@ export function runTui({ color = true } = {}) {
         const k = here ? { ...found, linked: Object.fromEntries(s.agents.map(a => [a.id, found.linked[a.id] || here.linked[a.id]])), disabledIn: here.disabledIn } : found
         const missing = s.missingClaudeSkills.includes(found) && !k.linked['claude-code'], works = reach(k)
         const from = (V.origin[k.source.kind] || V.origin.unknown)(k.source.ref)
-        return { kind, title: k.name, text: k.description, facts: [...works.map(([st, ids], n) => [n ? '' : F.works, V.reach(ids.map(agentName).join(', '), T.REACH[st])]), [F.starts, k.mode === 'user' ? V.manual : V.auto], ...(k.uses == null ? [] : [[F.used, V.times(k.uses, k.lastUsedAt)]]), scopeFact(k.scope === 'repo'), [F.source, from], [F.added, k.created], [F.folder, k.path]],
+        return { kind, title: k.name, text: k.description, facts: [...works.map(([st, ids], n) => [n ? '' : F.works, V.reach(ids.map(agentName).join(', '), T.REACH[st])]), [F.starts, k.mode === 'user' ? V.manual : V.auto], ...(k.uses == null ? [] : [[F.used, V.times(k.uses, k.lastUsedAt)]]), scopeFact(k.scope === 'repo'), [F.source, from], [F.added, k.created], [F.folder, k.path], ...memoryFact('skill', key)],
           explain: () => T.explain('skill', { manual: k.mode === 'user', codex: !!k.loaded.codex, missing, off: !!k.disabledIn['claude-code'], fix: !!fixFor(id) }),
           rows: () => [fileRow(k.skillFile, T.REL.instructions), ...works.flatMap(([st, ids]) => ids.map(a => agentRow(a, T.REACH[st]))), ...(k.source.record ? [fileRow(k.source.record, T.REL.record)] : [])] }
       }
@@ -379,9 +417,9 @@ export function runTui({ color = true } = {}) {
       }
       case 'folder': return { kind, title: key, facts: [[F.file, '~/.codex/config.toml']], go: 'file:~/.codex/config.toml', rows: () => [], explain: () => T.explain('folder', { fix: !!fixFor(id) }) }
       case 'file': {
-        const f = parseFile(key), skill = f.path.endsWith('/SKILL.md')
-        return { kind, title: base(f.path), line: T.fileRole(f.path), facts: [[F.file, f.path], scopeFact(fileInRepo(f.path))], file: f, rows: () => [],
-          explain: () => T.explain('file', { role: T.fileRole(f.path), skill, secret: s.secretKeys.some(k => k.file === f.path), open: leaf() }) }
+        const f = parseFile(key), skill = f.path.endsWith('/SKILL.md'), atStart = memoryFact('instruction', f.path)
+        return { kind, title: base(f.path), line: T.fileRole(f.path), facts: [[F.file, f.path], scopeFact(fileInRepo(f.path)), ...atStart], file: f, rows: () => [],
+          explain: () => T.explain('file', { role: T.fileRole(f.path), skill, secret: s.secretKeys.some(k => k.file === f.path), standing: atStart.length > 0, open: leaf() }) }
       }
     }
     return none
@@ -559,6 +597,7 @@ export function runTui({ color = true } = {}) {
   }
 
   // ---- rendering ----
+  const BAR = '━'
   const ink = code => color ? `\x1b[${code}m` : ''
   const REV = '\x1b[7m', BOLD = '\x1b[1m', DIM = '\x1b[2m', PLAIN = '\x1b[22m', CYAN = ink(36), NO_INK = ink(39)
   const COLOR = { red: ink(31) + BOLD, yellow: ink(33), cyan: CYAN }
@@ -603,6 +642,11 @@ export function runTui({ color = true } = {}) {
     }
     const tagged = v.items.filter(r => r.tag)
     const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(r => sw(clean(r.label)))), Math.max(12, w - 5 - Math.max(...tagged.map(r => sw(clean(r.tag)))))) + 3 : 0
+    // A page with bars: name, size, bar. The bar comes last, since terminals disagree about how wide its character is.
+    const barred = tagged.filter(r => r.bar), BAR_MIN = 10, inner = w - 2
+    const sizeW = Math.max(0, ...barred.map(r => sw(r.tag))), nameW = Math.max(12, Math.min(inner - sizeW - 4 - BAR_MIN, Math.max(0, ...tagged.map(r => sw(clean(r.label))))))
+    const barCells = Math.floor(Math.min(60, inner - nameW - sizeW - 4) / gw(BAR))
+    const withBar = r => `${fit(clean(r.label), nameW)}  ${DIM}${r.bar ? fit(r.tag, sizeW) : r.tag}${PLAIN}${r.bar && barCells > 0 ? '  ' + BAR.repeat(Math.max(1, Math.round(r.bar * barCells))) : ''}`
     let a = 0, b = 0, blockH = 0, afterBlock = false
     for (const r of v.rows) {
       if (r.gap) { if (afterBlock) blockH--; else out.push(line()); afterBlock = false; continue } // the block already ends in a blank
@@ -612,7 +656,7 @@ export function runTui({ color = true } = {}) {
       else {
         const sel = r.id === v.sel, label = clean(r.label)
         if (sel) a = out.length
-        out.push({ item: r, sel, t: r.tag ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
+        out.push({ item: r, sel, t: r.tag && barred.length ? withBar(r) : r.tag ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
         if (sel && inlineAt) { out.push(line(), ...inlineAt.map(l => ({ ...l, indent: 4 })), line()); blockH = inlineAt.length + 2; afterBlock = true }
         if (sel) b = out.length
       }
@@ -789,7 +833,7 @@ export function runTui({ color = true } = {}) {
     stopLoading()
     const old = state
     state = loadPhase1()
-    state.worktrees = old.worktrees // keep showing what we have until the new answers arrive
+    Object.assign(state, { worktrees: old.worktrees, memory: old.memory }) // keep showing what we have until the new answers arrive
     if (!runCodex) state.codexFailed = old.codexFailed
     for (const a of state.apps) if (a.state === 'checking') a.state = old.apps.find(x => x.app === a.app)?.state || a.state
     previews.clear()

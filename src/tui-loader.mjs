@@ -7,6 +7,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { AGENTS, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots } from './collect.mjs'
+import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -389,7 +390,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     .flatMap(({ file, doc, scope }) => Object.keys(doc.env || {}).filter(k => SECRET_KEY_RE.test(k)).map(key => ({ key, file, scope })))
 
   const state = {
-    loading: { apps: true, worktrees: true, codex: false },
+    loading: { apps: true, worktrees: true, codex: false, memory: true },
+    memory: null, // { global, repo } from measureMemory(); null = not measured (yet)
     codexCheckedAt: null,
     project,
     skills,
@@ -420,12 +422,45 @@ function applyCodex(state, names, checkedAt) {
 }
 
 /**
+ * What chats start with, per scope, biggest first: [{ kind: 'skill'|'instruction', path, name, scope, bytes, confirmed }].
+ * Sizes are those of `agentmap bloat`, but an item counts once here, however many tools load it. A skill is confirmed when
+ * a tool said it loads it. One that is only linked counts too, unless it is manual-only, since a tool may well load it.
+ * MCP servers have no known size, so they are not in here.
+ */
+export function measureMemory(state) {
+  const measure = whole => {
+    const skills = state.skills.filter(k => whole || k.inProject).map(k => (whole ? k : { ...k, ...k.inProject, loaded: {} })) // tools were asked outside this project
+    const mayLoad = (k, tool) => k.loaded[tool] ?? !!(k.linked[tool] && !k.disabledIn[tool] && k.mode === 'auto')
+    const { rows } = collectBloat({
+      root: state.project.root,
+      mcp: { totals: { byAgent: {} } },
+      skills: { agents: state.agents.map(a => ({ id: a.id, skills: [] })), rows: skills.map(k => ({ ...k, loaded: Object.fromEntries(state.agents.map(a => [a.id, mayLoad(k, a.id)])) })) },
+    })
+    const answered = new Set(skills.filter(k => Object.values(k.loaded).includes(true)).map(k => k.path)), found = new Map()
+    for (const { kind, path, name, bytes } of rows) {
+      const scope = kind === 'skill' ? skills.find(k => k.path === path).scope : state.configFiles.find(f => f.path === path)?.scope
+      if (bytes > 0 && !found.has(path) && (whole || kind === 'skill' || scope === 'repo')) found.set(path, { kind, path, name, scope, bytes, confirmed: kind === 'instruction' || answered.has(path) })
+    }
+    return [...found.values()].sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
+  }
+  return { global: measure(true), repo: measure(false) }
+}
+
+/**
  * Phase 2: fills in `state` in the background and calls onUpdate() after each step. Returns a function that silences it.
  * runCodex starts Codex, so pass it only when the user asked.
  */
 export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
   let cancelled = false
   const emit = () => { if (!cancelled) onUpdate() }
+  const measure = () => { try { state.memory = measureMemory(state) } catch { state.memory = null } }
+
+  setImmediate(() => { // file reads only, but not before the first frame is out
+    if (cancelled) return
+    measure()
+    state.loading.memory = false
+    emit()
+  })
 
   // Is an app that is not installed still running?
   ;(async () => {
@@ -568,6 +603,7 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
         if (!names.length) throw new Error('no skills in output')
         const checkedAt = Date.now()
         applyCodex(state, names, checkedAt)
+        measure() // which skills Codex loads is known now
         state.codexFailed = false
         fs.mkdirSync(path.dirname(cacheFile('codex-native')), { recursive: true })
         fs.writeFileSync(cacheFile('codex-native'), JSON.stringify({ checkedAt, skills: names }))

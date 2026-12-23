@@ -153,6 +153,7 @@ export const FOOTER = {
 // ── Categories ──
 export const CATEGORY = {
   agents: { name: 'AI Tools', line: 'The AI coding tools set up on this Mac.' },
+  memory: { name: 'Chat Memory', line: 'What fills up a chat before you type anything.' },
   skills: { name: 'Skills', line: 'Instruction packs your AI tools can use.' },
   hooks: { name: 'Hooks', line: 'Small programs that run at set moments.' },
   apps: { name: 'Apps', line: 'Apps that add things to your AI tools.' },
@@ -160,6 +161,20 @@ export const CATEGORY = {
   mcp: { name: 'MCP Servers', line: 'Outside services your AI tools can call.' },
   worktrees: { name: 'Worktrees', line: 'Working folders of your Git projects.' },
   files: { name: 'Config Files', line: 'The settings files behind everything here.' },
+}
+
+// ── Chat memory: what is already in a chat when it starts. `upTo`: some of it is not confirmed to load. ──
+const diskSize = bytes => bytes < 1000 ? plural(bytes, 'byte') : bytes < 99950 ? `${(bytes / 1000).toFixed(1)} KB` : `${Math.round(bytes / 1000)} KB`
+export const MEMORY = {
+  kind: { instruction: 'Instructions', skill: 'Skills', mcp: 'MCP servers' },
+  size: (bytes, upTo) => `${upTo ? 'up to ' : ''}${diskSize(bytes)}`,
+  atStart: (bytes, confirmed) => `${diskSize(bytes)} when a chat starts${confirmed ? '' : ', if it loads'}`,
+  notMeasured: 'not measured',
+  byKind: 'By kind',
+  ranked: 'Biggest first',
+  maybe: 'Linked, not confirmed to load',
+  unknownSize: 'Size not measured',
+  failed: 'Could not measure this. Press r to try again.',
 }
 
 // ── Groups inside lists ──
@@ -247,7 +262,7 @@ export const hookMoment = (event, tool, unused) => event === 'script' ? (unused 
 export const FACT = {
   starts: 'Starts', used: 'Used', added: 'Added', folder: 'Folder', runs: 'Runs', tool: 'Tool', addedBy: 'Added by',
   file: 'File', status: 'Status', hooks: 'Hooks', version: 'Version', source: 'Source', project: 'Project', connects: 'Connects to', settings: 'Setting names',
-  branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', scope: 'Scope', works: 'Where it works', copyOf: 'Copy of', where: 'Where', name: 'Name', count: 'Count', skills: 'Skills', checked: 'Checked',
+  branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', scope: 'Scope', works: 'Where it works', copyOf: 'Copy of', where: 'Where', name: 'Name', count: 'Count', skills: 'Skills', checked: 'Checked', memory: 'Chat memory',
 }
 export const VALUE = {
   manual: 'only when you ask',
@@ -402,6 +417,30 @@ export const EXPLAIN = {
     matters: 'Each skill a tool loads uses a little chat memory every time. That is a cost, not a security risk.',
     todo: 'Press Enter to pick a tool and see what it loads.',
   }),
+  'cat:memory': () => ({
+    means: 'Your AI tools read these when a chat starts. Each item is counted once here, and a chat only gets those of its own tool.',
+    matters: 'The more is read at the start, the less room is left for your work. That is a cost, not a security risk.',
+    todo: 'Press Enter on the biggest items to see what they hold. Shorten long instructions, and turn off what you never use.',
+    hint: 'agentmap bloat',
+  }),
+  'memory:instruction': () => ({
+    means: 'Standing instructions are files of notes for your AI tools. A tool reads its whole file when a chat starts.',
+    matters: 'Long files leave less room for your work in every chat. That is a cost, not a security risk.',
+    todo: 'Press Enter to see the files, then open one to read it. Shorten what the AI does not need every time.',
+    hint: 'agentmap bloat --kind instruction',
+  }),
+  'memory:skill': () => ({
+    means: 'Only the name and description of a skill are read when a chat starts. The rest is read when the skill runs.',
+    matters: 'One skill takes little room, but many of them add up in every chat. That is a cost, not a security risk.',
+    todo: 'Press Enter to see the skills, longest description first. Turn off the ones you never use.',
+    hint: 'agentmap bloat --kind skill',
+  }),
+  'memory:mcp': () => ({
+    means: 'Each MCP server that is on can tell your AI tools what it offers when a chat starts. Its size is not known here.',
+    matters: 'Measuring it would mean starting the server, and this app never does that. Some servers use a lot of room.',
+    todo: 'Press Enter to see the servers. Turn off the ones you never use.',
+    hint: 'agentmap mcp',
+  }),
   'cat:skills': () => ({
     means: 'A skill is a set of written instructions an AI tool can follow. Some start only when you ask.',
     matters: 'Each skill a tool loads uses a little chat memory every time. That is a cost, not a security risk.',
@@ -494,6 +533,7 @@ export const EXPLAIN = {
     means: d.role,
     matters: d.skill ? 'A tool reads this when the skill runs. Longer files use more chat memory. Not a security risk by itself.'
       : d.secret ? 'Security risk. It holds an API key as readable text, so any program that can read it can use the key.'
+        : d.standing ? 'All of it is read when a chat starts, so a long file leaves less room for your work. Not a security risk.'
         : 'Your AI tools depend on it. It is not clutter, and being listed does not mean something is wrong.',
     todo: d.open ? 'Use ↑ and ↓ to read it. Private values are hidden here.' : 'Press Enter to read it. Private values are hidden here.',
   }),
