@@ -7,6 +7,7 @@ export const APP_NAME = 'agentmap'
 
 export const TOOL = { shared: 'Shared' } // everything else uses the tool's own name
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
+const linkedCount = (n, off) => `${n} linked${off ? `, ${off} off` : ''}`
 const daysSince = ms => { const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5; return Math.max(0, day(new Date()) - day(new Date(ms))) } // calendar days
 const age = (ms, unit) => { const d = daysSince(ms); return d < 1 ? 'today' : `${d < 14 ? unit(d, 'day') : d < 60 ? unit(Math.floor(d / 7), 'week') : unit(Math.floor(d / 30), 'month')} ago` }
 const shortAge = ms => age(ms, (n, unit) => n + { day: 'd', week: 'w', month: 'mo' }[unit])
@@ -109,6 +110,8 @@ export const LISTS = {
   codexManual: 'Manual-only skills Codex loads',
   toolManual: 'Manual-only skills it loads',
   toolSkills: 'All skills it loads',
+  toolLinked: 'Linked skills (not confirmed)',
+  toolOff: 'Linked skills turned off',
   toolHooks: 'Hooks',
   claudeMissing: 'Skills Claude Code can\'t see',
   deletedFolders: 'Deleted folders',
@@ -127,6 +130,7 @@ export const TAG = {
   missingFolder: 'folder missing',
   off: 'off',
   loads: n => `loads ${plural(n, 'manual-only skill')}`,
+  linked: n => `${n} linked`,
   from: s => `from ${s}`,
   forProject: s => `for ${s}`,
 }
@@ -196,8 +200,8 @@ export const VALUE = {
   none: 'none', noFolders: 'None found', counting: 'checking…',
   filesChanged: n => (n == null ? 'could not check' : n ? plural(n, 'file') : 'None'),
   skillsLoaded: (total, manual) => `${total} loaded, ${manual} of them manual-only`,
-  notChecked: 'not checked',
-  notCheckedCodex: 'not checked, press r',
+  skillsLinked: (n, off = 0) => `${linkedCount(n, off)} (not confirmed)`,
+  skillsLinkedCodex: (n, off = 0) => `${linkedCount(n, off)} (not confirmed, press r)`,
   ofTotal: (n, total) => `${n} of ${total}`,
   ago: ms => { const m = Math.max(0, Math.round((Date.now() - ms) / 60000)); return m < 1 ? 'just now' : m < 60 ? `${plural(m, 'minute')} ago` : m < 1440 ? `${plural(Math.round(m / 60), 'hour')} ago` : `${plural(Math.round(m / 1440), 'day')} ago` },
 }
@@ -363,10 +367,11 @@ export const EXPLAIN = {
   }),
   agent: d => ({
     means: d.checked ? `${d.name} loads ${plural(d.total, 'skill')} in each chat. ${d.manual} of them ${d.manual === 1 ? 'is' : 'are'} meant to run only when you ask.`
-      : d.codex ? 'This app has not asked Codex which skills it loads yet.' : `There is no recent record of which skills ${d.name} loads.`,
-    matters: !d.checked ? 'Without this, wasted chat memory cannot be measured. It does not mean something is wrong.'
+      : `${d.name} has ${plural(d.linked, 'linked skill')}${d.off ? `, and ${d.off} more turned off in settings` : ''}. Being linked does not confirm which skills load in a chat.`,
+    matters: !d.checked ? 'Without a confirmed list, wasted chat memory cannot be measured. It does not mean something is wrong.'
       : d.manual ? 'Wasted chat memory. Manual-only skills take up room before you need them. Not a security risk.' : 'Nothing is wasted here, and this is not a security risk.',
     todo: d.codex && !d.checked ? 'Press r to check. This starts Codex briefly, and Codex may update its own cache.' : 'Press Enter to see its skills, hooks and settings files.',
+    hint: !d.checked && !d.codex ? 'agentmap skills --ask' : null,
   }),
   skill: d => ({
     means: `${d.manual ? 'This skill is meant to run only when you ask for it by name.' : 'You can ask for this skill, and the AI can also start it when it seems useful.'}${d.missing ? " Claude Code can't see it, because it has no shortcut to it." : d.off ? ' It is turned off in Claude Code settings.' : ''}`,
@@ -432,6 +437,16 @@ export const EXPLAIN = {
     means: `These are all the skills ${d.tool} knows about when a chat starts.`,
     matters: 'Each description uses a little chat memory. That is a cost, not a security risk.',
     todo: 'Press Enter to see the skills.',
+  }),
+  'list:linked': d => ({
+    means: `These skills are in folders ${d.tool} reads. That does not confirm which ones load in a chat.`,
+    matters: 'A skill that loads uses a little chat memory. That is a cost, not a security risk.',
+    todo: 'Press Enter to see a skill and which tools can use it.',
+  }),
+  'list:off': d => ({
+    means: `These skills are in folders ${d.tool} reads, but they are turned off in its settings.`,
+    matters: 'Harmless. A skill that is off does not fill up your chats or create a security risk.',
+    todo: 'Press Enter to see a skill and which tools can use it.',
   }),
   'list:missing': () => ({
     means: 'These skills are in your shared skills folder, but without a shortcut for Claude Code.',

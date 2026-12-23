@@ -143,6 +143,17 @@ export function runTui({ color = true } = {}) {
     const used = new Set([...hooks, ...part.plugins, ...part.mcp, ...part.configFiles].map(x => x.agent).concat(part.skills.flatMap(k => Object.keys(k.linked).filter(a => k.linked[a]))))
     return { ...part, agents: s.agents.filter(a => used.has(a.id)) }
   }
+  // What is known about one tool's skills. Tools are asked outside this project, so their answers only count for the whole Mac.
+  function agentSkillState(agent, part, currentScope) {
+    const id = agent.id, whole = currentScope === 'global', onDisk = part.skills.filter(k => k.linked[id]), loaded = part.skills.filter(k => k.loaded[id])
+    return { mode: agent.checked && whole ? 'confirmed' : 'unconfirmed', codexRefresh: id === 'codex' && whole,
+      linked: onDisk.filter(k => !k.disabledIn[id]), off: onDisk.filter(k => k.disabledIn[id]), loaded, manual: loaded.filter(k => k.mode === 'user') }
+  }
+  function agentTag(agent, part) {
+    const { mode, linked } = agentSkillState(agent, part, scope)
+    if (mode === 'confirmed') return agent.manualLoaded ? T.TAG.loads(agent.manualLoaded) : ''
+    return linked.length ? T.TAG.linked(linked.length) : ''
+  }
   const scopeFact = repo => [T.FACT.scope, T.SCOPE.fact(repo, state.project)]
   const fileInRepo = p => state.configFiles.some(f => f.path === p && f.scope === 'repo') || state.skills.some(k => k.scope === 'repo' && (k.skillFile === p || k.source.record === p))
   const agentName = id => state.agents.find(a => a.id === id)?.name || T.TOOL[id] || id
@@ -220,7 +231,7 @@ export function runTui({ color = true } = {}) {
   }
 
   const CATS = {
-    agents: s => s.agents.map(a => row('agent:' + a.id, a.name, a.manualLoaded ? T.TAG.loads(a.manualLoaded) : '')),
+    agents: s => s.agents.map(a => row('agent:' + a.id, a.name, agentTag(a, s))),
     skills: s => grouped([[T.GROUP.autoSkills, s.skills.filter(k => k.mode === 'auto').map(skillRow)], [T.GROUP.manualSkills, s.skills.filter(k => k.mode === 'user').map(skillRow)]]),
     hooks: s => hookGroups(s.hooks),
     apps: s => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state])),
@@ -298,18 +309,24 @@ export function runTui({ color = true } = {}) {
       case 'agent': {
         const a = s.agents.find(x => x.id === key)
         if (!a) return none
-        const codex = key === 'codex', part = scoped(), hooks = count(part.hooks, h => h.agent === key), manual = count(part.skills, k => k.mode === 'user' && k.loaded[key]), loads = count(part.skills, k => k.loaded[key])
-        return { kind, title: a.name, facts: [[F.skills, a.checked ? V.skillsLoaded(a.total, a.manualLoaded) : codex ? V.notCheckedCodex : V.notChecked], [F.hooks, String(hooks || V.none)], ...(codex && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
-          explain: () => T.explain('agent', { name: a.name, codex, checked: a.checked, total: a.total, manual: a.manualLoaded }),
-          rows: () => [...(manual ? [row(`list:${key}/manual`, T.LISTS.toolManual, String(manual))] : []), ...(a.checked && (loads || scope === 'global') ? [row(`list:${key}/skills`, T.LISTS.toolSkills, String(loads))] : []),
+        const codex = key === 'codex', part = scoped(), hooks = count(part.hooks, h => h.agent === key)
+        const { mode, codexRefresh, linked, off, loaded, manual } = agentSkillState(a, part, scope), confirmed = mode === 'confirmed'
+        const skillsFact = confirmed ? V.skillsLoaded(a.total, a.manualLoaded) : (codexRefresh ? V.skillsLinkedCodex : V.skillsLinked)(linked.length, off.length)
+        const listRow = (which, title, list) => row(`list:${key}/${which}`, title, String(list.length))
+        const skillRows = confirmed ? [...(manual.length ? [listRow('manual', T.LISTS.toolManual, manual)] : []), listRow('skills', T.LISTS.toolSkills, loaded)]
+          : [...(linked.length ? [listRow('linked', T.LISTS.toolLinked, linked)] : []), ...(off.length ? [listRow('off', T.LISTS.toolOff, off)] : [])]
+        return { kind, title: a.name, facts: [[F.skills, skillsFact], [F.hooks, String(hooks || V.none)], ...(codex && confirmed && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
+          explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length }),
+          rows: () => [...skillRows,
             ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length))] : []),
             ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length))] : []), ...part.configFiles.filter(f => f.agent === key).map(f => fileRow(f.path))] }
       }
       case 'list': {
-        const [tool, which] = key.split('/'), s = scoped()
-        const rows = { missing: () => s.missingClaudeSkills.map(skillRow), manual: () => s.skills.filter(k => k.mode === 'user' && k.loaded[tool]).map(skillRow), skills: () => s.skills.filter(k => k.loaded[tool]).map(skillRow),
+        const [tool, which] = key.split('/'), s = scoped(), skills = agentSkillState(state.agents.find(a => a.id === tool), s, scope)
+        const rows = { missing: () => s.missingClaudeSkills.map(skillRow), manual: () => skills.manual.map(skillRow), skills: () => skills.loaded.map(skillRow),
+          linked: () => skills.linked.map(skillRow), off: () => skills.off.map(skillRow),
           hooks: () => hookGroups(s.hooks.filter(h => h.agent === tool)), folders: () => s.deadProjects.map(p => row('folder:' + p, p)) }[which]
-        const title = { missing: T.LISTS.claudeMissing, manual: tool === 'codex' ? T.LISTS.codexManual : T.LISTS.toolManual, skills: T.LISTS.toolSkills, hooks: T.LISTS.toolHooks, folders: T.LISTS.deletedFolders }[which]
+        const title = { missing: T.LISTS.claudeMissing, manual: tool === 'codex' ? T.LISTS.codexManual : T.LISTS.toolManual, skills: T.LISTS.toolSkills, linked: T.LISTS.toolLinked, off: T.LISTS.toolOff, hooks: T.LISTS.toolHooks, folders: T.LISTS.deletedFolders }[which]
         return { kind, title, facts: [[F.tool, agentName(tool)], [F.count, String(itemsOf(rows()).length)]], rows, explain: () => which === 'folders' ? T.explain('folder') : T.explain('list:' + which, { tool: agentName(tool) }) }
       }
       case 'skill': {
