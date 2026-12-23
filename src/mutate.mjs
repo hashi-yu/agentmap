@@ -39,7 +39,7 @@ function includeRefOf(filePath) {
   try { text = fs.readFileSync(filePath, 'utf8') } catch { return null }
   const trimmed = text.trim()
   if (!trimmed || /[\r\n]/.test(trimmed)) return null
-  const match = /^@\s*(\S+)$/.exec(trimmed)
+  const match = /^@(\S+)$/.exec(trimmed)
   if (!match) return null
   const ref = match[1]
   return path.isAbsolute(ref) ? ref : path.dirname(filePath) + path.sep + ref
@@ -464,7 +464,7 @@ export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = n
       } else if (stA && stB) {
         let same = null
         try { same = fs.readFileSync(pair.a).equals(fs.readFileSync(pair.b)) } catch {}
-        if (same === false && (isIncludeOf(pair.a, pair.b) || isIncludeOf(pair.b, pair.a))) same = true
+        if (same === false && isIncludeOf(pair.a, pair.b)) same = true
         if (same === false) {
           add('sync-instructions', {
             target: tilde(pair.a, homeDir),

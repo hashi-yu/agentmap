@@ -211,7 +211,6 @@ test('sync-instructions: @file includes are synced, real divergence is still fla
     for (const [name, claude, agents] of [
       ['at-agents', '@AGENTS.md\n', '# Agents\nUse small steps.\n'],
       ['at-dot-agents', '@./AGENTS.md', '# Agents\nUse small steps.\n'],
-      ['at-claude', '# Agents\nUse small steps.\n', '  @CLAUDE.md  \n\n'],
     ]) {
       assert.deepEqual(syncRows(makeProject(name, claude, agents)), [], name)
     }
@@ -238,6 +237,19 @@ test('sync-instructions: @file includes are synced, real divergence is still fla
     const throughAlias = makeProject('symlink-same', '@alias/AGENTS.md\n', 'shared\n')
     fs.symlinkSync('.', path.join(throughAlias.cwd, 'alias'))
     assert.deepEqual(syncRows(throughAlias), [], 'a reference reaching the same file through a symlink is synced')
+
+    assert.equal(syncRows(makeProject('reverse-only', '# Claude\nBe brief.\n', '@CLAUDE.md\n')).length, 1, 'a reverse include alone is still diverged')
+
+    const missingWithReverse = makeProject('missing-with-reverse', '@absent\n', '@CLAUDE.md\n')
+    assert.equal(syncRows(missingWithReverse).length, 1, 'a reverse include does not hide a missing forward reference')
+
+    const otherWithReverse = makeProject('other-with-reverse', '@other.md\n', '@CLAUDE.md\n')
+    fs.writeFileSync(path.join(otherWithReverse.cwd, 'other.md'), 'different\n')
+    assert.equal(syncRows(otherWithReverse).length, 1, 'a reverse include does not hide a wrong forward reference')
+
+    const spacedRef = makeProject('spaced-ref', '@ AGENTS.md\n', 'shared\n')
+    fs.writeFileSync(path.join(spacedRef.cwd, ' AGENTS.md'), 'different\n')
+    assert.equal(syncRows(spacedRef).length, 1, 'whitespace after @ is not an include')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
