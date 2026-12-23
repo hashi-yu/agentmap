@@ -8,6 +8,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { tilde, AGENTS, collectSkills, collectHooks, collectApps, collectUnused, repoRoots } from './collect.mjs'
+import { isBlockedCredentialFile } from './redact.mjs'
 
 const HOME = os.homedir()
 const home = (...parts) => path.join(HOME, ...parts)
@@ -82,7 +83,10 @@ function catalogEntryBytes(file) {
   const st = statSafe(file)
   if (!st || !st.isFile()) return 0
   let buf
-  try { buf = fs.readFileSync(file) } catch { return 0 }
+  try {
+    if (isBlockedCredentialFile(fs.realpathSync(file))) return 0 // SKILL.md may be a link to anything
+    buf = fs.readFileSync(file)
+  } catch { return 0 }
   const text = buf.toString('utf8')
   const { fields, block } = parseFrontmatter(text)
   const name = (fields.name || '').trim()
@@ -761,7 +765,8 @@ const PROJECT_INSTRUCTION_LOADS = [
   { agent: 'codex', scope: 'project', name: 'AGENTS.md' },
 ]
 
-export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null, mcp: sharedMcp = null } = {}) {
+// With skills, mcp and root given it only reads files: no subprocess, no Codex.
+export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null, mcp: sharedMcp = null, root: knownRoot = null } = {}) {
   const skills = sharedSkills || collectSkills()
   const rows = []
 
@@ -795,8 +800,8 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
   }
 
   // Exact instruction file bytes (global and current-project).
-  const { abs, repoRoot } = projectRoot(cwd)
-  const root = repoRoot || abs
+  let root = knownRoot
+  if (!root) { const { abs, repoRoot } = projectRoot(cwd); root = repoRoot || abs }
   const instructionFiles = [
     ...GLOBAL_INSTRUCTION_LOADS.map(item => ({ ...item, path: fromTilde(item.file) })),
     ...PROJECT_INSTRUCTION_LOADS.map(item => ({ ...item, path: path.join(root, item.name) })),
