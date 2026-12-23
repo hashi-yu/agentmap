@@ -192,3 +192,65 @@ test('unreadable, binary, oversized and hostile files fail closed', () => {
   assert.ok(performance.now() - start < 3000, 'pathological lines must not hang the screen')
   assert.equal(REDACTED, '<REDACTED>')
 })
+
+test('sync-instructions: @file includes are synced, real divergence is still flagged', async () => {
+  const { planFix } = await import('../src/mutate.mjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmap-sync-'))
+  try {
+    const makeProject = (name, claude, agents) => {
+      const homeDir = path.join(root, name + '-home')
+      const cwd = path.join(root, name)
+      fs.mkdirSync(homeDir, { recursive: true })
+      fs.mkdirSync(cwd, { recursive: true })
+      if (claude !== null) fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), claude)
+      if (agents !== null) fs.writeFileSync(path.join(cwd, 'AGENTS.md'), agents)
+      return { homeDir, cwd }
+    }
+    const syncRows = opts => planFix({ ...opts, kinds: ['sync-instructions'] }).rows
+
+    for (const [name, claude, agents] of [
+      ['at-agents', '@AGENTS.md\n', '# Agents\nUse small steps.\n'],
+      ['at-dot-agents', '@./AGENTS.md', '# Agents\nUse small steps.\n'],
+    ]) {
+      assert.deepEqual(syncRows(makeProject(name, claude, agents)), [], name)
+    }
+
+    const diverged = syncRows(makeProject('diverged', '# Claude\nBe brief.\n', '# Agents\nUse small steps.\n'))
+    assert.equal(diverged.length, 1, 'diverged pair is reported')
+    assert.equal(diverged[0].blocked, 'files differ — merge manually')
+
+    const mixed = syncRows(makeProject('mixed', '@AGENTS.md\n\n# Extra rules\n', '# Agents\nUse small steps.\n'))
+    assert.equal(mixed.length, 1, 'include plus extra content is still diverged')
+
+    const wrongTarget = syncRows(makeProject('wrong-target', '@OTHER.md\n', '# Agents\nUse small steps.\n'))
+    assert.equal(wrongTarget.length, 1, 'include of another file is still diverged')
+
+    const unreadableRef = syncRows(makeProject('trailing-slash', '@AGENTS.md/\n', '# Agents\nUse small steps.\n'))
+    assert.equal(unreadableRef.length, 1, 'a reference that cannot be opened is still diverged')
+
+    const viaSymlink = makeProject('symlink-dotdot', '@alias/../AGENTS.md\n', 'shared\n')
+    fs.mkdirSync(path.join(viaSymlink.cwd, 'elsewhere', 'child'), { recursive: true })
+    fs.writeFileSync(path.join(viaSymlink.cwd, 'elsewhere', 'AGENTS.md'), 'different\n')
+    fs.symlinkSync('elsewhere/child', path.join(viaSymlink.cwd, 'alias'))
+    assert.equal(syncRows(viaSymlink).length, 1, 'a reference through a symlink to another file is still diverged')
+
+    const throughAlias = makeProject('symlink-same', '@alias/AGENTS.md\n', 'shared\n')
+    fs.symlinkSync('.', path.join(throughAlias.cwd, 'alias'))
+    assert.deepEqual(syncRows(throughAlias), [], 'a reference reaching the same file through a symlink is synced')
+
+    assert.equal(syncRows(makeProject('reverse-only', '# Claude\nBe brief.\n', '@CLAUDE.md\n')).length, 1, 'a reverse include alone is still diverged')
+
+    const missingWithReverse = makeProject('missing-with-reverse', '@absent\n', '@CLAUDE.md\n')
+    assert.equal(syncRows(missingWithReverse).length, 1, 'a reverse include does not hide a missing forward reference')
+
+    const otherWithReverse = makeProject('other-with-reverse', '@other.md\n', '@CLAUDE.md\n')
+    fs.writeFileSync(path.join(otherWithReverse.cwd, 'other.md'), 'different\n')
+    assert.equal(syncRows(otherWithReverse).length, 1, 'a reverse include does not hide a wrong forward reference')
+
+    const spacedRef = makeProject('spaced-ref', '@ AGENTS.md\n', 'shared\n')
+    fs.writeFileSync(path.join(spacedRef.cwd, ' AGENTS.md'), 'different\n')
+    assert.equal(syncRows(spacedRef).length, 1, 'whitespace after @ is not an include')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

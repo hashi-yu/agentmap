@@ -31,6 +31,31 @@ const lstatOrNull = p => { try { return fs.lstatSync(p) } catch { return null } 
 const existsLstat = p => lstatOrNull(p) !== null
 const readJsonOrNull = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 
+// A 1-line `@<relative-file>` include (as Claude Code reads from CLAUDE.md) is an
+// intentional reference to another instruction file, not a diverged duplicate.
+// The reference is kept unnormalized so the OS resolves it exactly as Claude Code would.
+function includeRefOf(filePath) {
+  let text = ''
+  try { text = fs.readFileSync(filePath, 'utf8') } catch { return null }
+  const trimmed = text.trim()
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null
+  const match = /^@(\S+)$/.exec(trimmed)
+  if (!match) return null
+  const ref = match[1]
+  return path.isAbsolute(ref) ? ref : path.dirname(filePath) + path.sep + ref
+}
+
+function isIncludeOf(fromPath, toPath) {
+  const refPath = includeRefOf(fromPath)
+  if (!refPath) return false
+  let refStat, toStat
+  try {
+    refStat = fs.statSync(refPath)
+    toStat = fs.statSync(toPath)
+  } catch { return false }
+  return refStat.isFile() && toStat.isFile() && refStat.dev === toStat.dev && refStat.ino === toStat.ino
+}
+
 function tilde(p, homeDir) {
   const home = String(homeDir || os.homedir()).replace(/[\\/]+$/, '')
   if (p === home) return '~'
@@ -439,6 +464,7 @@ export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = n
       } else if (stA && stB) {
         let same = null
         try { same = fs.readFileSync(pair.a).equals(fs.readFileSync(pair.b)) } catch {}
+        if (same === false && isIncludeOf(pair.a, pair.b)) same = true
         if (same === false) {
           add('sync-instructions', {
             target: tilde(pair.a, homeDir),
