@@ -9,7 +9,7 @@ A fake `codex` that only logs its calls is first on PATH in every session, and e
 so the real Codex never starts and the real cache is never touched. Nothing is written next to this file.
 """
 import sys; sys.dont_write_bytecode = True
-import atexit, codecs, concurrent.futures, datetime, fcntl, glob, hashlib, json, multiprocessing, os, pty, random, re, select, shutil, signal, statistics, string, struct, subprocess, tempfile, termios, time, unicodedata
+import atexit, codecs, datetime, fcntl, glob, hashlib, json, os, pty, random, re, select, shutil, signal, statistics, string, struct, subprocess, tempfile, termios, time, unicodedata
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(REPO, 'agentmap.mjs')
@@ -1202,25 +1202,26 @@ def main():
                 a.wait(); ms.append(a.first_ms); a.finish()
         check(f'first frame {cols}x{rows}: median {statistics.median(ms):.0f} ms, range {min(ms):.0f}-{max(ms):.0f} ms (under 500)', statistics.median(ms) < 500)
 
-    pool = concurrent.futures.ProcessPoolExecutor(4, mp_context=multiprocessing.get_context('fork'))
-    go = lambda fn, *a: pool.submit(isolated, fn, *a)
+    go = lambda fn, *a: (fn, a)
     groups = [
         ('this Mac, every category', [go(real_scenario, c, r) for c, r in reversed(SIZES)]),
-        ('mock HOME, every screen', mocks := [go(mock_walk, c, r) for c, r in reversed(SIZES)]),
+        ('mock HOME, every screen', [go(mock_walk, c, r) for c, r in reversed(SIZES)]),
         ('scope, search, work only on this Mac, tools per skill', [go(fn, c, r) for fn in (real_upgrades, mock_upgrades) for c, r in SIZES]),
         ('other sizes and live resize', [go(real_sizes, c, r) for c, r in [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]] + [go(real_resize)]),
         ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))]),
         ('colour', [go(colorless, c, r) for c, r in SIZES]),
     ]
-    screens, summaries = {}, {}
-    for title, futures in groups:
+    screens, summaries, mocks = {}, {}, []
+    for title, tasks in groups:
         print(f'== {title} ==', flush=True)
-        for fut in futures:
-            results, scr, sums, *_ = fut.result()
+        for fn, args in tasks:
+            res = isolated(fn, *args)
+            if fn is mock_walk:
+                mocks.append(res)
+            results, scr, sums, *_ = res
             for k, ok in results.items():
                 check(k, ok)
             screens.update(scr); summaries.update(sums)
-    pool.shutdown()
     check(f'{len(REAL)} real credential values were loaded for comparison', len(REAL) > 0)
     check('nothing ever searched files with grep', not read(GREP_LOG))
     check(f'codex was never started by any launch or walk ({codex_calls()} calls)', codex_calls() == 0)
@@ -1235,7 +1236,7 @@ def main():
     codex_only_on_r(check)
     check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
 
-    totals = [f.result()[3] for f in mocks if len(f.result()) > 3]
+    totals = [r[3] for r in mocks if len(r) > 3]
     if totals:
         print(f'\nmock HOME: {totals[0]["secrets"]} secrets, {sum(t["grams"] for t in totals)} six-character fragments searched for in {sum(t["bytes"] for t in totals):,} bytes over {sum(t["frames"] for t in totals)} frames')
     print(f'{n - len(fails)} of {n} checks passed' + ''.join('\n  FAILED ' + x for x in fails), flush=True)
