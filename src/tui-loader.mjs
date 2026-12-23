@@ -204,7 +204,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
         byReal.set(real, {
           name,
           scope,
-          inProject: false,
+          inProject: null, // or { linked, disabledIn }: the same two facts inside this project, kept apart because a global skill can be linked there too
           path: tilde(real),
           skillFile: tilde(path.join(real, 'SKILL.md')),
           description: redactInline(fm.description || ''),
@@ -220,16 +220,20 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
         })
       }
       const skill = byReal.get(real)
-      if (scope === 'repo') skill.inProject = true
+      const place = scope === 'repo' ? skill.inProject ||= { linked: {}, disabledIn: {} } : skill
       if (scope === 'global' && dir === '.agents/skills') skill.shared = true
-      if (scope === skill.scope) for (const tool in TOOL_SKILL_DIRS) if (TOOL_SKILL_DIRS[tool].includes(dir)) skill.linked[tool] = true
+      for (const tool in TOOL_SKILL_DIRS) if (TOOL_SKILL_DIRS[tool].includes(dir)) place.linked[tool] = true
     }
   }
   const skills = [...byReal.values()].sort((a, b) => a.name.localeCompare(b.name))
   const globalOff = claudeSettings.skillOverrides || {}, repoOff = Object.assign({}, globalOff, ...repoClaude.map(c => c.doc.skillOverrides))
   for (const s of skills) {
-    for (const a of AGENTS) s.linked[a.id] ||= false
-    if ([false, 'off'].includes((s.scope === 'repo' ? repoOff : globalOff)[s.name])) s.disabledIn['claude-code'] = true
+    for (const [place, off] of [[s, globalOff], [s.inProject, repoOff]]) {
+      if (!place) continue
+      for (const a of AGENTS) place.linked[a.id] ||= false
+      if ([false, 'off'].includes(off[s.name])) place.disabledIn['claude-code'] = true
+    }
+    if (s.scope === 'repo') Object.assign(s, s.inProject) // it exists nowhere else
   }
   const missingClaudeSkills = skills.filter(s => s.shared && !s.linked['claude-code'] && !s.disabledIn['claude-code'])
 
