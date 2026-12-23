@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { redactInline } from './redact.mjs'
 
 const HOME = os.homedir()
 const HOME_REAL = (() => { try { return fs.realpathSync(HOME) } catch { return HOME } })()
@@ -40,7 +41,7 @@ const dirSize = p => exists(p) ? parseInt(run('du', ['-sk', p]).split(/\s/)[0] |
 const progress = text => process.stderr.write(`  ${text}\n`)
 
 const CACHE = path.join(os.tmpdir(), 'agentmap-cache')
-fs.mkdirSync(CACHE, { recursive: true })
+fs.mkdirSync(CACHE, { recursive: true, mode: 0o700 })
 function cached(name, hours, compute) {
   const file = path.join(CACHE, name + '.json')
   if (exists(file) && Date.now() - fs.statSync(file).mtimeMs < hours * 3600e3) return readJson(file)
@@ -319,7 +320,10 @@ export function collectSkill(name) {
 // ---- hooks ----
 function hookRows() {
   const rows = []
-  const add = (agent, file, what) => rows.push({ agent, by: ownerOf(what), what: what.slice(0, 60), file: tilde(file) })
+  const add = (agent, file, raw) => {
+    const what = redactInline(raw)
+    rows.push({ agent, by: ownerOf(what), what: what.slice(0, 60), file: tilde(file) })
+  }
   for (const file of [home('.claude/settings.json'), home('.claude/settings.local.json')]) {
     for (const [event, groups] of Object.entries(readJson(file).hooks || {})) for (const g of groups) for (const h of g.hooks || []) add('claude-code', file, `${event}: ${h.command || h.type}`)
   }

@@ -200,8 +200,9 @@ test('CLI hook commands are redacted before truncation, including app rows and d
   fs.chmodSync(file, 0o644)
   const { at, state } = JSON.parse(fs.readFileSync(file, 'utf8'))
   state.hooks = [`codex||~/.codex/hooks.json|Stop: curl https://long-username-here:${secret()}`]
+  state.plugins.removed = {}
   fs.writeFileSync(file, JSON.stringify({ at, state }))
-  run('diff', '--json')
+  assert.ok(JSON.parse(run('diff', '--json')).rows.some(r => r.kind === 'plugin' && r.name === 'removed'))
   checkSnapshot()
   fs.chmodSync(file, 0o644)
   run('diff', '--save')
