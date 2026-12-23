@@ -1058,11 +1058,89 @@ def mock_upgrades(cols, rows):
     return out, {}, {}
 
 
+def linked_skills(cols, rows):
+    """AI Tools before and after a tool was asked: what is only linked on disk is never shown as loaded."""
+    tag, out = f'linked skills {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-linked-{cols}'))
+    session = lambda: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'))
+    flat = lambda: re.sub(r'\s+', ' ', a.text())
+    row = lambda: re.sub(r'\s+', ' ', next((l for l in a.list_rows() if l.startswith('  > ')), '')).strip()
+
+    def names():
+        got = []
+        for _ in range(a.st['items']):
+            got.append(a.st['sel'].split('/')[-1]); a.key(DOWN)
+        return sorted(got)
+    shared = ['auto-one', 'demo', 'manual-0', 'manual-1', 'manual-2']
+    claude = ['auto-one', 'from-git', 'from-nowhere', 'from-package', 'manual-1']
+
+    with session() as a:
+        a.ready().goto('cat:agents').key(ENTER)
+        for tool, name, want in (('pi', 'pi', shared), ('opencode', 'opencode', sorted({*shared, *claude, 'app-skill'})), ('antigravity', 'Antigravity', [])):
+            a.goto(f'agent:{tool}', UP)
+            ok(f'{tool} is tagged with its count on disk', row() == f'> {name}' + (f' {len(want)} linked' if want else ''), row())
+            if a.st['mode'] == 'wide':
+                ok(f'{tool} says so beside the list too', f'{len(want)} linked (not confirmed)' in a.pane(), a.pane())
+            a.key(SPACE)
+            ok(f'Explain for {tool} counts, claims nothing about chats and names the command', a.explained() and f'{len(want)} linked skill' in a.pane() and 'does not confirm which skills load' in a.pane() and 'agentmap skills --ask' in a.pane(), a.pane())
+            a.keys(SPACE, ENTER)
+            ok(f'the {tool} page says {len(want)} linked (not confirmed)', f'{len(want)} linked (not confirmed)' in flat() and 'not checked' not in flat() and 'press r' not in flat(), a.text())
+            if want:
+                a.goto(f'list:{tool}/linked').key(SPACE)
+                ok(f'Explain for the linked skills of {tool}', a.explained() and 'does not confirm which ones load' in a.pane(), a.pane())
+                a.keys(SPACE, ENTER)
+                ok(f'the linked skills of {tool} are listed', 'Linked skills (not confirmed)' in a.text() and names() == want, a.text())
+                a.goto('skill:~/.agents/skills/manual-1').key(ENTER)
+                ok(f'a skill opened from there is linked to {tool}, not loaded by it', re.search(rf'^    {name} +linked\b', a.text(), re.M) and not re.search(rf'^    {name} +loads it', a.text(), re.M), a.text())
+                a.keys(ESC, ESC)
+            else:
+                ok(f'{tool} offers no empty list', 'Linked skills' not in a.text(), a.text())
+            a.key(ESC)
+        for tool, fact, listed in (('codex', '4 loaded, 3 of them manual-only', ['auto-one', 'demo', 'manual-0', 'manual-1']), ('claude-code', '1 loaded, 0 of them manual-only', ['auto-one'])):
+            a.goto(f'agent:{tool}', UP)
+            ok(f'{tool} was asked, so its tag never says linked', 'linked' not in row(), row())
+            a.key(ENTER)
+            ok(f'{tool} still says what it loads', fact in flat() and 'not confirmed' not in flat() and 'Linked skills' not in flat(), a.text())
+            a.goto(f'list:{tool}/skills').key(ENTER)
+            ok(f'{tool} still lists the skills it loads', 'All skills it loads' in a.text() and names() == listed, a.text())
+            a.goto('skill:~/.agents/skills/auto-one').key(ENTER)
+            ok(f'a skill {tool} loads says so', re.search(r'Claude Code, Codex: loads it|Codex, Claude Code: loads it', flat()), a.text())
+            a.keys(ESC, ESC, ESC)
+        a.key(TAB).goto('cat:agents').key(ENTER).goto('agent:claude-code').key(ENTER)
+        ok('in a project, an answer from outside it confirms nothing', '1 linked (not confirmed)' in flat() and ' loaded' not in flat(), a.text())
+        a.goto('list:claude-code/linked').key(ENTER)
+        ok('in a project, only its own skills are listed', names() == ['app-skill'], a.text())
+        a.keys(ESC, ESC).goto('agent:codex').key(SPACE)
+        ok('in a project, Explain counts only its own skills and does not blame this Mac', a.explained() and 'Codex has 0 linked skills.' in a.pane() and 'on this Mac' not in a.pane(), a.pane())
+        a.keys(SPACE, ENTER)
+        ok('in a project, Codex is not confirmed, and r is not offered as the way to do it', '0 linked (not confirmed)' in flat() and 'Checked' not in flat(), a.text())
+        a.finish(); out.update(a.verdicts(tag))
+
+    os.symlink('../../.agents/skills/manual-2', os.path.join(home, '.claude/skills/manual-2'))  # linked, and turned off in settings.json
+    write(os.path.join(tmp, 'agentmap-cache/ask.json'), '{}')
+    with session() as a:
+        a.ready().goto('cat:agents').key(ENTER).goto('agent:claude-code')
+        ok('the tag leaves out what is turned off', row() == '> Claude Code 6 linked', row())
+        a.key(SPACE); ok('Explain mentions the skill that is turned off', a.explained() and '6 linked skills, and 1 more turned off' in a.pane(), a.pane())
+        a.keys(SPACE, ENTER)
+        ok('Claude Code says 6 linked, 1 off (not confirmed)', '6 linked, 1 off (not confirmed)' in flat(), a.text())
+        a.goto('list:claude-code/linked').key(ENTER)
+        ok('the linked list leaves out the skill that is off', names() == sorted([*claude, 'app-skill']), a.text())
+        a.key(ESC).goto('list:claude-code/off').key(SPACE)
+        ok('Explain for skills turned off', a.explained() and 'turned off in its settings' in a.pane(), a.pane())
+        a.keys(SPACE, ENTER)
+        ok('the other list holds just that skill', 'Linked skills turned off' in a.text() and names() == ['manual-2'], a.text())
+        a.key(ENTER); ok('and the skill agrees', 'Claude Code: turned off in settings' in flat(), a.text())
+        a.finish(); out.update(a.verdicts(tag + ', one off'))
+    return out, {}, {}
+
+
 # ───────────────────────── words ─────────────────────────
 DUMP = '''
 const T = await import(process.argv[1])
-const S = { n: 3, total: 9, key: 'KEY_NAME', app: 'app', name: 'name', tool: 'Tool', toolId: 'codex', script: 'run.sh', moment: 'when a chat starts', by: 'App', role: 'A file.', manual: 3, hooks: 2, changed: 2, commits: 4, other: 1, hasRemote: true, file: 'settings.json' }
-const variants = [S, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
+const S = { n: 3, total: 9, key: 'KEY_NAME', app: 'app', name: 'name', tool: 'Tool', toolId: 'codex', script: 'run.sh', moment: 'when a chat starts', by: 'App', role: 'A file.', manual: 3, hooks: 2, changed: 2, commits: 4, other: 1, linked: 5, hasRemote: true, file: 'settings.json' }
+const variants = [S, { ...S, linked: 1, off: 2 }, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
   { ...S, checked: true, codex: true, state: 'missing', event: 'script', unused: true, appGone: true, secret: true, open: true }, { ...S, checked: true, manual: 1, state: 'checking', enabled: true }, { ...S, checked: true, manual: 0, state: 'running-no-app', codex: true, missing: true, project: true, commits: 0, unknown: true, changed: 0 }, { ...S, here: true, commits: 0, changed: 0, off: true, hasRemote: false, inRepo: true }]
 const strings = new Set(), titles = new Set(), explains = []
 const walk = v => {
@@ -1167,10 +1245,31 @@ def codex_only_on_r(check):
     os.utime(cache, (old, old))
     with session() as a:
         a.ready(); check('an answer older than 24 hours is not used, and codex is still not started', unchecked in a.text() and codex_calls() == n0)
+        a.goto('cat:agents').key(ENTER).goto('agent:codex').key(SPACE)
+        check('Explain for unchecked Codex counts linked skills and points to r', a.explained() and '5 linked skills' in a.pane() and 'Press r to check' in a.pane() and 'agentmap skills --ask' not in a.pane(), a.pane())
+        a.keys(SPACE, ENTER)
+        t = re.sub(r'\s+', ' ', a.text())
+        check('its page says what is linked, and that r confirms it', '5 linked (not confirmed, press r)' in t and 'Linked skills (not confirmed)' in t and 'loaded' not in t, t)
+        a.keys(ESC, ESC)
         a.key(b'r').wait(lambda: a.st['ready'], what='refresh')
         check('r starts codex exactly once and the finding appears', codex_calls() == n0 + 1 and 'Codex loads 2 manual-only skills' in a.text())
         a.finish()
         check('r with secrets around: 0 characters leaked', not leaked(secrets, a.raw))
+    for where in ('page', 'list'):  # r where the linked skills are shown: the selected row goes away when the answer comes
+        os.utime(cache, (old, old))
+        with session() as a:
+            a.ready().goto('cat:agents').key(ENTER).goto('agent:codex').key(ENTER).goto('list:codex/linked')
+            if where == 'list':
+                a.key(ENTER)
+            a.key(b'r').wait(lambda: a.st['ready'], what='refresh')
+            if where == 'list':
+                check('r inside the linked list keeps the list usable', a.st['page'] == 'list:codex/linked' and (a.st['sel'] or '').startswith('skill:'), a.text())
+                a.key(ESC)
+            t = re.sub(r'\s+', ' ', a.text())
+            check(f'r from the Codex {where} turns linked into loaded, with a live row selected', a.st['page'] == 'agent:codex' and a.st['sel'] and '  > ' in a.text() and '2 loaded, 2 of them manual-only' in t and 'All skills it loads' in t and 'not confirmed' not in t, a.text())
+            a.goto('list:codex/skills', UP).key(ENTER)
+            check(f'and the loaded list opens from there ({where})', a.st['page'] == 'list:codex/skills' and a.st['items'] == 2, a.text())
+            a.finish()
     saved = json.loads(read(cache))
     check('r saves the parsed answer in TMPDIR', saved['skills'] == ['manual-0', 'manual-1'] and time.time() * 1000 - saved['checkedAt'] < 60000)
     write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\necho "$@" >> "{CODEX_LOG}"\nexit 1\n', 0o755)
@@ -1206,7 +1305,7 @@ def main():
     groups = [
         ('this Mac, every category', [go(real_scenario, c, r) for c, r in reversed(SIZES)]),
         ('mock HOME, every screen', [go(mock_walk, c, r) for c, r in reversed(SIZES)]),
-        ('scope, search, work only on this Mac, tools per skill', [go(fn, c, r) for fn in (real_upgrades, mock_upgrades) for c, r in SIZES]),
+        ('scope, search, work only on this Mac, tools per skill', [go(fn, c, r) for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in SIZES]),
         ('other sizes and live resize', [go(real_sizes, c, r) for c, r in [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]] + [go(real_resize)]),
         ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))]),
         ('colour', [go(colorless, c, r) for c, r in SIZES]),
