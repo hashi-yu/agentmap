@@ -118,7 +118,7 @@ export const RESULT = {
   failed: 'Nothing was changed',
   failedWhy: 'This app could not write to one of the files. Check that you are allowed to edit it, then try again.',
   undoFailed: 'Could not undo everything',
-  undoFailedWhy: path => `This app could not write to one of the files. Check that you are allowed to edit it, then close this and press u to try again. The undo copy is kept in ${path}.`,
+  undoFailedWhy: path => `This app could not open or change one of the files. Check that you are allowed to edit it and the folder it is in, then close this and press u to try again. The undo copy is kept in ${path}.`,
   undoImpossible: 'This change can no longer be undone here',
 }
 

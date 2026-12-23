@@ -29,6 +29,10 @@ function hookAppOf(name) {
 }
 
 const lstatOrNull = p => { try { return fs.lstatSync(p) } catch { return null } }
+// The same, but only a path that is known to be missing is null. One that cannot be looked at (EACCES, say) throws,
+// so that a backup or a restore never takes "cannot tell" for "not there".
+const isMissing = err => err.code === 'ENOENT' || err.code === 'ENOTDIR'
+const lstatOrMissing = p => { try { return fs.lstatSync(p) } catch (err) { if (isMissing(err)) return null; throw err } }
 const existsLstat = p => lstatOrNull(p) !== null
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 // A settings file can be a link into a dotfiles folder. Edit the file behind it, so the link itself survives.
@@ -578,7 +582,7 @@ function missingAncestors(p) {
 }
 
 function snapshotAbsentOrFile(p) {
-  const st = lstatOrNull(p)
+  const st = lstatOrMissing(p)
   if (!st) return { kind: 'absent' }
   if (st.isSymbolicLink()) return { kind: 'symlink', target: fs.readlinkSync(p), mode: st.mode & 0o7777 }
   if (st.isFile()) return { kind: 'file', mode: st.mode & 0o7777, bytes: st.size }
@@ -586,9 +590,9 @@ function snapshotAbsentOrFile(p) {
   return null
 }
 
-/** What is at a path, in one line that differs whenever its kind, content, link target or permissions differ. */
+/** What is at a path, in one line that differs whenever its kind, content, link target or permissions differ. Throws when that cannot be told. */
 function stateOf(p) {
-  const st = lstatOrNull(p), mode = st && (st.mode & 0o7777).toString(8)
+  const st = lstatOrMissing(p), mode = st && (st.mode & 0o7777).toString(8)
   if (!st) return 'absent'
   if (st.isSymbolicLink()) return `symlink:${fs.readlinkSync(p)}`
   try {
@@ -1006,7 +1010,7 @@ export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.j
 const unusable = message => Object.assign(new Error(message), { code: 'BACKUP_UNUSABLE' })
 
 function removePath(p) { // already gone is fine; anything else that keeps it there is an error
-  const st = lstatOrNull(p)
+  const st = lstatOrMissing(p)
   if (!st) return
   if (st.isDirectory()) fs.rmSync(p, { recursive: true })
   else try { fs.unlinkSync(p) } catch (err) { if (err.code !== 'ENOENT') throw err }
@@ -1020,9 +1024,9 @@ function restoreFile(backupDir, { backup, mode }, dest) {
 
 const inTree = (root, rel) => path.join(root, ...String(rel).split('/'))
 
-// Is this path as the backup recorded it?
+// Is this path as the backup recorded it? Throws when the path cannot be looked at.
 function isRestored(backupDir, item, dest = item.path) {
-  const st = lstatOrNull(dest)
+  const st = lstatOrMissing(dest)
   if (item.kind === 'absent') return !st
   if (!st) return false
   if (item.kind === 'symlink') return st.isSymbolicLink() && fs.readlinkSync(dest) === item.target
@@ -1040,6 +1044,8 @@ function isRestored(backupDir, item, dest = item.path) {
  * nothing is written and the answer has moved: true.
  * discard: delete the backup once every path is verified to be back, so that no forgotten copy of a private file stays.
  * Throws when anything could not be put back; the backup is then kept. err.code is BACKUP_UNUSABLE when the backup itself is the problem.
+ * With or without `apply`, it also throws, before anything is written, when a path or the backup cannot be looked at (err.code EACCES, say).
+ * That can be put right, so trying again later makes sense.
  */
 export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), apply = false, discard = false, expect = null, cwd = process.cwd() } = {}) {
   void cwd
@@ -1048,7 +1054,8 @@ export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.jo
   }
   const backupDir = path.join(backupRoot, id)
   const manifestPath = path.join(backupDir, 'manifest.json')
-  if (!fs.existsSync(manifestPath)) throw unusable(`backup not found: ${id}`)
+  if (!lstatOrMissing(manifestPath)) throw unusable(`backup not found: ${id}`)
+  fs.accessSync(manifestPath, fs.constants.R_OK)
   const manifest = readJsonOrNull(manifestPath)
   if (!manifest) throw unusable(`invalid backup manifest: ${id}`)
   if (manifest.kind !== 'rollback') throw new Error(`backup ${id} is ${manifest.kind || 'unknown'}; only rollback backups can be restored`)
@@ -1060,7 +1067,7 @@ export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.jo
   for (const { kind, backup, sha1 } of items.flatMap(item => [item, ...(item.entries || [])])) {
     if (kind !== 'file') continue
     let found = null
-    try { found = sha1File(path.join(backupDir, backup)) } catch {}
+    try { found = sha1File(path.join(backupDir, backup)) } catch (err) { if (!isMissing(err) && err.code !== 'EISDIR') throw err }
     if (!found || (sha1 && sha1 !== found)) throw unusable(`backup ${id} is incomplete or damaged`)
   }
 
@@ -1073,7 +1080,7 @@ export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.jo
   const todo = items.filter(item => !isRestored(backupDir, item))
   // Remove current state for every recorded path, deepest first so nested paths clear safely.
   for (const item of [...todo].sort((a, b) => b.path.length - a.path.length)) {
-    if (item.kind === 'file' && !lstatOrNull(item.path)?.isDirectory()) continue // replaced in one step below
+    if (item.kind === 'file' && !lstatOrMissing(item.path)?.isDirectory()) continue // replaced in one step below
     removePath(item.path)
   }
   // Recreate original files, directories and symlinks, shallow first.

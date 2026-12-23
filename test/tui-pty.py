@@ -1328,6 +1328,19 @@ def changes(cols, rows):
         os.chmod(skills, 0o755); do(ESC, b'u', ENTER)
         ok('deny: trying again works', 'Undone.' in a.pane() and contents(home) == original, a.text()); do(ESC)
 
+        # A folder that cannot be opened hides what is in it. Look at the disk only once it is open again.
+        for how, first, ks in (('at once', [], [b'u']), ('later', [ESC], [b'u']), ('from an open preview', [ESC, b'u'], [ENTER])):
+            page_of('cat:skills', 'skill:~/.agents/skills/demo'); do(b'f', ENTER, *first)
+            try:
+                os.chmod(skills, 0); do(*ks); t = a.pane(); full = a.text(); copy = kept()
+                again = do(ESC, b'u').pane()
+            finally:
+                os.chmod(skills, 0o755)
+            ok(f'locked: an undo {how} in a folder it cannot open says so', all('Could not undo everything' in x and 'press u to try again' in x and not re.search(r'Undone\.|was deleted|missing or damaged|was edited', x) for x in (t, again)), full)
+            ok(f'locked: an undo {how} keeps the shortcut and the copy', copy and kept() and os.path.islink(demo), full)
+            do(ESC, b'u', ENTER)
+            ok(f'locked: after an undo {how}, trying again works and deletes the copy', 'Undone.' in a.pane() and 'undo copy was deleted' in a.pane() and contents(home) == original and not os.path.exists(backups), a.text()); do(ESC)
+
         for how in ('before u', 'after u'):
             page_of('find:folders'); do(b'f', ENTER); applied_config = read(config)
             if how == 'after u':

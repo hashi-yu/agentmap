@@ -426,6 +426,54 @@ test('a path that cannot be removed fails the undo and keeps the backup, and try
   } finally { h.end() }
 })
 
+test('a path that cannot be looked at is never taken for undone: the backup is kept, and trying again works', () => {
+  const h = changeHome('locked')
+  try {
+    // [folder to lock, the change, what is there once it is undone]
+    const link = h.at('.claude/skills/demo'), config = h.read('.codex/config.toml'), script = h.read('.codex/old.sh')
+    for (const [folder, rows, undone] of [
+      ['.claude/skills', h.fix('missing-link'), () => !fs.lstatSync(link, { throwIfNoEntry: false })],
+      ['.claude/skills', h.clean('broken-symlink'), () => fs.lstatSync(h.at('.claude/skills/ghost'), { throwIfNoEntry: false })?.isSymbolicLink()],
+      ['.codex', h.clean('dead-project'), () => h.read('.codex/config.toml') === config && modeOf(h.at('.codex/config.toml')) === 0o640],
+      ['.codex', h.clean('orphan-hook'), () => fs.existsSync(h.at('.codex/old.sh')) && h.read('.codex/old.sh') === script && modeOf(h.at('.codex/old.sh')) === 0o755],
+    ]) {
+      const kind = rows[0].kind, run = applyIn(h, rows), at = { id: idOf(run), homeDir: h.homeDir }, { seen } = M.restoreBackup(at)
+      fs.chmodSync(h.at(folder), 0)
+      try {
+        for (const how of [{}, { apply: true }, { apply: true, discard: true }, { apply: true, discard: true, expect: seen }]) assert.throws(() => M.restoreBackup({ ...at, ...how }), { code: 'EACCES' }, kind)
+      } finally { fs.chmodSync(h.at(folder), 0o755) }
+      assert.ok(fs.existsSync(run.backupDir) && !undone(), `${kind}: nothing undone, copy kept`)
+      assert.deepEqual(M.restoreBackup(at).seen, seen, `${kind}: nothing was touched`)
+      assert.equal(M.restoreBackup({ ...at, apply: true, discard: true, expect: seen }).discarded, true)
+      assert.ok(undone() && !fs.existsSync(run.backupDir), `${kind}: undone on the second try`)
+    }
+  } finally { h.end() }
+})
+
+test('a backup that cannot be opened is not called damaged', () => {
+  const h = changeHome('locked-copy')
+  try {
+    const run = applyIn(h, h.clean('dead-project')), undo = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
+    for (const [rel, mode] of [['..', 0o700], ['.', 0o700], ['manifest.json', 0o600], ['data', 0o700], ['data/file-0', 0o600]]) {
+      const p = path.join(run.backupDir, rel)
+      fs.chmodSync(p, 0)
+      try { assert.throws(undo, { code: 'EACCES' }, rel) } finally { fs.chmodSync(p, mode) }
+    }
+    assert.equal(undo().discarded, true)
+  } finally { h.end() }
+})
+
+test('no change is made to a path that cannot be looked at, and no backup calls it absent', () => {
+  const h = changeHome('locked-before')
+  try {
+    const rows = h.fix('missing-link')
+    fs.chmodSync(h.at('.claude/skills'), 0)
+    try { assert.throws(() => applyIn(h, rows), { code: 'EACCES' }) } finally { fs.chmodSync(h.at('.claude/skills'), 0o755) }
+    assert.deepEqual(fs.readdirSync(h.at('.agentmap-backups')), [])
+    assert.deepEqual(fs.readdirSync(h.at('.claude/skills')), ['ghost'])
+  } finally { h.end() }
+})
+
 test('a missing or damaged backup is told apart from a path that cannot be written', () => {
   const h = changeHome('damaged')
   try {
