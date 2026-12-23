@@ -33,21 +33,27 @@ const readJsonOrNull = file => { try { return JSON.parse(fs.readFileSync(file, '
 
 // A 1-line `@<relative-file>` include (as Claude Code reads from CLAUDE.md) is an
 // intentional reference to another instruction file, not a diverged duplicate.
-function includeTargetOf(filePath) {
+// The reference is kept unnormalized so the OS resolves it exactly as Claude Code would.
+function includeRefOf(filePath) {
   let text = ''
   try { text = fs.readFileSync(filePath, 'utf8') } catch { return null }
   const trimmed = text.trim()
   if (!trimmed || /[\r\n]/.test(trimmed)) return null
   const match = /^@\s*(\S+)$/.exec(trimmed)
   if (!match) return null
-  return path.resolve(path.dirname(filePath), match[1])
+  const ref = match[1]
+  return path.isAbsolute(ref) ? ref : path.dirname(filePath) + path.sep + ref
 }
 
 function isIncludeOf(fromPath, toPath) {
-  const target = includeTargetOf(fromPath)
-  if (!target) return false
-  if (target === path.resolve(toPath)) return true
-  try { return fs.realpathSync(target) === fs.realpathSync(toPath) } catch { return false }
+  const refPath = includeRefOf(fromPath)
+  if (!refPath) return false
+  let refStat, toStat
+  try {
+    refStat = fs.statSync(refPath)
+    toStat = fs.statSync(toPath)
+  } catch { return false }
+  return refStat.isFile() && toStat.isFile() && refStat.dev === toStat.dev && refStat.ino === toStat.ino
 }
 
 function tilde(p, homeDir) {

@@ -225,6 +225,19 @@ test('sync-instructions: @file includes are synced, real divergence is still fla
 
     const wrongTarget = syncRows(makeProject('wrong-target', '@OTHER.md\n', '# Agents\nUse small steps.\n'))
     assert.equal(wrongTarget.length, 1, 'include of another file is still diverged')
+
+    const unreadableRef = syncRows(makeProject('trailing-slash', '@AGENTS.md/\n', '# Agents\nUse small steps.\n'))
+    assert.equal(unreadableRef.length, 1, 'a reference that cannot be opened is still diverged')
+
+    const viaSymlink = makeProject('symlink-dotdot', '@alias/../AGENTS.md\n', 'shared\n')
+    fs.mkdirSync(path.join(viaSymlink.cwd, 'elsewhere', 'child'), { recursive: true })
+    fs.writeFileSync(path.join(viaSymlink.cwd, 'elsewhere', 'AGENTS.md'), 'different\n')
+    fs.symlinkSync('elsewhere/child', path.join(viaSymlink.cwd, 'alias'))
+    assert.equal(syncRows(viaSymlink).length, 1, 'a reference through a symlink to another file is still diverged')
+
+    const throughAlias = makeProject('symlink-same', '@alias/AGENTS.md\n', 'shared\n')
+    fs.symlinkSync('.', path.join(throughAlias.cwd, 'alias'))
+    assert.deepEqual(syncRows(throughAlias), [], 'a reference reaching the same file through a symlink is synced')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
