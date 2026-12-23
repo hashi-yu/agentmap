@@ -1,0 +1,448 @@
+// Every word the TUI shows, in one place. Plain English only; user data arrives as arguments.
+// Layer 0 (glance): LABEL, FOOTER, BADGE, FINDINGS[*].title, group and row labels.
+// Layer 1 (explain): explain(kind, data) -> { means, matters, todo, hint? }.
+// Layer 2 (inspect): PREVIEW and fact labels.
+
+export const APP_NAME = 'agentmap'
+
+export const TOOL = { shared: 'Shared' } // everything else uses the tool's own name
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
+const daysSince = ms => { const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5; return Math.max(0, day(new Date()) - day(new Date(ms))) } // calendar days
+const age = (ms, unit) => { const d = daysSince(ms); return d < 1 ? 'today' : `${d < 14 ? unit(d, 'day') : d < 60 ? unit(Math.floor(d / 7), 'week') : unit(Math.floor(d / 30), 'month')} ago` }
+const shortAge = ms => age(ms, (n, unit) => n + { day: 'd', week: 'w', month: 'mo' }[unit])
+const longAge = ms => age(ms, plural)
+
+// ── Badges. Red is reserved for a genuine security risk. ──
+export const BADGE = {
+  security: { text: 'SECURITY', color: 'red' },
+  waste: { text: 'WASTE', color: 'yellow' },
+  changes: { text: 'CHANGES', color: 'yellow' },
+  cleanup: { text: 'CLEANUP', color: 'cyan' },
+}
+export const BADGE_ORDER = ['security', 'waste', 'changes', 'cleanup']
+
+// ── Scope: what the screen covers. A project is { name, inRepo }. ──
+export const SCOPE = {
+  here: p => `This ${p.inRepo ? 'project' : 'folder'}: ${p.name}`,
+  fact: (repo, p) => repo ? `This ${p.inRepo ? 'project' : 'folder'} (${p.name})` : 'All projects (global)',
+  globalOnly: 'Uses global settings only',
+  noFolders: 'Not a Git project',
+  emptyPage: 'Nothing here belongs to this project alone. Your global settings still apply.',
+  allClear: 'Nothing here needs your attention',
+}
+
+export const LABEL = {
+  attention: 'Needs attention',
+  browse: 'Browse',
+  allClear: 'Nothing needs your attention',
+  related: 'Related',
+  empty: 'Nothing here',
+  crashed: 'agentmap crashed (terminal restored):',
+  notFound: 'This item is no longer here',
+  codexUnchecked: 'Codex skills not checked. Press r to check.',
+  codexFailed: 'Could not check Codex. Press r to try again.',
+  checkingFolders: 'Checking folders…',
+  checkingCodex: 'Checking Codex…',
+  search: 'Search',
+  searchAll: 'Search everything',
+  found: n => plural(n, 'match', 'matches'),
+  noMatch: q => `Nothing matches "${q}"`,
+  matches: (n, total) => `${n} of ${total} match`,
+  aboutSkill: 'About this skill', // separates an item's own facts from the Explain text above them
+  about: 'More details',
+  position: (i, n) => `${i} of ${n}`,
+}
+
+export const EXPLAIN_HEADINGS = { means: 'What this means', matters: 'Why it matters', todo: 'What you can do', hint: 'Terminal check' }
+
+// ── Footer. Each entry is dropped whole, when the terminal is too narrow. ──
+export const FOOTER = {
+  move: ['↑↓ move', '↑↓ move'],
+  scroll: ['↑↓ scroll', '↑↓ scroll'],
+  open: ['Enter open', 'Enter or → open'],
+  back: ['← back', 'Esc or ← back'],
+  backOnly: ['← back', '← back'], // while Esc does something else
+  explain: ['Space explain', 'Space explain'],
+  close: ['Space or Esc close', 'Space or Esc close'],
+  search: ['/ search', '/ search'],
+  scopeProject: ['Tab this project', 'Tab this project'],
+  scopeFolder: ['Tab this folder', 'Tab this folder'],
+  scopeAll: ['Tab all Mac', 'Tab all Mac'],
+  refresh: ['r refresh', 'r refresh'],
+  quit: ['q quit', 'q quit'],
+  typing: ['Type to search', 'Type to search'],
+  done: ['Enter done', 'Enter done'],
+  clear: ['Esc clear', 'Esc clear'],
+  clearSearch: ['Esc clear search', 'Esc clear search'],
+}
+
+// ── Categories ──
+export const CATEGORY = {
+  agents: { name: 'AI Tools', line: 'The AI coding tools set up on this Mac.' },
+  skills: { name: 'Skills', line: 'Instruction packs your AI tools can use.' },
+  hooks: { name: 'Hooks', line: 'Small programs that run at set moments.' },
+  apps: { name: 'Apps', line: 'Apps that add things to your AI tools.' },
+  plugins: { name: 'Plugins', line: 'Add-ons installed in your AI tools.' },
+  mcp: { name: 'MCP Servers', line: 'Outside services your AI tools can call.' },
+  worktrees: { name: 'Worktrees', line: 'Working folders of your Git projects.' },
+  files: { name: 'Config Files', line: 'The settings files behind everything here.' },
+}
+
+// ── Groups inside lists ──
+export const GROUP = {
+  manualSkills: 'Only when you ask',
+  autoSkills: 'The AI can start these',
+  pluginsOff: tool => `Turned off in ${tool}`,
+  pluginsOn: tool => `Turned on in ${tool}`,
+  onlyHere: 'Only on this Mac',
+  synced: 'Synced online',
+  emptyProjects: 'Empty projects',
+  unknown: 'Could not check',
+  stillChecking: 'Still checking',
+  hooks: (tool, what) => `${tool}  ${what}`,
+  scripts: 'script files',
+  extensions: 'extensions',
+  plugins: 'plugins',
+}
+
+export const LISTS = {
+  codexManual: 'Manual-only skills Codex loads',
+  toolManual: 'Manual-only skills it loads',
+  toolSkills: 'All skills it loads',
+  toolHooks: 'Hooks',
+  claudeMissing: 'Skills Claude Code can\'t see',
+  deletedFolders: 'Deleted folders',
+}
+
+// ── Row tags (shown only when they tell rows apart) ──
+export const TAG = {
+  used: (n, ms) => (ms ? `${n}×, ${shortAge(ms)}` : `used ${n}×`),
+  noCopy: 'no online copy',
+  commits: n => plural(n, 'commit'),
+  empty: 'nothing saved yet',
+  notSent: n => `${n} not sent`,
+  unsaved: n => `${n} unsaved`,
+  age: shortAge,
+  mentioned: 'found in its description',
+  missingFolder: 'folder missing',
+  off: 'off',
+  loads: n => `loads ${plural(n, 'manual-only skill')}`,
+  from: s => `from ${s}`,
+  forProject: s => `for ${s}`,
+}
+
+// ── How a related row is connected to the item above it ──
+export const REL = {
+  instructions: 'instructions', record: 'install record', addedIt: 'added it', runsIt: 'runs it', usesIt: 'uses it',
+  script: 'script', settings: 'settings file', mainFolder: 'main folder',
+}
+
+// ── Can a tool use this skill? ──
+export const REACH = { loads: 'loads it', linked: 'linked', off: 'turned off in settings', none: 'no link' }
+
+export const APP_STATE = { installed: 'Installed', checking: 'Checking…', missing: 'Not installed', 'running-no-app': 'Running, app not found' }
+
+// Plain words for each hook moment.
+export const HOOK_MOMENT = {
+  SessionStart: 'when a chat starts',
+  SessionEnd: 'when a chat ends',
+  UserPromptSubmit: 'when you send a message',
+  PreToolUse: 'before the AI takes an action',
+  PostToolUse: 'after the AI takes an action',
+  PostToolUseFailure: 'after an action fails',
+  PostToolBatch: 'after a group of actions',
+  PermissionRequest: 'when the AI asks permission',
+  Stop: 'when the AI finishes',
+  StopFailure: 'when the AI stops on an error',
+  SubagentStart: 'when a helper AI starts',
+  SubagentStop: 'when a helper AI finishes',
+  TeammateIdle: 'when a teammate AI is waiting',
+  PreCompact: 'before a long chat is shortened',
+  PostCompact: 'after a long chat is shortened',
+  Elicitation: 'when a service asks you something',
+  ElicitationResult: 'after you answer a service',
+  Notification: 'when the AI notifies you',
+  Interrupt: 'when you stop the AI',
+}
+export const hookMoment = (event, tool, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it')
+  : event === 'extension' || event === 'plugin' ? `when ${tool} starts` : HOOK_MOMENT[event] || ''
+
+export const FACT = {
+  starts: 'Starts', used: 'Used', added: 'Added', folder: 'Folder', runs: 'Runs', tool: 'Tool', addedBy: 'Added by',
+  file: 'File', status: 'Status', hooks: 'Hooks', version: 'Version', source: 'Source', project: 'Project', connects: 'Connects to', settings: 'Setting names',
+  branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', scope: 'Scope', works: 'Where it works', copyOf: 'Copy of', where: 'Where', name: 'Name', count: 'Count', skills: 'Skills', checked: 'Checked',
+}
+export const VALUE = {
+  manual: 'only when you ask',
+  auto: 'when you ask or the AI decides',
+  // where a skill came from, by source.kind
+  origin: {
+    'skills-cli': ref => `skills command${ref ? ` (${ref})` : ''}`,
+    package: ref => `package (${ref})`,
+    git: ref => `Git (${ref})`,
+    'app-bundle': ref => `app (${ref})`,
+    'plugin-copy': () => 'copied from plugin',
+    local: () => 'added directly',
+    unknown: () => 'unknown',
+  },
+  unknown: 'unknown',
+  times: (n, ms) => (n ? plural(n, 'time') + (ms ? `, last ${longAge(ms)}` : '') : 'no recorded use'),
+  reach: (tools, state) => `${tools}: ${state}`,
+  // commits: unsent ones, or all of them when there is no online copy
+  online: (hasRemote, commits, other) => commits == null || hasRemote == null ? 'could not check' : !hasRemote ? `None (${commits ? plural(commits, 'local commit') : 'no commits yet'})`
+    : !commits ? 'Up to date' : `${plural(commits, 'commit')} not sent${other === commits ? ', on other branches' : other ? `, ${other} on other branches` : ''}`,
+  age: longAge,
+  on: 'On', off: 'Off',
+  none: 'none', noFolders: 'None found', counting: 'checking…',
+  filesChanged: n => (n == null ? 'could not check' : n ? plural(n, 'file') : 'None'),
+  skillsLoaded: (total, manual) => `${total} loaded, ${manual} of them manual-only`,
+  notChecked: 'not checked',
+  notCheckedCodex: 'not checked, press r',
+  ofTotal: (n, total) => `${n} of ${total}`,
+  ago: ms => { const m = Math.max(0, Math.round((Date.now() - ms) / 60000)); return m < 1 ? 'just now' : m < 60 ? `${plural(m, 'minute')} ago` : m < 1440 ? `${plural(Math.round(m / 60), 'hour')} ago` : `${plural(Math.round(m / 1440), 'day')} ago` },
+}
+
+export const PREVIEW = {
+  position: (i, n) => `Line ${i} of ${n}`,
+  part: key => `Only the "${key}" part is shown.`,
+  hidden: n => `${plural(n, 'value')} hidden for safety.`,
+  nothingHidden: 'Nothing needed hiding.',
+  short: n => `Only the first ${n} lines are shown.`,
+  missing: 'This file cannot be read.',
+}
+
+// ── Files ──
+export const FILE_ROLE = {
+  '~/.claude/settings.json': 'Main Claude Code settings: hooks, plugins, private values.',
+  '~/.claude/settings.local.json': 'Claude Code settings for this Mac only.',
+  '~/.codex/config.toml': 'Main Codex settings: services, plugins, known folders.',
+  '~/.codex/hooks.json': 'Hooks that Codex runs.',
+  '~/.agents/.skill-lock.json': 'Record of skills added with the skills command.',
+  '~/.claude/CLAUDE.md': 'Your standing instructions for Claude Code.',
+  '~/.codex/AGENTS.md': 'Your standing instructions for Codex.',
+  '~/.gemini/GEMINI.md': 'Your standing instructions for Antigravity.',
+  '~/.claude.json': 'Services you added to Claude Code.',
+}
+const FILE_ROLE_RULES = [
+  [/^~\/\.codex\/[^/]+\.sh$/, "A shell script in Codex's settings folder."],
+  [/\/package\.json$/, 'Details of the package a skill came from.'],
+  [/\/\.claude\/settings\.json$/, 'Claude Code settings shared by everyone on this project.'],
+  [/\/\.claude\/settings\.local\.json$/, 'Your own Claude Code settings for this project.'],
+  [/\/\.codex\/config\.toml$/, 'Codex settings for this project.'],
+  [/\/\.mcp\.json$/, 'Outside services for this project.'],
+  [/\/(?:CLAUDE|AGENTS|GEMINI)\.md$/, 'Instructions your AI tools read in this project.'],
+]
+export const fileRole = p => FILE_ROLE[p] || FILE_ROLE_RULES.find(([re]) => re.test(p))?.[1] || (p.endsWith('/SKILL.md') ? 'The instructions inside this skill.' : 'A file used by your AI tools.')
+
+// ── Findings: glance title (6 words or fewer), one-line summary, explain ──
+export const FINDINGS = {
+  secret: {
+    badge: 'security',
+    title: d => `Plaintext API key in ${d.file || 'settings.json'}`,
+    explain: d => ({
+      means: `The key ${d.key} is written as readable text in ${d.project ? 'a settings file of this project' : "Claude Code's settings file"}.`,
+      matters: `Security risk. Anyone or any program that can read this file can use the key.${d.project ? ' That includes people you share the project with.' : ''}`,
+      todo: `Press Enter to open ${d.file || 'settings.json'} with hidden values. Then move the key to a password manager.`,
+      hint: 'agentmap audit',
+    }),
+  },
+  codex: {
+    badge: 'waste',
+    title: d => `Codex loads ${plural(d.n, 'manual-only skill')}`,
+    explain: d => ({
+      means: `${d.n} skills are meant to run only when you ask. Codex reads their descriptions in every chat anyway.`,
+      matters: 'Wasted chat memory. Every chat starts fuller, leaving less room for your work. Not a security risk.',
+      todo: 'Press Enter to see the skills. Turn off the ones you never use in Codex.',
+    }),
+  },
+  changes: {
+    badge: 'changes',
+    title: d => d.here ? 'Work exists only on this Mac' : `Work in ${plural(d.n, 'project')} exists only here`,
+    explain: d => ({
+      means: `${d.here ? 'This project has' : `${plural(d.n, 'project')} ${d.n === 1 ? 'has' : 'have'}`} unsaved edits, or commits not sent as of last contact with a server.`,
+      matters: 'This work has no copy on GitHub or another online server. If this Mac fails or a folder is deleted, it may be gone. Not a security risk.',
+      todo: 'Press Enter to see the folders. Commit the edits you want to keep, then send them to a server such as GitHub.',
+      hint: 'agentmap worktrees',
+    }),
+  },
+  claudeMissing: {
+    badge: 'cleanup',
+    title: d => `Claude Code can't see ${plural(d.n, 'skill')}`,
+    explain: d => ({
+      means: `${plural(d.n, 'skill')} ${d.n === 1 ? 'is' : 'are'} in your shared skills folder, but without a shortcut for Claude Code.`,
+      matters: `Claude Code cannot use ${d.n === 1 ? 'it' : 'them'}, even when you ask by name. Other tools may still work. Not a security risk.`,
+      todo: 'Press Enter to see which ones. The command below shows how to add the shortcuts and changes nothing by itself.',
+      hint: 'agentmap fix --kind missing-link',
+    }),
+  },
+  hook: {
+    badge: 'cleanup',
+    title: d => (d.n === 1 ? `Leftover hook from removed app (${d.app})` : `${d.n} leftover hooks from ${d.app}`),
+    explain: d => ({
+      means: `The ${d.app} app is not installed, but ${d.n === 1 ? 'a script it added is' : `${d.n} scripts it added are`} still on this Mac.`,
+      matters: d.unused ? 'Harmless clutter. No hook setting uses it, and it is not a security risk by itself.' : 'Mostly clutter, but your AI tools may still try to run it. Not a security risk by itself.',
+      todo: 'Press Enter to see what is left. If you no longer use the app, you can delete the file.',
+      hint: 'agentmap hooks',
+    }),
+  },
+  folders: {
+    badge: 'cleanup',
+    title: d => `${plural(d.n, 'deleted folder')} in Codex config`,
+    explain: d => ({
+      means: `Codex remembers ${plural(d.total, 'project folder')}. ${d.n} of them no longer ${d.n === 1 ? 'exists' : 'exist'}.`,
+      matters: 'Harmless clutter. It makes the file longer but does not fill up your chats or create a security risk.',
+      todo: 'Press Enter to see the folders. You can remove their entries from config.toml.',
+      hint: 'agentmap unused',
+    }),
+  },
+  plugins: {
+    badge: 'cleanup',
+    title: d => `${plural(d.n, 'disabled plugin')} still listed`,
+    explain: d => ({
+      means: `${plural(d.n, 'plugin')} ${d.n === 1 ? 'is' : 'are'} turned off but still in your settings.`,
+      matters: 'Harmless clutter. A plugin that is off does not run, fill up your chats, or create a security risk.',
+      todo: 'Press Enter to see them. Uninstall the ones you will not turn on again.',
+      hint: 'agentmap plugins',
+    }),
+  },
+  shortcut: {
+    badge: 'cleanup',
+    title: () => 'Skill shortcut points to nothing',
+    explain: d => ({
+      means: `The shortcut ${d.name} points to a skill folder that no longer exists.`,
+      matters: 'Harmless clutter. Your AI tools skip it. It is not a security risk.',
+      todo: 'Press Enter to see the shortcut. You can delete it if you do not need the skill.',
+      hint: 'agentmap audit',
+    }),
+  },
+}
+
+// ── Explain: categories and items ──
+export const EXPLAIN = {
+  'cat:agents': () => ({
+    means: 'These are the AI coding tools this app knows about.',
+    matters: 'Each skill a tool loads uses a little chat memory every time. That is a cost, not a security risk.',
+    todo: 'Press Enter to pick a tool and see what it loads.',
+  }),
+  'cat:skills': () => ({
+    means: 'A skill is a set of written instructions an AI tool can follow. Some start only when you ask.',
+    matters: 'Each skill a tool loads uses a little chat memory every time. That is a cost, not a security risk.',
+    todo: 'Press Enter to browse. Use / to find one by name.',
+  }),
+  'cat:hooks': () => ({
+    means: 'A hook is a small program that runs by itself at a set moment, such as when a chat starts.',
+    matters: 'Hooks run with your permissions, so know which app added each one. Just being here does not fill up your chats.',
+    todo: 'Press Enter to see every hook and who added it.',
+  }),
+  'cat:apps': () => ({
+    means: 'These apps have added folders or hooks for your AI tools.',
+    matters: 'Removed apps can leave files behind. That is usually harmless clutter.',
+    todo: 'Press Enter to see what each app added.',
+  }),
+  'cat:plugins': () => ({
+    means: 'A plugin adds features to one AI tool. This list includes plugins that are turned off.',
+    matters: 'Plugins that are on may use chat memory or run programs. Plugins that are off are harmless clutter.',
+    todo: 'Press Enter to see which are on or off.',
+    hint: 'agentmap plugins',
+  }),
+  'cat:mcp': () => ({
+    means: 'An MCP server connects an AI tool to an outside program or website.',
+    matters: 'A connected service can use chat memory and can receive data from chats. Keep only ones you trust.',
+    todo: 'Press Enter to see where each one connects.',
+    hint: 'agentmap mcp',
+  }),
+  'cat:worktrees': () => ({
+    means: 'A worktree is a working folder of a Git project. One project can have several.',
+    matters: 'Work that was never sent to a server such as GitHub exists only on this Mac. Not a security risk.',
+    todo: 'Press Enter to see the folders. Work found only on this Mac comes first.',
+  }),
+  'cat:files': () => ({
+    means: 'These are the settings and instruction files your AI tools read.',
+    matters: 'They can hold private keys. This app hides private values when it shows a file.',
+    todo: 'Press Enter to pick a file and read it safely.',
+  }),
+  agent: d => ({
+    means: d.checked ? `${d.name} loads ${plural(d.total, 'skill')} in each chat. ${d.manual} of them ${d.manual === 1 ? 'is' : 'are'} meant to run only when you ask.`
+      : d.codex ? 'This app has not asked Codex which skills it loads yet.' : `There is no recent record of which skills ${d.name} loads.`,
+    matters: !d.checked ? 'Without this, wasted chat memory cannot be measured. It does not mean something is wrong.'
+      : d.manual ? 'Wasted chat memory. Manual-only skills take up room before you need them. Not a security risk.' : 'Nothing is wasted here, and this is not a security risk.',
+    todo: d.codex && !d.checked ? 'Press r to check. This starts Codex briefly, and Codex may update its own cache.' : 'Press Enter to see its skills, hooks and settings files.',
+  }),
+  skill: d => ({
+    means: `${d.manual ? 'This skill is meant to run only when you ask for it by name.' : 'You can ask for this skill, and the AI can also start it when it seems useful.'}${d.missing ? " Claude Code can't see it, because it has no shortcut to it." : d.off ? ' It is turned off in Claude Code settings.' : ''}`,
+    matters: d.manual && d.codex ? 'Wasted chat memory. Codex loads its description in every chat anyway. Not a security risk.'
+      : d.manual ? 'No known waste: no tool is recorded as loading it early. Not a security risk.'
+        : 'Its description uses a little chat memory in every chat. That is normal, and not a security risk.',
+    todo: 'Press Enter, then open SKILL.md to read its instructions.',
+    hint: d.missing ? 'agentmap fix --kind missing-link' : null,
+  }),
+  hook: d => ({
+    means: d.event === 'script' ? `This is a script file in the ${d.tool} folder.${d.unused ? ' No hook setting uses it.' : ''}` : `${d.tool} runs ${d.script} ${d.moment || 'at a set moment'}.`,
+    matters: d.appGone ? 'Harmless clutter if it never runs. The app that added it is not installed.'
+      : `It runs with your permissions${d.by ? `. It was added by ${d.by}` : ''}. That is fine if you trust the source.`,
+    todo: 'Press Enter to see the app and file behind it.',
+  }),
+  app: d => ({
+    means: d.state === 'installed' ? `${d.app} is installed${d.hooks ? ` and added ${plural(d.hooks, 'hook')} to your AI tools` : ''}.`
+      : d.state === 'missing' ? `${d.app} is not in your Applications folder, but some of its ${d.folders === 0 ? 'hooks' : 'files'} are still here.`
+        : d.state === 'checking' ? `This app is still checking whether ${d.app} is running.` : `${d.app} is running, but it is not in your Applications folder.`,
+    matters: d.state === 'missing' ? 'Harmless clutter in most cases. Not a security risk by itself.' : 'Its hooks run with your permissions while you use your AI tools. That is fine for an app you trust.',
+    todo: d.hooks ? 'Press Enter to see the hooks it added.' : 'If you no longer use it, you can delete its folder.',
+  }),
+  plugin: d => ({
+    means: `${d.name} is a plugin for ${d.tool}. It is turned ${d.enabled ? 'on' : 'off'}.`,
+    matters: d.enabled ? 'It can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : 'Harmless clutter. It does not run, fill up your chats, or create a security risk.',
+    todo: d.enabled ? 'Press Enter to see the settings file that lists it.' : 'Press Enter to see where it is listed. Uninstall it if you do not need it.',
+    hint: 'agentmap plugins',
+  }),
+  mcp: d => ({
+    means: `${d.name} lets ${d.tool} use ${d.web ? 'a service on the web' : 'a program on this Mac'}. It is turned ${d.enabled ? 'on' : 'off'}.`,
+    matters: !d.enabled ? 'Harmless clutter. It is not used while it is off.' : d.web ? 'Chat data can be sent to this website, and its tools use some chat memory. Keep it only if you trust it.' : 'It runs with your permissions, and its tools use some chat memory. Keep it only if you trust it.',
+    todo: 'Press Enter to see the settings file behind it.',
+    hint: 'agentmap mcp',
+  }),
+  worktree: d => ({
+    means: `${d.isMain ? 'This is the main folder of a Git project.' : 'This is an extra working copy of a Git project.'}${d.commits ? d.hasRemote ? ` ${plural(d.commits, 'commit')} ${d.commits === 1 ? 'was' : 'were'} not sent as of last contact${d.other ? `, ${d.other === d.commits ? '' : `${d.other} of them `}on branches not open here` : ''}.` : ` It has ${plural(d.commits, 'commit')} and no online copy.` : ''}${d.changed ? ` ${plural(d.changed, 'file')} ${d.changed === 1 ? 'has' : 'have'} edits not yet committed.` : ''}`,
+    matters: d.commits ? 'Saved work here has no copy on GitHub or another online server. If this Mac fails or this folder is deleted, it may be gone. Not a security risk.'
+      : d.changed ? 'These edits have no copy on GitHub or another online server. If this Mac fails or this folder is deleted, they may be gone. Not a security risk.'
+        : d.unknown ? 'This app could not check whether everything here is online, so do not assume it is.'
+          : d.hasRemote ? 'Everything saved here had an online copy as of last contact. Not a security risk.' : 'Harmless. There is no saved work here yet.',
+    todo: d.commits && d.changed ? 'Commit the edits you want to keep, then send your commits to a server such as GitHub.' : d.commits ? 'Send the commits you want to keep to a server such as GitHub.'
+      : d.changed ? 'Look at the edits, then commit the ones you want to keep and send them to a server such as GitHub.' : d.unknown ? 'Open the folder and check it yourself before you delete anything.' : d.isMain ? 'Nothing to do.' : 'Remove this copy if you are done with it.',
+    hint: 'agentmap worktrees',
+  }),
+  file: d => ({
+    means: d.role,
+    matters: d.skill ? 'A tool reads this when the skill runs. Longer files use more chat memory. Not a security risk by itself.'
+      : d.secret ? 'Security risk. It holds an API key as readable text, so any program that can read it can use the key.'
+        : 'Your AI tools depend on it. It is not clutter, and being listed does not mean something is wrong.',
+    todo: d.open ? 'Use ↑ and ↓ to read it. Private values are hidden here.' : 'Press Enter to read it. Private values are hidden here.',
+  }),
+  folder: () => ({
+    means: 'Codex remembers this project folder, but the folder no longer exists.',
+    matters: 'Harmless clutter. It does not fill up your chats or create a security risk.',
+    todo: 'Press Enter to open config.toml. You can remove the entry for this folder.',
+  }),
+  'list:manual': d => ({
+    means: `These skills are meant to run only when you ask, but ${d.tool} loads them in every chat.`,
+    matters: 'Wasted chat memory. They take up room before you need them. Not a security risk.',
+    todo: 'Press Enter to see the skills. Turn off the ones you never use.',
+  }),
+  'list:skills': d => ({
+    means: `These are all the skills ${d.tool} knows about when a chat starts.`,
+    matters: 'Each description uses a little chat memory. That is a cost, not a security risk.',
+    todo: 'Press Enter to see the skills.',
+  }),
+  'list:missing': () => ({
+    means: 'These skills are in your shared skills folder, but without a shortcut for Claude Code.',
+    matters: 'Claude Code cannot use them, even when you ask by name. Not a security risk.',
+    todo: 'Press Enter to see a skill and which tools can use it.',
+    hint: 'agentmap fix --kind missing-link',
+  }),
+  'list:hooks': d => ({
+    means: `These programs run by themselves while you use ${d.tool}.`,
+    matters: 'They run with your permissions. That is fine if you know who added them.',
+    todo: 'Press Enter to see each hook and who added it.',
+  }),
+}
+export const explain = (kind, d = {}) => (EXPLAIN[kind] || EXPLAIN.file)(d)

@@ -1,0 +1,1256 @@
+#!/usr/bin/env python3
+"""Drives `node agentmap.mjs tui` in real pseudo-terminals. Run: python3 -B test/tui-pty.py   (exit 0 = all passed, macOS)
+
+Two kinds of session, never mixed:
+- this Mac's own HOME, read under sandbox-exec with every write to HOME denied to the app and its children
+- a throwaway HOME full of made-up secrets, where every reachable screen is opened and no 6 characters of any
+  secret may appear anywhere in the terminal's byte stream
+A fake `codex` that only logs its calls is first on PATH in every session, and every session has a private TMPDIR,
+so the real Codex never starts and the real cache is never touched. Nothing is written next to this file.
+"""
+import sys; sys.dont_write_bytecode = True
+import atexit, codecs, concurrent.futures, datetime, fcntl, glob, hashlib, json, multiprocessing, os, pty, random, re, select, shutil, signal, statistics, string, struct, subprocess, tempfile, termios, time, unicodedata
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CLI = os.path.join(REPO, 'agentmap.mjs')
+HOME = os.path.expanduser('~')
+SIZES = [(80, 24), (160, 45)]
+UP, DOWN, RIGHT, LEFT, ENTER, ESC, SPACE, BKSP, TAB, PGUP, PGDN = b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D', b'\r', b'\x1b', b' ', b'\x7f', b'\t', b'\x1b[5~', b'\x1b[6~'
+HEADINGS = ['What this means', 'Why it matters', 'What you can do']
+JP = re.compile(r'[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]')
+JP_RUN = re.compile(JP.pattern + '+')
+BANNED = [re.compile(p, re.I) for p in [r'\bleak', r'orphan', r'prunable', r'\bdirty\b', r'user-only', r'visibility source', r'mode: user', r'mode: auto', r'\bd[0-9]\b',
+          r'adaptive:', r'j/k', r'Enter/l', r'Esc/h', r'Tab links', r'1/2/3', r'items:', r'links \(', r'-> ', r'\[(bad|warn|info)\]', r'PageUp|PageDown|PgUp|PgDn', r'drawer|inline', r'symlink', r'\boverrides?\b', r'no backup']]
+COLOR_SGR = re.compile(rb'\x1b\[(?:[0-9;]*;)?(?:[34][0-9]|9[0-7]|10[0-7])(?:;[0-9;]*)?m')
+
+TMP = os.path.realpath(tempfile.mkdtemp(prefix='agentmap-pty-'))
+OWNER = os.getpid()
+atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_errors=True))
+SHIM, CODEX_LOG, GREP_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log')
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR') and not k.startswith(('AGENTMAP_', 'GIT_'))}
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.chmod(path, mode)
+    return path
+
+
+def read(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return f.read()
+    except OSError:
+        return ''
+
+
+def codex_calls():
+    return len(read(CODEX_LOG).splitlines())
+
+
+# ───────────────────────── terminal simulator (its width rules come from unicodedata, not from the app) ─────────────────────────
+PROFILES = {'modern-amb1': (1, True), 'modern-amb2': (2, True), 'legacy-amb1': (1, False)}  # (ambiguous width, joins emoji sequences)
+
+
+def cp_width(ch, amb):
+    o = ord(ch)
+    if o < 32 or 0x7f <= o < 0xa0 or 0x1160 <= o <= 0x11ff:
+        return 0
+    if o == 0xad:
+        return 1
+    if unicodedata.category(ch) in ('Mn', 'Me', 'Cf'):
+        return 0
+    return {'W': 2, 'F': 2, 'A': amb}.get(unicodedata.east_asian_width(ch), 1)
+
+
+class Screen:
+    """Cell-accurate VT100 subset: CUP, EL, ED, SGR (ignored), DEC private modes. A cell is [text, width 2|1|0, frame]."""
+
+    def __init__(self, rows, cols, amb, modern):
+        self.amb, self.modern = amb, modern
+        self.overflow = self.split = self.frames = self.fid = self.st = 0
+        self.par, self.zwj = '', False
+        self.resize(rows, cols)
+
+    def resize(self, rows, cols):
+        self.rows, self.cols, self.r, self.c, self.last = rows, cols, 0, 0, None
+        self.clear()
+
+    def clear(self):
+        self.g = [[None] * self.cols for _ in range(self.rows)]
+
+    def _kill(self, r, c, lo, hi):
+        cell = self.g[r][c]
+        if cell is None:
+            return
+        other = c + 1 if cell[1] == 2 and hi <= c + 1 < self.cols else c - 1 if cell[1] == 0 and 0 <= c - 1 < lo else None
+        if other is not None and self.g[r][other] is not None:
+            self.split += cell[2] == self.fid  # a wide character drawn in this very frame got cut in half
+            self.g[r][other] = None
+        self.g[r][c] = None
+
+    def erase(self, r, lo, hi):
+        for c in range(lo, hi):
+            self._kill(r, c, lo, hi)
+
+    def _widen(self, r, c):
+        if self.c != c + 1:
+            return
+        if c + 2 > self.cols:
+            self.overflow += 1
+            return
+        self._kill(r, c + 1, c + 1, c + 2)
+        self.g[r][c][1] = 2
+        self.g[r][c + 1] = ['', 0, self.fid]
+        self.c += 1
+
+    def put(self, ch):
+        o, w = ord(ch), cp_width(ch, self.amb)
+        cell = self.g[self.last[0]][self.last[1]] if self.last else None
+        if self.modern and cell is not None:
+            joins = self.zwj and w == 2 and cell[1] == 2
+            flag = 0x1f1e6 <= o <= 0x1f1ff and len(cell[0]) == 1 and 0x1f1e6 <= ord(cell[0]) <= 0x1f1ff
+            if joins or flag or (0x1f3fb <= o <= 0x1f3ff and cell[1] == 2):
+                cell[0] += ch
+                self.zwj = False
+                if flag and cell[1] == 1:
+                    self._widen(*self.last)
+                return
+        if w == 0:
+            if cell is not None:
+                cell[0] += ch
+                if o == 0x200d:
+                    self.zwj = self.modern
+                if o == 0xfe0f and self.modern and cell[1] == 1:
+                    self._widen(*self.last)
+            return
+        self.zwj = False
+        if self.c + w > self.cols:
+            self.overflow += 1  # autowrap is off, so the character would be clipped
+            return
+        self.erase(self.r, self.c, self.c + w)
+        self.g[self.r][self.c] = [ch, w, self.fid]
+        if w == 2:
+            self.g[self.r][self.c + 1] = ['', 0, self.fid]
+        self.last = (self.r, self.c)
+        self.c += w
+
+    def csi(self, par, fin):
+        if par.startswith('?'):
+            if fin in 'hl' and par == '?1049':
+                self.clear()
+            elif par == '?2026':
+                self.fid += fin == 'h'
+                self.frames += fin == 'l'
+            return
+        ps = [int(x) if x.isdigit() else 0 for x in par.split(';')] if par else [0]
+        if fin == 'H':
+            self.r, self.c = min(max(ps[0], 1), self.rows) - 1, min(max(ps[1] if len(ps) > 1 else 1, 1), self.cols) - 1
+            self.last, self.zwj = None, False
+        elif fin == 'K':
+            self.erase(self.r, self.c if ps[0] == 0 else 0, self.cols if ps[0] != 1 else self.c + 1)
+        elif fin == 'J' and ps[0] == 2:
+            self.clear()
+
+    def feed(self, text):
+        for ch in text:
+            if self.st == 0:
+                if ch == '\x1b':
+                    self.st = 1
+                elif ch == '\r':
+                    self.c, self.last = 0, None
+                elif ch == '\n':
+                    self.r, self.last = min(self.r + 1, self.rows - 1), None
+                elif ch >= ' ':
+                    self.put(ch)
+            elif self.st == 1:
+                self.st, self.par = (2, '') if ch == '[' else (0, '')
+            elif '@' <= ch <= '~':
+                self.st = 0
+                self.csi(self.par, ch)
+            else:
+                self.par += ch
+
+    def row_text(self, r):
+        return ''.join(' ' if c is None else c[0] for c in self.g[r]).rstrip()
+
+    def text(self):
+        return '\n'.join(self.row_text(r) for r in range(self.rows))
+
+
+# ───────────────────────── secrets ─────────────────────────
+WINDOW = 6
+ESCAPES = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)')
+
+
+def flatten(raw):
+    """The stream without escape sequences and white space, so a secret wrapped over two rows is still one string."""
+    return re.sub(r'\s', '', ESCAPES.sub('', bytes(raw).decode('utf-8', 'replace') if isinstance(raw, (bytes, bytearray)) else raw))
+
+
+def leaked(secrets, *streams):
+    """Labels of secrets of which any WINDOW characters in a row appear in any stream."""
+    hits = {}
+    texts = [t for s in streams for t in (flatten(s), bytes(s).decode('utf-8', 'replace') if isinstance(s, (bytes, bytearray)) else s)]
+    grams = {t[i:i + WINDOW] for t in texts for i in range(len(t) - WINDOW + 1)}
+    for label, value in secrets.items():
+        n = sum(value[i:i + WINDOW] in grams for i in range(len(value) - WINDOW + 1))
+        if n:
+            hits[label] = n
+    return hits
+
+
+def real_secrets():
+    """Credential values on this Mac, kept in memory for comparison only and never printed."""
+    out, name = {}, re.compile(r'KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|COOKIE', re.I)
+
+    def walk(v, key):  # only values whose own name says credential: scopes, dates and plan names sit next to them
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, k)
+        elif isinstance(v, str) and name.search(key) and len(v) >= 16 and not re.search(r'[\s/]', v):
+            out[f'real:{key}:{len(out)}'] = v
+    for rel, whole in (('.claude/settings.json', False), ('.claude/.credentials.json', True), ('.codex/auth.json', True), ('.pi/agent/auth.json', True)):
+        try:
+            doc = json.loads(read(os.path.join(HOME, rel)))
+        except ValueError:
+            continue
+        walk(doc if whole else doc.get('env', {}), '')
+    return out
+
+
+# ───────────────────────── session ─────────────────────────
+SANDBOX = f'(version 1)(allow default)(deny file-write* (subpath "{HOME}"))'
+
+
+class App:
+    def __init__(self, cols, rows, args=(), env=None, home=None, tmpdir=None, secrets=None, cwd=None):
+        self.m, self.s = pty.openpty()
+        self.winsize(cols, rows)
+        self.base = termios.tcgetattr(self.s)
+        self.sr, sw = os.pipe()
+        os.set_blocking(self.sr, False)
+        self.raw, self.dec, self.sbuf = bytearray(), codecs.getincrementaldecoder('utf-8')('replace'), b''
+        self.scr = {n: Screen(rows, cols, a, mo) for n, (a, mo) in PROFILES.items()}
+        self.P = self.scr['modern-amb1']
+        self.st, self.first_ms, self.lat = {}, None, []
+        self.bad, self.screens, self.summaries = {}, {}, {}
+        self.secrets = secrets if secrets is not None else REAL
+        e = dict(CLEAN_ENV, TERM='xterm-256color', PATH=SHIM + ':' + os.environ['PATH'], TMPDIR=tmpdir or REAL_TMP, AGENTMAP_TUI_STATE_FD=str(sw), **(env or {}))
+        cmd = ['node', CLI, 'tui', *args]
+        if home:
+            e['HOME'] = home
+        else:
+            cmd = ['sandbox-exec', '-p', SANDBOX, *cmd]
+        self.t0 = time.perf_counter()
+        self.p = subprocess.Popen(cmd, stdin=self.s, stdout=self.s, stderr=self.s, env=e, cwd=cwd or TMP, pass_fds=[sw], start_new_session=True)
+        os.close(sw)
+
+    def winsize(self, cols, rows):
+        fcntl.ioctl(self.m, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+
+    def pump(self, timeout):
+        r, _, _ = select.select([self.m], [], [], timeout)
+        if r:
+            data = os.read(self.m, 65536)
+            self.raw += data
+            if self.first_ms is None and b'\x1b[?2026l' in self.raw:
+                self.first_ms = (time.perf_counter() - self.t0) * 1000
+            t = self.dec.decode(data)
+            for sc in self.scr.values():
+                sc.feed(t)
+        try:
+            self.sbuf += os.read(self.sr, 1 << 20)
+        except OSError:
+            pass
+        *done, self.sbuf = self.sbuf.split(b'\n')
+        for d in done:
+            self.st = json.loads(d)
+            if self.st['summary']:
+                self.summaries[(self.st['summary']['full'], self.st['summary']['w'])] = self.st['summary']['lines']
+        return bool(r)
+
+    def wait(self, pred=lambda: True, timeout=20, what='a frame'):
+        end = time.perf_counter() + timeout
+        while time.perf_counter() < end:
+            if self.st and self.P.frames == self.st['f'] and pred():  # the simulator has drawn exactly what the app reports
+                return self
+            if self.p.poll() is not None and not self.pump(0.02):
+                break
+            self.pump(0.02)
+        raise RuntimeError(f'timeout waiting for {what}; exit={self.p.poll()} page={self.st.get("page")} sel={self.st.get("sel")}')
+
+    def ready(self):
+        self.wait(lambda: self.st['ready'], what='background loading')
+        self.check_frame()
+        return self
+
+    def key(self, k):
+        f, t = self.st['f'], time.perf_counter()
+        os.write(self.m, k)
+        self.wait(lambda: self.st['f'] > f, 5, f'the frame after {k!r}')
+        self.lat.append((time.perf_counter() - t) * 1000)
+        self.check_frame()
+        return self
+
+    def keys(self, *ks):
+        for k in ks:
+            self.key(k)
+        return self
+
+    def type(self, s):
+        return self.keys(*(ch.encode() for ch in s))
+
+    def goto(self, want, first=DOWN):
+        for k in (first, UP if first == DOWN else DOWN):
+            last = None
+            while self.st['sel'] != last:
+                if (self.st['sel'] or '').startswith(want):
+                    return self
+                last = self.st['sel']
+                self.key(k)
+        raise RuntimeError(f'{want} not found on {self.st["frame"]}')
+
+    def text(self):
+        return self.P.text()
+
+    def list_rows(self):
+        cut = self.st['div'] if self.st['div'] is not None else self.st['cols']
+        for r in range(self.st['bodyTop'], self.st['bodyEnd']):
+            yield ''.join(' ' if c is None else c[0] for c in self.P.g[r][:cut]).rstrip()
+
+    def flag(self, rule, detail):
+        self.bad.setdefault(rule, []).append(str(detail)[:160])
+
+    def check_frame(self):
+        """Rules that hold on every settled screen, not only on chosen ones."""
+        st, text, d = self.st, self.text(), self.st['div']
+        foot = self.P.row_text(st['rows'] - 1)
+        narrow, listing = st['mode'] == 'narrow', st['frame'] == st['page'] and st['items'] > 0
+        self.screens[text] = (st['page'], st['sel'] or '')
+        for sc in self.scr.values():
+            for r in range(st['bodyTop'], st['bodyEnd']) if d is not None else ():
+                row = sc.g[r]
+                if row[d] is None or row[d][0] != '│' or any(row[c] is not None and row[c][0].strip() for c in (d - 2, d - 1)):
+                    self.flag('divider', sc.row_text(r))
+        if st['cols'] >= 60:
+            if st['page'] == 'top' and not st['typing'] and ('Tab all Mac' if st['scope'] == 'repo' else 'Tab this ') not in foot:
+                self.flag('footer', 'no Tab hint on the top screen: ' + foot)
+            if foot.count('Esc') > 1:
+                self.flag('footer', 'Esc twice: ' + foot)
+            if re.search(r'pg ?up|page', foot, re.I):
+                self.flag('footer', 'names a silent key: ' + foot)
+            if narrow and listing and not st['typing'] and 'Enter open' not in foot:
+                self.flag('footer', 'no "Enter open": ' + foot)
+            if st['explain'] and 'Space or Esc close' not in foot:
+                self.flag('footer', 'no close key: ' + foot)
+            if st['filter'] and listing and not st['explain'] and not st['typing'] and 'Esc clear search' not in foot:
+                self.flag('footer', 'no "Esc clear search": ' + foot)
+        left = list(self.list_rows())
+        last = left[-1] if left else ''
+        heading = re.match(r'  [^ >]', last) and st['page'] == st['frame']
+        if heading and (st['frame'].split(':')[0] in ('top', 'cat', 'list') and st['sel'] or last.strip() == 'Related'):
+            self.flag('heading alone on the last row', last)
+        if narrow and st['explain'] and st['sel'] and listing:
+            block = [i for i, l in enumerate(left) if l.startswith('      ')]
+            after = left[block[-1] + 1:] if block else []
+            if len(after) > 1 and (after[0].strip() or not after[1].strip() and any(l.strip() for l in after)):
+                self.flag('one blank row after Explain', after[:3])
+
+    def pane(self):
+        """What the screen says about the selected item, as one line: the right side when there is one."""
+        cut = self.st['div'] + 1 if self.st['div'] is not None else 0
+        return re.sub(r'\s+', ' ', ' '.join(''.join(' ' if c is None else c[0] for c in self.P.g[r][cut:]) for r in range(self.st['bodyTop'], self.st['bodyEnd'])))
+
+    def explained(self):
+        t = self.text()
+        return self.st['explain'] and self.st['fits'] and all(h in t for h in HEADINGS)
+
+    def roundtrip(self, close):
+        before, sel = self.text(), self.st['sel']
+        self.key(SPACE)
+        shown = self.explained() and self.st['sel'] == sel
+        self.key(close)
+        return shown and not self.st['explain'] and self.st['sel'] == sel and self.text() == before
+
+    def resize(self, cols, rows):
+        for sc in self.scr.values():
+            sc.resize(rows, cols)
+        self.winsize(cols, rows)
+        os.kill(self.p.pid, signal.SIGWINCH)
+        self.wait(lambda: (self.st['cols'], self.st['rows']) == (cols, rows), what='resize')
+        end = time.perf_counter() + 0.15
+        while time.perf_counter() < end:
+            self.pump(0.03)
+        self.wait().check_frame()
+
+    def finish(self, k=b'q', sig=None):
+        os.kill(self.p.pid, sig) if sig else os.write(self.m, k) if k else None
+        end = time.perf_counter() + 5
+        while self.p.poll() is None and time.perf_counter() < end:
+            self.pump(0.02)
+        while self.pump(0.05):
+            pass
+        return self.p.returncode
+
+    def verdicts(self, tag):
+        """What must be true of the whole session, once it is over."""
+        out = {f'{tag}: 0 overflows and 0 split characters in 3 width models ({self.P.frames} frames)': not any(s.overflow + s.split for s in self.scr.values())}
+        for rule in ('divider', 'footer', 'heading alone on the last row', 'one blank row after Explain'):
+            b = self.bad.get(rule, [])
+            out[f'{tag}: rule "{rule}" holds on every screen{"  " + str(b[:3]) if b else ""}'] = not b
+        hits = leaked(self.secrets, self.raw)
+        out[f'{tag}: 0 characters of {len(self.secrets)} secrets in {len(self.raw)} bytes{"  LEAKED " + str(sorted(hits)) if hits else ""}'] = not hits
+        return out
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        if self.p.poll() is None:
+            self.p.kill()
+            self.p.wait()
+        for fd in (self.m, self.s, self.sr):
+            os.close(fd)
+
+
+# ───────────────────────── sessions on this Mac's own data ─────────────────────────
+def skill_modes():
+    auto, manual = set(), set()
+    for d in ('.agents/skills', '.claude/skills', '.codex/skills', '.pi/agent/skills', '.config/opencode/skills', '.gemini/skills', '.gemini/config/skills'):
+        root = os.path.join(HOME, d)
+        for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+            text = read(os.path.join(root, name, 'SKILL.md'))
+            if text:
+                head = text.split('\n---', 1)[0]
+                (manual if re.search(r'^disable-model-invocation:\s*true\s*$', head, re.M) else auto).add(name)
+    return auto, manual - auto
+
+
+def real_scenario(cols, rows):
+    tag, out = f'{cols}x{rows}', {}
+    ok = lambda name, v: out.__setitem__(f'{tag}: {name}', bool(v))
+    with App(cols, rows) as a:
+        a.ready()
+        ok('top shows findings and starts on the first one', a.st['sel'].startswith('find:'))
+        for want in ('find:secret', 'find:codex', 'find:hook'):
+            if want == 'find:codex' or f"'{want}" in repr(finding_ids(a)):
+                a.goto(want)
+                ok(f'Space and Esc round-trips on {want}', a.roundtrip(SPACE) and a.roundtrip(ESC))
+        a.goto('find:codex').key(ENTER)
+        ok(f'the Codex finding opens its {MANUAL} skills', a.st['items'] == MANUAL)
+        # 4 hops down, then back up
+        trail = [(a.st['page'], a.st['sel'])]
+        for step in (ENTER, 'agent:', 'list:codex/skills'):
+            a.key(step) if step == ENTER else a.goto(step).key(ENTER)
+            trail.append((a.st['page'], a.st['sel']))
+        a.key(ENTER)
+        ok('5 pages deep', len({p for p, _ in trail}) == 4 and a.st['page'].startswith('skill:'))
+        back = True
+        for page, _ in reversed(trail):
+            a.key(LEFT)
+            back &= a.st['page'] == page
+        a.key(BKSP)
+        ok('Left and Backspace retrace every step to the same item', back and a.st['page'] == 'top' and a.st['sel'].startswith('find:codex'))
+        before = a.text()
+        a.type('jkhlgGbv123?')
+        ok('vim, layout and "?" keys do nothing', a.text() == before)
+
+        # PageUp and PageDown on a long list
+        a.goto('cat:skills').key(ENTER)
+        total, start, i, steps = a.st['items'], a.st['sel'], a.st['index'], 0
+        a.key(PGDN)
+        jump, visible = a.st['index'] - i, sum(bool(re.match(r'  (  |> )\S', l)) for l in a.list_rows())
+        ok(f'PageDown moves about one screen in Skills ({jump} rows, {visible} visible)', 5 < jump <= visible)
+        while a.st['index'] < total - 1 and steps < total:
+            a.key(PGDN); steps += 1
+        a.key(PGDN)
+        ok(f'PageDown reaches and stops at the last of {total} skills', a.st['index'] == total - 1 and steps < total / 5)
+        for _ in range(steps + 2):
+            a.key(PGUP)
+        ok('PageUp returns to the first skill', a.st['sel'] == start)
+
+        # a skill with a long SKILL.md (preferring one with non-ASCII prose if installed)
+        long_skill = None
+        for d in ('.agents/skills', '.claude/skills'):
+            root_d = os.path.join(HOME, d)
+            if not os.path.isdir(root_d):
+                continue
+            for n in sorted(os.listdir(root_d)):
+                txt = read(os.path.join(root_d, n, 'SKILL.md'))
+                if txt.count('\n') >= 50:
+                    if JP.search(txt):
+                        long_skill = (n, True); break
+                    if not long_skill:
+                        long_skill = (n, False)
+            if long_skill and long_skill[1]:
+                break
+        if long_skill:
+            sname, has_jp = long_skill
+            a.type('/' + sname).key(ENTER)
+            if a.st['items'] and a.st['sel'].endswith('/' + sname):
+                ok('search shows the match count and "Esc clear search"', re.search(rf'\d+ of {total} match', a.text()) and 'Esc clear search' in a.text().split('\n')[-1])
+                ok('Space and Esc round-trips on a skill', a.roundtrip(SPACE) and a.roundtrip(ESC))
+                a.key(ENTER).goto('file:').key(ENTER)
+                if has_jp:
+                    ok('non-ASCII SKILL.md is shown', len(JP.findall(a.text())) > 20)
+                first, n = a.text(), 0
+                a.key(PGDN)
+                ok('PageDown scrolls a long file', a.text() != first and 'Line 1 of' not in a.text())
+                while n < 200:
+                    seen = a.text(); a.key(PGDN); n += 1
+                    if a.text() == seen:
+                        break
+                a.key(SPACE); ok('Explain works inside a file', a.explained()); a.key(ESC)
+                for _ in range(n + 2):
+                    a.key(PGUP)
+                ok('PageUp returns to line 1 of the file', a.text() == first)
+                a.keys(ESC, SPACE); page = a.st['page']; a.key(ESC); stay = a.st['page'] == page and not a.st['explain']
+                a.keys(SPACE, LEFT)
+                ok('with Explain open Esc closes it and Left leaves the page', stay and a.st['page'] == 'cat:skills' and not a.st['explain'])
+            a.key(ESC); ok('Esc clears the search first', a.st['page'] == 'cat:skills' and not a.st['filter'])
+        else:
+            out[f'{tag}: SKIP long SKILL.md (none installed)'] = None
+        a.key(ESC); ok('Esc then leaves the page', a.st['page'] == 'top')
+
+        a.goto('cat:worktrees').key(ENTER)
+        if WORKTREE_JP:
+            jp_path, jp_name = WORKTREE_JP
+            a.goto('wt:' + jp_path)
+            ok('non-ASCII worktree label is whole', jp_name in a.text())
+        else:
+            out[f'{tag}: SKIP non-ASCII worktree (none on this machine)'] = None
+        a.key(ESC)
+
+        failed, opened = [], 0
+        for c in ('agents', 'hooks', 'apps', 'plugins', 'mcp', 'files', 'worktrees', 'skills'):
+            a.goto('cat:' + c)
+            a.key(SPACE); opened += 1; a.explained() or failed.append(c); a.keys(SPACE, ENTER)
+            for i in range(a.st['items']):
+                if c != 'skills' or i % 9 == 0:
+                    a.key(SPACE); opened += 1; a.explained() or failed.append(a.st['sel']); a.key(ESC)
+                    a.key(ENTER); a.key(LEFT)
+                elif cols == 80:  # every description is laid out at least once on its own page
+                    a.key(ENTER); a.key(LEFT)
+                a.key(DOWN)
+            a.key(LEFT)
+        ok(f'Explain fits on every item ({opened} opened){"  " + str(failed[:4]) if failed else ""}', not failed)
+        ok('q exits 0', a.finish() == 0)
+        reds = set(re.findall(rb'\x1b\[31m(?:\x1b\[\d*m)*([A-Z]*)', bytes(a.raw)))
+        ok('red is used only for SECURITY', reds <= {b'SECURITY'})
+        out[f'{tag}: key to frame: median {statistics.median(a.lat):.0f} ms, slowest {max(a.lat):.0f} ms (under 500)'] = max(a.lat) < 500
+        out.update(a.verdicts(tag))
+        return out, a.screens, a.summaries
+
+
+def days(ms):
+    return max(0, (datetime.date.today() - datetime.date.fromtimestamp(ms / 1000)).days)
+
+
+def git_truth(path):
+    """Does this folder hold work that is not online? Asked of Git directly, in other words than the app uses."""
+    def git(*a):
+        r = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', path, *a], capture_output=True, text=True, env=dict(CLEAN_ENV, GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0'))
+        return r.stdout.strip() if r.returncode == 0 else None
+    trees = [b.split('\n') for b in (git('worktree', 'list', '--porcelain') or '').split('\n\n')]
+    main = trees[0][0] == 'worktree ' + os.path.realpath(path)
+    elsewhere = [l[len('branch refs/heads/'):] for t in trees[1:] for l in t if l.startswith('branch ')]
+    known = [] if git('rev-parse', '-q', '--verify', 'HEAD') is None else ['HEAD']
+    refs = known + ([f'--exclude={b}' for b in elsewhere] + ['--branches'] if main else [])
+    commits = len((git('rev-list', *refs, '--not', '--remotes') or '').split()) if refs else 0
+    return bool(git('status', '--porcelain')) or commits > 0, commits, bool(git('remote'))
+
+
+def real_worktrees():
+    """(folder, branch) of every worktree the app can find on this Mac: standard folders, projects recorded by Claude Code and Codex, and this repository."""
+    try:
+        found = list(json.loads(read(os.path.join(HOME, '.claude.json')) or '{}').get('projects', {}))
+    except ValueError:
+        found = []
+    found += [REPO, *re.findall(r'^\[projects\."([^"]+)"\]', read(os.path.join(HOME, '.codex/config.toml')), re.M)]
+    for d in ('Projects', 'Code', 'Developer', 'dev', 'src', 'repos', 'work', 'workspace', 'workspaces', 'git', 'GitHub'):
+        found += [os.path.dirname(g) for deep in ('*', '*/*') for g in glob.glob(os.path.join(HOME, d, deep, '.git'))]
+    out = set()
+    for p in {os.path.realpath(p) for p in found if os.path.isdir(p)}:
+        r = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', p, 'worktree', 'list', '--porcelain', '-z'], capture_output=True, text=True, env=dict(CLEAN_ENV, GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0'))
+        for block in r.stdout.split('\0\0'):
+            entry = dict(l.partition(' ')[::2] for l in block.split('\0') if l)
+            if 'worktree' in entry:
+                out.add((entry['worktree'], entry.get('branch', '').replace('refs/heads/', '', 1)))
+    return sorted(out)
+
+
+def snapshot(a, name):
+    if SNAPSHOTS:
+        write(os.path.join(SNAPSHOTS, f'{name}-{a.st["cols"]}x{a.st["rows"]}.txt'), a.text() + '\n')
+
+
+def real_upgrades(cols, rows):
+    """Scope, search over everything, work that is only on this Mac, and which tools can use a skill. Started inside this repository."""
+    tag, out = f'this Mac, in a project, {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:300]}', bool(v))
+    foot = lambda: a.P.row_text(rows - 1)
+    name = os.path.basename(REPO)
+    with App(cols, rows, cwd=REPO) as a:
+        a.wait(); head = a.P.row_text(1 if rows >= 30 else 0)
+        ok('starts on everything on this Mac', a.st['scope'] == 'global' and 'This project' not in head and 'Tab this project' in foot(), head)
+        a.ready(); snapshot(a, '1-top-all-mac')
+        before = a.text()
+
+        # scope
+        a.key(TAB); top = a.text()
+        ok('Tab shows this project and says so', a.st['scope'] == 'repo' and f'agentmap  ·  This project: {name}' in top and 'Tab all Mac' in foot(), top)
+        ok('categories without anything of this project say so calmly', 'Uses global settings only' in top and len(re.findall(r'^\s+(?:> )?(?:AI Tools|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files)\b', top, re.M)) == 8, top)
+        ok('findings about other places are gone', not re.search('Codex loads|deleted folder|see \\d+ skill', top))
+        snapshot(a, '2-top-this-project')
+        repo_cfgs = [p for p in ('CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.mcp.json', '.claude/settings.json', '.claude/settings.local.json', '.codex/config.toml') if os.path.exists(os.path.join(REPO, p))]
+        a.goto('cat:files').key(ENTER)
+        if repo_cfgs:
+            ok('Config Files holds project configs only', any(p in a.text() for p in repo_cfgs) and '~/.claude/settings.json' not in a.text())
+            a.key(ENTER)
+            ok('a project file says where it comes from', any(a.st['page'].endswith('/' + p) for p in repo_cfgs) and f'This project ({name})' in a.text() and f'This project: {name}' in a.text())
+        else:
+            ok('Config Files excludes global settings in project scope', '~/.claude/settings.json' not in a.text())
+        a.key(TAB)
+        ok('Tab from a subpage returns to the same first screen', a.text() == before and a.st['page'] == 'top')
+        a.type('/' + name).key(TAB)
+        ok('Tab while typing clears the search', a.st['scope'] == 'repo' and not a.st['filter'] and not a.st['typing'] and a.st['page'] == 'top')
+        a.goto('cat:worktrees').key(ENTER)
+        ok('Worktrees holds only this project', a.st['items'] >= 1 and a.st['sel'].endswith('/' + name))
+        a.keys(TAB)
+
+        # search over everything (using items discovered dynamically on this machine)
+        a.type('/')
+        queries = [(name, ['Worktrees'], name)]
+        if glob.glob(HOME + '/.codex/*herdr*.sh'):
+            queries.insert(0, ('herdr', ['Needs attention', 'Hooks'], ''))
+        first_skill = next((n for n in sorted(os.listdir(os.path.join(HOME, '.agents/skills'))) if os.path.exists(os.path.join(HOME, '.agents/skills', n, 'SKILL.md'))), None) if os.path.isdir(os.path.join(HOME, '.agents/skills')) else None
+        if first_skill:
+            queries.append((first_skill[:10], ['Skills'], first_skill))
+        for idx, (q, heads, want) in enumerate(queries):
+            a.type(q)
+            t = a.text()
+            ok(f'searching everything for "{q}" finds {", ".join(heads)}', f'Search everything: {q}_' in t and re.search(r'\b(1 match|\d+ matches)\b', t) and all(re.search(rf'^  {h}\b', t, re.M) for h in heads) and want in t, t)
+            if idx == 0:
+                a.key(ENTER); snapshot(a, '3-search')
+                results, good = a.text(), True
+                for step in range(min(a.st['items'], 8)):
+                    sel, seen = a.st['sel'], a.text()
+                    a.key(ENTER); opened = a.st['page'] != 'top'
+                    a.key(LEFT if step % 2 else ESC)
+                    good = good and opened and a.text() == seen and a.st['sel'] == sel
+                    a.key(DOWN)
+                ok('every match opens, and Left or Esc returns to the same results', good)
+                a.key(ESC)
+                ok('Esc then clears the search', a.st['page'] == 'top' and not a.st['filter'] and a.text() == before, results)
+                a.type('/')
+            else:
+                a.keys(*[BKSP] * len(q))
+        a.type('zzqx').key(ENTER)
+        ok('a search without matches says so', 'Nothing matches "zzqx"' in a.text() and '0 matches' in a.text())
+        a.keys(ESC)
+
+        # work that is only on this Mac
+        a.goto('cat:worktrees').key(ENTER); snapshot(a, '4-worktrees')
+        wrong, risky, whole, checked_unsent = [], set(), [], False
+        for _ in range(a.st['items']):
+            path = a.st['sel'][3:].replace('~', HOME, 1)
+            truth, commits, remote = git_truth(path)
+            a.key(SPACE); t = a.pane()
+            if commits > 0 and remote and not checked_unsent:
+                snapshot(a, '5-worktree-explain')
+            a.key(SPACE)
+            told = 'no copy on GitHub or another online server' in t
+            count_ok = not commits or f'{commits} commit' in t
+            if told != truth or not count_ok or (not truth and remote and 'had an online copy as of last contact' not in t):
+                wrong.append((os.path.basename(path), truth, commits, t[:200]))
+            if truth:
+                risky.add(subprocess.run(['git', '-C', path, 'worktree', 'list', '--porcelain'], capture_output=True, text=True, env=dict(CLEAN_ENV, GIT_OPTIONAL_LOCKS='0')).stdout.split('\n')[0])
+            row = next((l for l in a.list_rows() if l.startswith('  > ')), '')
+            whole.append(row)
+            if commits > 0 and remote and not checked_unsent:
+                checked_unsent = True
+                ok(f'unsent remote repo agrees with Git ({commits} commits not online)', told == truth and f'{commits} not sent' in row, row)
+            a.key(DOWN)
+        ok(f'all {len(whole)} worktrees agree with Git about work that is only here', not wrong, wrong)
+        tags = '\n'.join(whole)
+        ok('row tags are short and plain', re.search(r'no online copy · \d+ commits?', tags) and re.search(r'\d+ not sent · (?:\d+ unsaved|today|\d+(?:d|w|mo) ago)', tags) and not any('…' in r for r in whole), tags)
+        a.key(ESC)
+        ok(f'the finding counts {len(risky)} projects', re.search(rf'Work in {len(risky)} projects? exists only here', a.text()), a.text())
+        ok('there is one finding about worktrees', a.text().count('CHANGES') == 1 and 'unsaved edits' not in a.text())
+
+        # skills
+        claude, shared = (set(os.listdir(os.path.join(HOME, d))) for d in ('.claude/skills', '.agents/skills'))
+        missing = sorted(n for n in shared - claude if os.path.exists(os.path.join(HOME, '.agents/skills', n, 'SKILL.md')))
+        if missing:
+            ok(f'the finding counts {len(missing)} skills Claude Code cannot see', f"Claude Code can't see {len(missing)} skill" in a.text())
+            a.goto('find:claude-missing').key(SPACE); t = a.pane(); snapshot(a, '6-missing-skills-explain')
+            ok('its Explain names the cause and the command', a.explained() and 'without a shortcut for Claude Code' in t and 'agentmap fix --kind missing-link' in t, t)
+            a.keys(SPACE, ENTER)
+            listed = []
+            for _ in range(a.st['items']):
+                listed.append(a.st['sel'].split('/')[-1]); a.key(DOWN)
+            ok('Enter lists exactly those skills', sorted(listed) == missing, listed)
+            a.key(ENTER); snapshot(a, '7-skill-missing-in-claude')
+            ok('a skill shows which tools can use it', re.search(r'Where it works', a.text()) and 'Claude Code: no link' in a.text() and re.search(r'(?:Antigravity|pi|opencode)[^:]*: linked', a.text()) and 'Codex: loads it' in a.text(), a.text())
+            a.keys(ESC, ESC)
+        else:
+            out[f'{tag}: SKIP missing Claude Code shortcuts (none on this Mac)'] = None
+        usage = {}
+        for k, u in json.loads(read(HOME + '/.claude.json') or '{}').get('skillUsage', {}).items():
+            n, last = usage.get(k.split(':')[-1], (0, 0)); usage[k.split(':')[-1]] = (n + u['usageCount'], max(last, u.get('lastUsedAt', 0)))
+        known = [n for n in sorted(usage) if n in shared | claude and usage[n][1]]
+        if known:
+            n = max(known, key=lambda x: usage[x][0]); uses, last = usage[n]; d = days(last)
+            when = 'today' if d < 1 else f'{d}d ago' if d < 14 else r'\d+(?:w|mo) ago'
+            a.goto('cat:skills').key(ENTER).goto(next(f'skill:~/{d_}/{n}' for d_ in ('.agents/skills', '.claude/skills') if os.path.isdir(f'{HOME}/{d_}/{n}') and not os.path.islink(f'{HOME}/{d_}/{n}')))
+            row = next(l for l in a.list_rows() if l.startswith('  > '))
+            ok(f'the most used skill shows how often and when ({n}: {uses})', re.search(rf'\b{uses}×, {when}', row), row)
+            ok('unused skills carry no tag', not re.search(r'never used|\b0×|no recorded', '\n'.join(a.list_rows())))
+            snapshot(a, '8-skills-list'); a.keys(ESC)
+        ok('q exits 0', a.finish() == 0)
+        out[f'{tag}: slowest key {max(a.lat):.0f} ms (under 500)'] = max(a.lat) < 500
+        out.update(a.verdicts(tag))
+        return out, a.screens, a.summaries
+
+
+def finding_ids(a):
+    ids = []
+    while a.st['sel'].startswith('find:'):
+        ids.append(a.st['sel'])
+        a.key(DOWN)
+    a.goto(ids[0], UP)
+    return ids
+
+
+def real_sizes(cols, rows):
+    with App(cols, rows) as a:
+        a.ready().keys(SPACE, DOWN, ENTER, SPACE, PGDN, ESC, ESC).goto('cat:files').keys(ENTER, ENTER, PGDN, PGUP, SPACE)
+        code = a.finish()
+        v = a.verdicts(f'{cols}x{rows}')
+        return {f'{cols}x{rows}: no width errors, layout rules hold, clean exit{"" if all(v.values()) else "  " + str([k for k in v if not v[k]])}': code == 0 and all(v.values())}, a.screens, a.summaries
+
+
+def real_resize():
+    with App(160, 45) as a:
+        a.ready().goto('cat:worktrees').key(ENTER)
+        a.goto('wt:' + (WORKTREE_JP[0] if WORKTREE_JP else '')).key(SPACE)
+        big, sel = a.text(), a.st['sel']
+        a.resize(80, 24)
+        mid = a.st['mode'] == 'narrow' and a.st['sel'] == sel and a.explained()
+        a.resize(160, 45)
+        same = a.text() == big and a.st['mode'] == 'wide' and a.st['sel'] == sel
+        a.finish()
+        return {'live resize 160x45 -> 80x24 -> 160x45 keeps the item and Explain, and returns to the same screen': mid and same, **a.verdicts('resize')}, a.screens, a.summaries
+
+
+def restore(how, want):
+    with App(80, 24, env={'AGENTMAP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
+        a.wait()
+        raw_mode = not termios.tcgetattr(a.s)[3] & (termios.ECHO | termios.ICANON)
+        code = a.finish(k={'q': b'q', 'Ctrl+C': b'\x03'}.get(how), sig=getattr(signal, how, None) if how.startswith('SIG') else None)
+        raw = bytes(a.raw)
+        undone = all(raw.rfind(on) > raw.rfind(off) >= 0 for on, off in ((b'\x1b[?1049l', b'\x1b[?1049h'), (b'\x1b[?25h', b'\x1b[?25l'), (b'\x1b[?7h', b'\x1b[?7l')))
+        told = how != 'crash' or b'simulated crash' in raw[raw.rfind(b'\x1b[?1049l'):]
+        return {f'terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
+
+
+def colorless(cols, rows):
+    out = {}
+    for name, args, env in (('--no-color', ['--no-color'], None), ('NO_COLOR=1', [], {'NO_COLOR': '1'}), ('default', [], None)):
+        with App(cols, rows, args=args, env=env) as a:
+            a.ready().keys(SPACE, SPACE, ENTER, PGDN, LEFT).goto('cat:skills').keys(ENTER, ENTER, ENTER, LEFT, LEFT)
+            code, n = a.finish(), len(COLOR_SGR.findall(bytes(a.raw)))
+            good = n > 0 if name == 'default' else n == 0 and b'\x1b[7m' in a.raw  # the selection stays visible without colour
+            out[f'{cols}x{rows} {name}: {n} colour codes'] = good and code == 0
+    return out, {}, {}
+
+
+# ───────────────────────── a HOME full of made-up secrets ─────────────────────────
+MARKER = 'PLAINVISIBLE' + 'WXYZ' * 40  # an ordinary long word: proves that wrapped text is found in the stream
+
+
+def build_mock(root):
+    rng, secrets = random.Random(20261223), {}
+
+    def c(label, prefix=''):
+        secrets[label] = ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32))
+        return prefix + secrets[label]
+    home, tmp = os.path.join(root, 'home'), os.path.join(root, 'tmp')
+    f = lambda rel, text, mode=0o644: write(os.path.join(home, rel), text, mode)
+    J = lambda v: json.dumps(v, indent=2)
+    hook = lambda cmd: [{'hooks': [{'type': 'command', 'command': cmd}]}]
+    f('.claude/settings.json', J({
+        'skillOverrides': {'manual-2': 'off'}, 'model': 'opus', 'apiKeyHelper': f'echo {c("settings apiKeyHelper")}',
+        'env': {'OPENCODE_API_KEY': c('settings env key'), 'SOME_TOKEN': c('settings env token', 'sk-ant-api03-'), 'PLAIN_NAME': c('settings env plain name')},
+        'permissions': {'allow': [f'Bash(X_SECRET={c("settings permission")} ./deploy.sh)']},
+        'mcpServers': {'m': {'url': f'https://u:{c("settings url")}@example.com', 'headers': {'X-Custom': c('settings header')}, 'args': ['--api-key', c('settings args')]}},
+        'hooks': {'SessionStart': hook(f'HOOK_API_KEY={c("claude hook env prefix")} {home}/.claude/start-hook.sh --token {c("claude hook flag")}'),
+                  'PreToolUse': hook(f'AUTH_TOKEN={c("claude hook without script")}'),
+                  'SessionEnd': hook(f'"/Applications/Acme Helper.app/Contents/Resources/bye.sh" --token {c("claude hook app bundle")}'),
+                  'Stop': hook(f'curl -H "Authorization: Bearer {c("claude hook header")}" https://me:{c("claude hook url")}@example.com/stop.sh?token={c("claude hook query")}')},
+        'enabledPlugins': {'offplugin@market': False, 'onplugin@market': True}}))
+    f('.claude/settings.local.json', J({'env': {'LOCAL': c('local settings env')}, 'hooks': {'Notification': hook(f'node notify.js --password={c("local hook flag")}')}}))
+    f('.claude/.credentials.json', J({'claudeAiOauth': {'accessToken': c('claude credentials'), 'refreshToken': c('claude refresh')}}))
+    f('.claude/CLAUDE.md', f'# Notes\n\npassword: {c("claude md password")}\nghp token {c("claude md github", "ghp_")}\n' + 'plain line\n' * 80 + f'API_KEY={c("claude md last line")}\n')
+    f('.codex/auth.json', J({'OPENAI_API_KEY': c('codex auth key'), 'tokens': {'id_token': c('codex auth token')}}))
+    f('.codex/AGENTS.md', f'Use `--api-key {c("codex agents md")}`.\n')
+    f('.codex/config.toml', f'''model = "gpt"
+api_token = "{c('toml top level')}"
+[mcp_servers.local]
+command = "/usr/bin/run --api-key {c('toml mcp command')}"
+args = ["--token", "{c('toml args')}"]
+env = {{ PLAIN = "{c('toml inline env')}" }}
+[mcp_servers.remote]
+url = "https://user:{c('toml url password')}@mcp.example.com/sse?api_key={c('toml url query')}"
+[mcp_servers.remote.http_headers]
+X-Custom = "{c('toml header')}"
+[mcp_servers.local.env]
+PLAIN_NAME = "{c('toml env')}"
+CERT = """
+{c('toml multi-line')}
+"""
+[plugins."codexoff@market"]
+enabled = false
+[projects."/no/such/folder/one"]
+trust_level = "trusted"
+[projects."/no/such/folder/two"]
+trust_level = "trusted"
+''')
+    f('.codex/hooks.json', J({'hooks': {'SessionStart': hook(f'/bin/sh {home}/.codex/run.sh --secret {c("codex hook flag")}'), 'Stop': hook(f'GH_TOKEN={c("codex hook env")} notify')}}))
+    f('.codex/herdr-helper.sh', f'#!/bin/sh\nexport HERDR_TOKEN="{c("script export")}"\ncurl -u me:{c("script basic auth")} https://example.com\n-----BEGIN RSA PRIVATE KEY-----\n{c("script private key")}\n-----END RSA PRIVATE KEY-----\n')
+    f('.pi/agent/auth.json', J({'opencode-go': {'type': 'api_key', 'key': c('pi auth')}}))
+    f('.pi/agent/extensions/ext.ts', f'const apiKey: string = "{c("pi extension literal")}"\nconst token = process.env.X_TOKEN ?? "{c("pi extension fallback")}"\n')
+    os.symlink('../auth.json', os.path.join(home, '.pi/agent/extensions/innocent.json'))
+    f('.config/opencode/plugins/plug.js', f'const init = {{\n  headers: {{\n    "X-Custom": "{c("opencode plugin header")}",\n  }},\n}}\n')
+    f('.pi/agent/extensions/broken.json', f'{{ "roles": {{ "note": "{c("broken json")}" }}, oops {c("broken json bare")}')
+    f('.orca/state.json', '{}')  # an app known only from its folder
+    f('.mytool/api-key.enc', c('encrypted key'))
+    os.symlink('../../../.mytool/api-key.enc', os.path.join(home, '.pi/agent/extensions/linked.enc'))
+    f('.agents/.skill-lock.json', J({'skills': {'demo': {'source': f'https://x-access-token:{c("skill source url")}@github.com/a/b', 'installedAt': '2026-12-01T00:00:00Z'}}}))
+    f('.gemini/GEMINI.md', f'eyJhbGciOiJIUzI1NiJ9.{c("jwt body")}.{c("jwt signature")}\n')
+    f('.agents/skills/demo/SKILL.md', f'---\nname: demo\ndescription: 日本語の説明。 Run with DEMO_API_KEY={c("skill description")} or --token {c("skill description flag")}.\ndisable-model-invocation: true\n---\n# 見出し\n\nMarker: see {MARKER} here\n'
+      + f'token: {c("skill body")}\nBearer {c("skill bearer")}\n{c("skill openai key", "sk-proj-")}\n' + '本文です。\n' * 60 + f'last_password = "{c("skill last line")}"\n')
+    for i in range(3):
+        f(f'.agents/skills/manual-{i}/SKILL.md', f'---\nname: manual-{i}\ndescription: Manual skill {i}.\ndisable-model-invocation: true\n---\nBody.\n')
+    f('.agents/skills/auto-one/SKILL.md', '---\nname: auto-one\ndescription: Automatic.\n---\nBody.\n')
+    os.makedirs(os.path.join(home, '.claude/skills'))
+    for n in ('auto-one', 'manual-1'):
+        os.symlink(f'../../.agents/skills/{n}', os.path.join(home, '.claude/skills', n))
+    f('.claude.json', J({
+        'numStartups': 3, 'projects': {os.path.join(home, 'recorded/by-claude'): {'history': [c('claude.json project history')]}}, 'machineNote': c('claude.json plain field'), 'customApiKeyResponses': {'approved': [c('claude.json approved key')]},
+        'oauthAccount': {'emailAddress': c('claude.json oauth email'), 'accountUuid': c('claude.json oauth id')}, 'primaryApiKey': c('claude.json api key'),
+        'skillUsage': {'pack:manual-0': {'usageCount': 5, 'lastUsedAt': int(time.time() * 1000) - 2 * 86400_000}, 'nobody': {'usageCount': 1, 'note': c('claude.json skill usage')}},
+        'mcpServers': {'home-web': {'type': 'http', 'url': f'https://me:{c("claude.json url login")}@mcp.example.com/{c("claude.json url path")}/mcp?key={c("claude.json url query")}', 'headers': {'X-Custom': c('claude.json header')}},
+                       'home-tool': {'command': f'run --token {c("claude.json command")}', 'args': ['--api-key', c('claude.json args')], 'env': {'HOME_TOOL_KEY': c('claude.json env'), 'PLAIN': c('claude.json plain env')}}},
+        'padding': ['x' * 100] * 3000}))  # as big as the real one: over the preview limit
+    p = 'projects/app/'
+    f(p + '.mcp.json', J({'mcpServers': {'repo-web': {'url': f'https://mcp.example.com/s/{c("repo mcp url path")}/sse', 'headers': {'Authorization': f'Bearer {c("repo mcp header")}'}}, 'home-tool': {'command': 'npx', 'args': ['-y', 'server', f'--token={c("repo mcp args")}'], 'env': {'REPO_TOOL_KEY': c('repo mcp env')}}}}))
+    f(p + '.claude/settings.json', J({'env': {'SHARED_API_KEY': c('repo settings env')}, 'hooks': {'Stop': hook(f'TOKEN={c("repo hook env")} ./done.sh --secret {c("repo hook flag")}')}, 'enabledPlugins': {'repoplugin@market': True}, 'mcpServers': {'repo-settings': {'command': 'x', 'env': {'A': c('repo settings mcp env')}}}}))
+    f(p + '.claude/settings.local.json', J({'env': {'LOCAL_TOKEN': c('repo local env'), 'PLAIN': c('repo local plain env')}, 'permissions': {'allow': [f'Bash(API_KEY={c("repo local permission")} ./x)']}, 'hooks': {'PreToolUse': hook(f'node herdr-hook.js --password {c("repo local hook")}')}, 'disabledMcpjsonServers': ['home-tool']}))
+    f(p + 'CLAUDE.md', f'Use password: {c("repo claude md")}\n')
+    f(p + '.codex/config.toml', f'[mcp_servers.repo-codex]\nurl = "https://x/?token={c("repo codex url")}"\n[mcp_servers.repo-codex.env]\nA = "{c("repo codex env")}"\n')
+    f(p + '.claude/skills/app-skill/SKILL.md', f'---\nname: app-skill\ndescription: Only for this app. API_KEY={c("repo skill description")}\n---\npassword: {c("repo skill body")}\n')
+    # skills that live elsewhere and are linked in: one per way of finding out where a skill came from
+    skill = lambda d, n: (f(f'{d}/SKILL.md', f'---\nname: {n}\ndescription: Linked skill {n}.\n---\nBody.\n'), os.symlink(os.path.join(home, d), os.path.join(home, '.claude/skills', n)))
+    f('tools/pack/package.json', J({'name': '@acme/pack', 'version': '1.2.0', 'repository': f'https://me:{c("package url")}@example.com/pack.git', 'config': {'api_key': c('package config')}}))
+    skill('tools/pack/skills/from-package', 'from-package')
+    skill('tools/checkout/skills/from-git', 'from-git')
+    skill('tools/loose/from-nowhere', 'from-nowhere')
+    f('.codex/plain.sh', f'#!/bin/sh\nexport PLAIN_TOKEN={c("plain script export")}\n')
+    os.symlink(f'/no/such/skill?token={c("broken link target")}', os.path.join(home, '.claude/skills/ghost'))
+    git = lambda d, *a: subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a], check=True, capture_output=True, env=dict(CLEAN_ENV, HOME=home, GIT_CONFIG_GLOBAL='/dev/null'))
+    checkout = os.path.join(home, 'tools/checkout')
+    git(checkout, 'init', '-q', '-b', 'main'); git(checkout, 'remote', 'add', 'origin', f'https://me:{c("skill remote login")}@github.com/acme/checkout.git?token={c("skill remote query")}')
+    for d in ('recorded/by-claude', 'elsewhere/by-env'):  # outside every standard folder
+        os.makedirs(os.path.join(home, d)); git(os.path.join(home, d), 'init', '-q', '-b', 'main')
+    repo = os.path.join(home, 'projects/app')
+    f('projects/app/a.txt', 'one\n')
+    git(repo, 'init', '-q', '-b', 'main'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'x')
+    git(repo, 'remote', 'add', 'origin', f'https://t:{c("git remote")}@example.com/a.git')
+    git(repo, 'worktree', 'add', '-q', '-b', 'feature/日本語', os.path.join(home, 'projects/app-feature'))
+    f('projects/app/a.txt', f'API_KEY={c("changed file")}\n')
+
+    # one repository for every way work can be online or not
+    def make(name, commits=1, push=True):
+        d = os.path.join(home, 'projects', name)
+        os.makedirs(d); git(d, 'init', '-q', '-b', 'main')
+        for i in range(commits):
+            git(d, 'commit', '-q', '--allow-empty', '-m', str(i))
+        if push:
+            bare = os.path.join(root, name + '.git')
+            subprocess.run(['git', 'init', '-q', '--bare', bare], check=True, env=dict(CLEAN_ENV, HOME=home))
+            git(d, 'remote', 'add', 'origin', bare); git(d, 'push', '-q', '-u', 'origin', 'main')
+        return d
+    make('synced'); make('solo', 3, push=False); make('playground', 9, push=False); make('empty', 0, push=False)
+    side = make('side')
+    git(side, 'checkout', '-q', '-b', 'idea'); [git(side, 'commit', '-q', '--allow-empty', '-m', 'x') for _ in range(2)]; git(side, 'checkout', '-q', 'main')
+    old = time.time() - 4 * 86400
+    aged = make('aged', 0, push=False)
+    for i in range(2):
+        subprocess.run(['git', '-C', aged, '-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q', '--allow-empty', '-m', 'x'], check=True, env=dict(CLEAN_ENV, HOME=home, GIT_COMMITTER_DATE=f'{int(old)} +0000'))
+        if i == 0:
+            subprocess.run(['git', 'init', '-q', '--bare', os.path.join(root, 'aged.git')], check=True, env=dict(CLEAN_ENV, HOME=home))
+            git(aged, 'remote', 'add', 'origin', os.path.join(root, 'aged.git')); git(aged, 'push', '-q', '-u', 'origin', 'main')
+    os.path.exists(os.path.join(aged, '.git/index')) and os.utime(os.path.join(aged, '.git/index'), (old, old))
+    local = make('follows')  # a branch that follows a local branch, not one online
+    git(local, 'worktree', 'add', '-q', '--track', '-b', 'topic', os.path.join(home, 'projects/follows-topic'), 'main')
+    git(os.path.join(home, 'projects/follows-topic'), 'commit', '-q', '--allow-empty', '-m', 'x'); git(local, 'merge', '-q', '--ff-only', 'topic'); git(local, 'reset', '-q', '--soft', 'HEAD~1')
+    git(os.path.join(home, 'projects/follows-topic'), 'branch', '-q', '-f', 'base', 'topic'); git(os.path.join(home, 'projects/follows-topic'), 'branch', '-q', '-u', 'base')
+    broken = make('broken')
+    write(os.path.join(broken, '.git/index'), 'not an index')
+    cache = os.path.join(tmp, 'agentmap-cache')
+    write(os.path.join(cache, 'codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': ['auto-one', 'demo', 'manual-0', 'manual-1']}))
+    write(os.path.join(cache, 'ask.json'), json.dumps({'Claude Code': {'at': '2026-12-23', 'skills': ['auto-one']}}))
+    write(os.path.join(cache, 'usage.json'), json.dumps({'demo': 4}))
+    return home, tmp, secrets
+
+
+def fingerprint(root):
+    out = {}
+    for d, dirs, files in os.walk(root):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            st = os.lstat(p)
+            out[p] = (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        st = os.lstat(d)
+        out[d] = (st.st_mode, st.st_mtime_ns, st.st_ctime_ns)
+    return out
+
+
+PAGE_KINDS = {'top', 'cat', 'list', 'agent', 'skill', 'hook', 'app', 'plugin', 'mcp', 'wt', 'file'}
+FINDING_KINDS = {'secret', 'codex', 'changes', 'claude-missing', 'hook', 'folders', 'plugins', 'shortcut'}
+CATEGORIES = {'agents', 'skills', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees', 'files'}
+
+
+def mock_walk(cols, rows):
+    """Open every page that can be reached, and Explain on every row of every page."""
+    tag = f'mock HOME {cols}x{rows}'
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-{cols}'))
+    before = fingerprint(home)
+    pages, sels = set(), set()
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app')) as a:
+        a.ready()
+
+        def visit():
+            page = a.st['page']
+            pages.add(page)
+            if page.startswith('file:'):
+                a.keys(SPACE, ESC)
+                for _ in range(200):  # to the last line
+                    seen = a.text()
+                    if a.key(PGDN).text() == seen:
+                        break
+                return
+            last = None
+            while a.st['sel'] != last:
+                last = a.st['sel']
+                sels.add(last)
+                a.keys(SPACE, SPACE, ENTER)
+                if a.st['page'] != page:
+                    if a.st['page'] not in pages:
+                        visit()
+                    a.key(LEFT)
+                if (a.st['page'], a.st['sel']) != (page, last):
+                    raise RuntimeError(f'going back from below {page} landed on {a.st["page"]} {a.st["sel"]}, not {last}')
+                a.key(DOWN)
+        visit()
+        a.key(TAB); all_pages, all_sels, pages, sels = pages, sels, set(), set()
+        visit(); repo_pages, repo_sels = set(pages), set(sels)
+        for q in ('e', 'mcp'):  # nearly everything, in both scopes: Explain and open each result
+            for _ in range(2):
+                a.key(TAB).type('/' + q).key(ENTER); visit(); a.key(ESC)
+        pages, sels = all_pages, all_sels
+        a.goto('cat:skills', UP).key(ENTER).type('/demo').keys(ENTER, ESC, LEFT)
+        everything = '\n'.join(a.screens)
+        code = a.finish()
+        out = a.verdicts(tag)
+        kinds = {p.split(':')[0] for p in pages}
+        found = {s.split(':')[1] for s in sels if s.startswith('find:')}
+        cats = {s.split(':')[1] for s in sels if s.startswith('cat:')}
+        files = {p for p in pages if p.startswith('file:')}
+        out[f'{tag}: opened {len(pages)} pages ({len(files)} files) and explained {len(sels)} items, covering every kind of page, finding and category'] = code == 0 and kinds == PAGE_KINDS and found == FINDING_KINDS and cats == CATEGORIES
+        listed = ['.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.codex/config.toml', '.codex/hooks.json', '.codex/AGENTS.md', '.codex/herdr-helper.sh', '.codex/plain.sh', '.agents/.skill-lock.json', '.pi/agent/extensions/broken.json', 'tools/pack/package.json',
+                  '.gemini/GEMINI.md', '.agents/skills/demo/SKILL.md', '.pi/agent/extensions/ext.ts', '.pi/agent/extensions/innocent.json', '.config/opencode/plugins/plug.js']
+        missing = [p for p in listed if f'file:~/{p}' not in files]
+        out[f'{tag}: every file that holds a secret and can be listed was read to its last line{"  not opened: " + str(missing) if missing else ""}'] = not missing
+        out[f'{tag}: names stay readable and values say <REDACTED>'] = '"OPENCODE_API_KEY": "<REDACTED>"' in everything and all(b in everything for b in ('SECURITY', 'WASTE', 'CHANGES', 'CLEANUP'))
+        want = {f'file:~/projects/app/{p}' for p in ('.mcp.json', '.claude/settings.json', '.claude/settings.local.json', 'CLAUDE.md', '.codex/config.toml', '.claude/skills/app-skill/SKILL.md')} | {'cat:' + x for x in CATEGORIES}
+        out[f'{tag}: This project opened {len(repo_pages)} pages, with every file of the project{"  not opened: " + str(want - repo_pages) if want - repo_pages else ""}'] = want <= repo_pages
+        out[f'{tag}: the part of ~/.claude.json that lists services was read, and nothing else of it'] = 'file:~/.claude.json#mcpServers' in pages and 'file:~/.claude.json' not in pages and '"home-web"' in everything and not re.search('numStartups|machineNote|oauthAccount|skillUsage', everything)
+        stray = sorted(s for s in repo_sels if s.startswith('find:') and s not in ('find:changes', 'find:hook:herdr') and 'projects/app' not in s)
+        out[f'{tag}: This project has only its own findings{"  " + str(stray) if stray else ""}'] = not stray and {'find:changes', 'find:secret:~/projects/app/.claude/settings.json:SHARED_API_KEY', 'find:secret:~/projects/app/.claude/settings.local.json:LOCAL_TOKEN'} <= repo_sels
+        out[f'{tag}: linked credential files are refused'] = all(any(p == f'file:~/.pi/agent/extensions/{n}' and 'never opened here' in t for t, (p, _) in a.screens.items()) for n in ('innocent.json', 'linked.enc'))
+        out[f'{tag}: the detector works (a wrapped ordinary word is found, a planted secret too)'] = MARKER in flatten(a.raw) and bool(leaked(secrets, a.raw + list(secrets.values())[0][9:15].encode()))
+        out[f'{tag}: 0 changes under HOME, including .git'] = fingerprint(home) == before
+        grams = sum(len(v) - WINDOW + 1 for v in secrets.values())
+        return out, {}, {}, {'secrets': len(secrets), 'grams': grams, 'bytes': len(a.raw), 'frames': a.P.frames}
+
+
+def mock_upgrades(cols, rows):
+    tag, out = f'mock project {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-up-{cols}'))
+    app, row = os.path.join(home, 'projects/app'), lambda: next((l for l in a.list_rows() if l.startswith('  > ')), '')
+    before = fingerprint(home)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready().goto('cat:worktrees').key(ENTER)
+        got = {}
+        for _ in range(a.st['items']):
+            a.key(SPACE); got[a.st['sel'][5:]] = (row(), a.pane()); a.keys(SPACE, DOWN)
+        order = [p.split('/')[-1] for p in got]
+        tags = {'solo': r'no online copy · 3 commits', 'side': r'2 not sent · today', 'aged': r'1 not sent · 4d ago', 'app': r'1 not sent · \d+ unsaved', 'playground': r'no online copy · 9 commits', 'follows-topic': r'1 not sent · today', 'synced': r'synced +today', 'empty': r'empty +nothing saved yet', 'by-claude': r'by-claude +nothing saved yet'}
+        for n, rx in tags.items():
+            r, t = next(v for k, v in got.items() if k.endswith('/' + n))
+            ok(f'worktree "{n}" is tagged right', re.search(rx, r) and ('no copy on GitHub or another online server' in t) == (n not in ('synced', 'empty', 'by-claude')), r + t)
+        ok('every folder is listed once, and none from outside the folders searched', len(order) == len(set(order)) == 12 and 'by-env' not in order, order)
+        ok('real projects come before throwaway ones, synced ones after', order.index('app') < order.index('playground') < order.index('synced') and order.index('solo') < order.index('playground'), order)
+        ok('a folder Git cannot read is never called safe', 'could not check whether everything here is online' in next(v for k, v in got.items() if k.endswith('/broken'))[1])
+        a.key(ESC)
+        ok('the finding counts projects, not folders, and leaves out empty ones', re.search('Work in 6 projects exists only here', a.text()), a.text())
+        a.goto('cat:skills').key(ENTER)
+        ok('uses with and without a date', re.search(r'manual-0 +5×, 2d ago', a.text()) and re.search(r'demo +used 4×', a.text()), a.text())
+        for n, rx in (('manual-1', 'Claude Code[^:]*: linked'), ('auto-one', 'Claude Code[^:]*: loads it'), ('manual-2', 'Claude Code: turned off in settings'), ('demo', 'Claude Code[^:]*: no link')):
+            a.goto(f'skill:~/.agents/skills/{n}').key(ENTER)
+            t = re.sub(r'\s+', ' ', a.text())
+            ok(f'skill "{n}" says {rx.split(": ")[1]}', re.search(rx, t) and 'All projects (global)' in t, a.text())
+            a.key(ESC)
+        for n, want in (('.agents/skills/demo', 'skills command ('), ('.agents/skills/auto-one', 'added directly'), ('tools/pack/skills/from-package', 'package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Git (https://github.com/acme/checkout.git)'), ('tools/loose/from-nowhere', 'unknown')):
+            a.goto('skill:~/' + n).key(ENTER)
+            ok(f'the source of {n} is "{want}"', re.search(r'Source +' + re.escape(want), re.sub(r'\s+', ' ', a.text())), a.text()); a.key(ESC)
+        a.goto('skill:~/projects/app/').key(ENTER); ok('a project skill says so', 'This project (app)' in a.text()); a.keys(ESC, ESC)
+        a.goto('cat:apps').key(ENTER).goto('app:Orca').key(ENTER)
+        ok('an app with a folder shows it', re.search(r'Folder +~/\.orca\b', a.text()) and 'None found' not in a.text(), a.text()); a.key(ESC)
+        a.goto('app:Acme Helper', UP).key(SPACE)
+        ok('Explain for an app known only from its hook talks about hooks, not files', a.explained() and 'some of its hooks are still here' in a.pane(), a.pane()); a.keys(SPACE, ENTER)
+        ok('an app known only from its hook has no folder and opens', re.search(r'Folder +None found', a.text()) and a.st['items'] == 1, a.text()); a.keys(ESC, ESC)
+        a.goto('cat:files').key(ENTER).goto('file:~/.codex/plain.sh').key(SPACE)
+        ok('any script in the Codex folder is listed and explained', "A shell script in Codex's settings folder." in a.pane(), a.pane()); a.keys(ESC, ESC)
+        ok('a skill turned off on purpose is not counted as missing', "Claude Code can't see 2 skills" in a.text())
+        a.key(TAB).goto('cat:mcp').key(ENTER)
+        ok('MCP Servers of this project, one of them off', a.st['items'] == 4 and re.search(r'home-tool +off', a.text()), a.text())
+        a.key(ESC).goto('cat:skills'); a.key(ENTER); ok('Skills of this project', a.st['items'] == 1); a.key(TAB)
+        a.finish(); out.update(a.verdicts(tag))
+    with App(cols, rows, home=home, tmpdir=tmp, secrets={}, cwd=TMP) as a:  # typed secrets are on screen here, so only matches count
+        a.ready()
+        found = []
+        for label, s in secrets.items():
+            a.type('/' + s[:7])
+            if a.st['items']:
+                found.append(label)
+            a.key(ESC)
+        ok(f'searching for the start of any of {len(secrets)} hidden values finds nothing', not found, found)
+        a.key(TAB); ok('outside a Git project it says "This folder"', f'This folder: {os.path.basename(TMP)}' in a.text() and 'Not a Git project' in a.text(), a.text())
+        a.finish()
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, env={'AGENTMAP_REPO_ROOTS': f'/no/such/folder:~/elsewhere:{home}/projects'}) as a:
+        a.ready().goto('cat:worktrees').key(ENTER).goto('wt:~/elsewhere/by-env')
+        ok('AGENTMAP_REPO_ROOTS adds folders and lists nothing twice', a.st['items'] == 13, a.text()); a.finish()
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=home) as a:
+        a.ready().key(TAB).goto('cat:files').key(ENTER)
+        ok('started in the home folder, global files are not claimed by a project', a.st['items'] == 0 and 'Nothing here belongs' in a.text(), a.text()); a.finish()
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app-feature')) as a:
+        a.ready().key(TAB)
+        ok('a linked worktree belongs to its main project', 'This project: app' in a.text())
+        a.goto('cat:worktrees').key(ENTER); ok('and shows all folders of it', a.st['items'] == 2); a.finish()
+    out[f'{tag}: 0 changes under HOME, including .git'] = fingerprint(home) == before
+    return out, {}, {}
+
+
+# ───────────────────────── words ─────────────────────────
+DUMP = '''
+const T = await import(process.argv[1])
+const S = { n: 3, total: 9, key: 'KEY_NAME', app: 'app', name: 'name', tool: 'Tool', toolId: 'codex', script: 'run.sh', moment: 'when a chat starts', by: 'App', role: 'A file.', manual: 3, hooks: 2, changed: 2, commits: 4, other: 1, hasRemote: true, file: 'settings.json' }
+const variants = [S, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
+  { ...S, checked: true, codex: true, state: 'missing', event: 'script', unused: true, appGone: true, secret: true, open: true }, { ...S, checked: true, manual: 1, state: 'checking', enabled: true }, { ...S, checked: true, manual: 0, state: 'running-no-app', codex: true, missing: true, project: true, commits: 0, unknown: true, changed: 0 }, { ...S, here: true, commits: 0, changed: 0, off: true, hasRemote: false, inRepo: true }]
+const strings = new Set(), titles = new Set(), explains = []
+const walk = v => {
+  if (typeof v === 'string') strings.add(v)
+  else if (typeof v === 'function') for (const a of [[3, 9], [1, 1], ['x', 'y']]) { const r = v(...a); if (typeof r === 'string') strings.add(r) }
+  else if (v && typeof v === 'object') Object.values(v).forEach(walk)
+}
+const { FINDINGS, EXPLAIN, explain, fileRole, hookMoment, SCOPE, ...rest } = T
+walk({ ...rest })
+for (const p of [{ name: 'name', inRepo: true }, { name: 'name', inRepo: false }]) for (const s of [SCOPE.here(p), SCOPE.fact(true, p), SCOPE.fact(false, p)]) strings.add(s)
+walk(Object.values(SCOPE).filter(v => typeof v === 'string'))
+for (const [k, f] of Object.entries(FINDINGS)) for (const v of variants) { titles.add(f.title(v)); explains.push([k, f.explain(v)]) }
+for (const k of Object.keys(EXPLAIN)) for (const v of variants) explains.push([k, explain(k, v)])
+for (const [, e] of explains) walk(e)
+for (const t of titles) strings.add(t)
+console.log(JSON.stringify({ strings: [...strings], short: [...titles, ...Object.values(T.BADGE).map(b => b.text)], explains }))
+'''
+
+
+def copy_checks(check):
+    cat = json.loads(subprocess.run(['node', '--input-type=module', '-e', DUMP, os.path.join(REPO, 'src/tui-copy.mjs')], capture_output=True, text=True, check=True).stdout)
+    strings, bad = cat['strings'], lambda rx: [s for s in cat['strings'] if rx.search(s)]
+    check(f'copy: 0 Japanese in {len(strings)} strings', len(strings) > 200 and not bad(JP), bad(JP)[:3])
+    ban = [s for s in strings if any(b.search(s) for b in BANNED)]
+    check('copy: 0 banned words', not ban, ban[:3])
+    jargon = bad(re.compile(r'\b(tokens?|context|redacted|jq|grep|git -C|upstream|remotes?|repo|repository|unpushed)\b', re.I))
+    check('copy: 0 technical terms or raw shell commands', not jargon, jargon[:3])
+    fixed = re.compile(r'^Work in \d+ projects? exists only here$')  # 7 words, chosen by the owner
+    check('copy: badges and finding titles are 6 words or fewer', all(len(s.split()) <= 6 or fixed.match(s) for s in cat['short']), [s for s in cat['short'] if len(s.split()) > 6])
+    check('copy: every Explain has its 3 parts', all(all(e.get(k) for k in ('means', 'matters', 'todo')) for _, e in cat['explains']))
+    hints = sorted({e['hint'] for _, e in cat['explains'] if e.get('hint')})
+    real = [subprocess.run(['node', CLI, h.split()[1], '--help'], capture_output=True).returncode == 0 for h in hints]
+    check('copy: every Terminal check is a real command', hints and all(real), hints)
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs'):
+        src = read(os.path.join(REPO, 'src', fn))
+        code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
+        check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
+    personal = re.compile('|'.join(('~/' + 'Devs', 'Devs' + '/app', 'orca/' + 'workspaces', 'p' + 'stack', 'herdr-' + 'agent-state', 'deepseek-' + 'api-key')))  # split, so that this file does not match itself
+    sources = [CLI, *sorted(glob.glob(os.path.join(REPO, 'src/*.mjs')))]
+    traces = [(os.path.basename(p), m) for p in sources for m in personal.findall(read(p))]
+    check(f'0 traces of one person\'s setup in {len(sources)} source files', len(sources) > 5 and not traces, traces[:5])
+
+
+def screen_checks(check, screens, summaries):
+    """Japanese on screen must come from the user's own files and folders, looked up on disk rather than asked of the app."""
+    corpus = '\n'.join(x for w in WORKTREES for x in w)
+    for d in ('.agents/skills', '.claude/skills', '.codex/skills', '.gemini/config/skills'):
+        root = os.path.join(HOME, d)
+        corpus += ''.join(read(os.path.join(root, n, 'SKILL.md')) for n in (os.listdir(root) if os.path.isdir(root) else []))
+    corpus += ''.join(read(os.path.join(HOME, p)) for p in ('.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md', '.codex/config.toml', '.claude/settings.json'))
+    foreign = [(p, run) for t, (p, _) in screens.items() for run in JP_RUN.findall(t) if run not in corpus]
+    check(f'screens: 0 Japanese outside the user\'s own data ({len(screens)} different screens)', len(screens) > 500 and not foreign, foreign[:3])
+    ours = {t: p for t, (p, s) in screens.items() if not re.match(r'file:|skill:|cat:skills|list:', p) and not s.startswith('skill:')}  # screens without other people's prose
+    hits = [(p, b.pattern) for t, p in ours.items() for b in BANNED if b.search(t)]
+    check(f'screens: 0 banned words ({len(ours)} screens without file or skill text)', len(ours) > 200 and not hits, hits[:3])
+    touch = [l for t, (p, _) in screens.items() if not p.startswith('file:') for l in t.split('\n') if re.search(r'[^ ]│|[^ ] │', l)]
+    check('screens: 0 rows closer than 2 blanks to the divider', not touch, touch[:3])
+    cuts = []
+    for (full, w), lines in summaries.items():
+        joined, whole = re.sub(r'\s', '', ''.join(lines)), re.sub(r'\s', '', full)
+        if joined.endswith('…') and joined != whole:
+            good = len(lines) == 4 and whole.startswith(joined[:-1])  # the first sentence alone is longer than the space
+        else:
+            good = joined == whole or whole.startswith(joined) and re.search(r'[.!?。！？]["\'」）)]*$', joined)
+        if not good:
+            cuts.append(''.join(lines)[-60:])
+    texts = len({k[0] for k in summaries})
+    check(f'descriptions: 0 cut mid-sentence ({texts} descriptions in {len(summaries)} layouts, {sum(l[-1].endswith("…") for l in summaries.values())} end in an ellipsis)', texts >= min(100, 0.9 * SKILLS) and not cuts, cuts[:3])
+
+
+# ───────────────────────── run ─────────────────────────
+def isolated(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as e:  # noqa: a session that dies is a failed check, not a crash of the suite
+        return {f'{fn.__name__}{args} completed: {e!r}'[:400]: False}, {}, {}
+
+
+def non_tty(check):
+    env = dict(CLEAN_ENV, PATH=SHIM + ':' + os.environ['PATH'], TMPDIR=REAL_TMP)
+    m, s = pty.openpty()
+    for name, kw in (('nothing is a terminal', dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)), ('only stdin is', dict(stdin=s, stdout=subprocess.PIPE)), ('only stdout is', dict(stdin=subprocess.DEVNULL, stdout=s))):
+        r = subprocess.run(['node', CLI, 'tui'], stderr=subprocess.PIPE, env=env, timeout=10, **kw)
+        check(f'no TTY, {name}: exit {r.returncode}, one clear line', r.returncode == 1 and r.stderr == b'agentmap: tui needs an interactive terminal (TTY)\n' and not r.stdout, r.stderr[:200])
+    r = subprocess.run(['node', CLI, 'tui', '--help'], stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=10)
+    check('tui --help prints help and exits 0', r.returncode == 0 and b'agentmap tui' in r.stdout and not re.search(rb'AGENTMAP_|--explain|--width|crash|\x1b', r.stdout))
+    for f in ('--explain', '--codex-fixture-count', '--render', '--width', '--ambiguous', '--simulate-crash', '--state-fd'):
+        r = subprocess.run(['node', CLI, 'tui', f], stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=10)
+        r.returncode == 1 and b'unknown option' in r.stderr or check(f'{f} is not a flag', False)
+    os.close(m); os.close(s)
+
+
+def codex_only_on_r(check):
+    home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-codex'))
+    cache = os.path.join(tmp, 'agentmap-cache/codex-native.json')
+    fresh, unchecked = 'Codex loads 3 manual-only skills', 'Codex skills not checked. Press r to check.'
+    session = lambda: App(80, 24, home=home, tmpdir=tmp, secrets=secrets)
+    n0 = codex_calls()
+    with session() as a:
+        a.ready(); check('a cached Codex answer is shown without starting codex', fresh in a.text() and codex_calls() == n0); a.finish()
+    old = time.time() - 25 * 3600
+    os.utime(cache, (old, old))
+    with session() as a:
+        a.ready(); check('an answer older than 24 hours is not used, and codex is still not started', unchecked in a.text() and codex_calls() == n0)
+        a.key(b'r').wait(lambda: a.st['ready'], what='refresh')
+        check('r starts codex exactly once and the finding appears', codex_calls() == n0 + 1 and 'Codex loads 2 manual-only skills' in a.text())
+        a.finish()
+        check('r with secrets around: 0 characters leaked', not leaked(secrets, a.raw))
+    saved = json.loads(read(cache))
+    check('r saves the parsed answer in TMPDIR', saved['skills'] == ['manual-0', 'manual-1'] and time.time() * 1000 - saved['checkedAt'] < 60000)
+    write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\necho "$@" >> "{CODEX_LOG}"\nexit 1\n', 0o755)
+    with session() as a:
+        a.ready().key(b'r').wait(lambda: a.st['ready'], what='refresh')
+        check('a failing codex is reported and the last answer is kept', 'Could not check Codex' in a.text() and read(cache) == json.dumps(saved, separators=(',', ':')))
+        a.finish()
+
+
+def main():
+    fails, n = [], 0
+
+    def check(name, ok, detail=''):
+        nonlocal n
+        if ok is None:
+            print(name, flush=True)
+            return
+        n += 1
+        print(f'{"PASS" if ok else "FAIL"} {name}{"  " + str(detail) if detail and not ok else ""}', flush=True)
+        if not ok:
+            fails.append(name)
+
+    files0 = sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs)
+    print('== startup on this Mac, 5 runs per size ==', flush=True)
+    for cols, rows in SIZES:
+        ms = []
+        for _ in range(5):
+            with App(cols, rows) as a:
+                a.wait(); ms.append(a.first_ms); a.finish()
+        check(f'first frame {cols}x{rows}: median {statistics.median(ms):.0f} ms, range {min(ms):.0f}-{max(ms):.0f} ms (under 500)', statistics.median(ms) < 500)
+
+    pool = concurrent.futures.ProcessPoolExecutor(4, mp_context=multiprocessing.get_context('fork'))
+    go = lambda fn, *a: pool.submit(isolated, fn, *a)
+    groups = [
+        ('this Mac, every category', [go(real_scenario, c, r) for c, r in reversed(SIZES)]),
+        ('mock HOME, every screen', mocks := [go(mock_walk, c, r) for c, r in reversed(SIZES)]),
+        ('scope, search, work only on this Mac, tools per skill', [go(fn, c, r) for fn in (real_upgrades, mock_upgrades) for c, r in SIZES]),
+        ('other sizes and live resize', [go(real_sizes, c, r) for c, r in [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]] + [go(real_resize)]),
+        ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))]),
+        ('colour', [go(colorless, c, r) for c, r in SIZES]),
+    ]
+    screens, summaries = {}, {}
+    for title, futures in groups:
+        print(f'== {title} ==', flush=True)
+        for fut in futures:
+            results, scr, sums, *_ = fut.result()
+            for k, ok in results.items():
+                check(k, ok)
+            screens.update(scr); summaries.update(sums)
+    pool.shutdown()
+    check(f'{len(REAL)} real credential values were loaded for comparison', len(REAL) > 0)
+    check('nothing ever searched files with grep', not read(GREP_LOG))
+    check(f'codex was never started by any launch or walk ({codex_calls()} calls)', codex_calls() == 0)
+    probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.agentmap-write-probe')], capture_output=True)
+    check('the sandbox around every session on this Mac really denies writes to HOME', probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.agentmap-write-probe')))
+
+    print('== words ==', flush=True)
+    copy_checks(check)
+    screen_checks(check, screens, summaries)
+    print('== no terminal, Codex, repository ==', flush=True)
+    non_tty(check)
+    codex_only_on_r(check)
+    check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
+
+    totals = [f.result()[3] for f in mocks if len(f.result()) > 3]
+    if totals:
+        print(f'\nmock HOME: {totals[0]["secrets"]} secrets, {sum(t["grams"] for t in totals)} six-character fragments searched for in {sum(t["bytes"] for t in totals):,} bytes over {sum(t["frames"] for t in totals)} frames')
+    print(f'{n - len(fails)} of {n} checks passed' + ''.join('\n  FAILED ' + x for x in fails), flush=True)
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\necho "$@" >> "{CODEX_LOG}"\n' + "echo '- manual-0: x (file: r0/a) '\necho '- manual-1: x (file: r0/b) '\n", 0o755)
+    write(os.path.join(SHIM, 'grep'), f'#!/bin/sh\necho "$@" >> "{GREP_LOG}"\nexec /usr/bin/grep "$@"\n', 0o755)
+    REAL = real_secrets()
+    REAL_TMP = os.path.join(TMP, 'real')
+    auto, manual = skill_modes()
+    MANUAL, SKILLS = len(manual), len(auto | manual)
+    SNAPSHOTS = os.environ.get('AGENTMAP_TEST_SNAPSHOTS')  # a folder outside the repository, for people to look at
+    write(os.path.join(REAL_TMP, 'agentmap-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': sorted(auto | manual)}))
+    WORKTREES = real_worktrees()
+    WORKTREE_JP = next(((p.replace(HOME, '~', 1), os.path.basename(p)) for p, _ in WORKTREES if JP.search(os.path.basename(p)) and os.path.isdir(p)), None)
+    sys.exit(main())

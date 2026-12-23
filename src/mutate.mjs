@@ -1,0 +1,990 @@
+// Plan-then-apply mutation and backup engine for agentmap.
+// Every function defaults to dry-run: zero writes happen unless `apply: true` is passed.
+// Secret values are never logged, returned, or included in export backups.
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+
+export const CLEAN_KINDS = ['dead-project', 'broken-symlink', 'orphan-hook', 'disabled-plugin']
+export const FIX_KINDS = ['missing-link', 'duplicate-skill', 'sync-instructions']
+export const SKILL_DIRS = [
+  '.agents/skills',
+  '.claude/skills',
+  '.codex/skills',
+  '.pi/agent/skills',
+  '.config/opencode/skills',
+  '.gemini/skills',
+  '.gemini/config/skills',
+]
+const LINK_TARGET_DIRS = ['.claude/skills', '.gemini/config/skills']
+const EXPORT_REDACTED = '<REDACTED>'
+const HOOK_APPS = { orca: 'Orca', herdr: 'herdr', t3: 'T3 Code', bb: 'bb', paseo: 'paseo', takt: 'takt' }
+function hookAppOf(name) {
+  const low = String(name || '').toLowerCase()
+  for (const key in HOOK_APPS) if (new RegExp(`(^|[^a-z])${key}([^a-z]|$)`).test(low)) return HOOK_APPS[key]
+  return null
+}
+
+const lstatOrNull = p => { try { return fs.lstatSync(p) } catch { return null } }
+const existsLstat = p => lstatOrNull(p) !== null
+const readJsonOrNull = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
+
+function tilde(p, homeDir) {
+  const home = String(homeDir || os.homedir()).replace(/[\\/]+$/, '')
+  if (p === home) return '~'
+  if (p.startsWith(home + path.sep)) return '~' + p.slice(home.length)
+  return p
+}
+
+function normalizeKinds(kinds, allowed, label) {
+  if (kinds == null) return [...allowed]
+  const list = Array.isArray(kinds) ? kinds : [kinds]
+  const wanted = new Set()
+  for (const kind of list) {
+    if (!allowed.includes(kind)) throw new Error(`unknown ${label} kind "${kind}" (use ${allowed.join(', ')})`)
+    wanted.add(kind)
+  }
+  return allowed.filter(k => wanted.has(k))
+}
+
+function sha1File(file) {
+  return crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex')
+}
+
+function bytesOfTree(p) {
+  const st = lstatOrNull(p)
+  if (!st) return 0
+  if (st.isSymbolicLink()) return 0
+  if (st.isFile()) return st.size
+  if (!st.isDirectory()) return 0
+  let total = 0
+  let names = []
+  try { names = fs.readdirSync(p) } catch { return 0 }
+  for (const name of names) total += bytesOfTree(path.join(p, name))
+  return total
+}
+
+function detectIndent(text) {
+  const m = /\n([ \t]+)"/.exec(text)
+  return m ? m[1] : '  '
+}
+
+function atomicWriteFile(file, content) {
+  const st = lstatOrNull(file)
+  const mode = st && st.isFile() ? (st.mode & 0o777) : 0o600
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.agentmap-tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
+  try {
+    fs.writeFileSync(tmp, content, { mode: 0o600 })
+    fs.chmodSync(tmp, mode)
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    try { fs.unlinkSync(tmp) } catch {}
+    throw err
+  }
+}
+
+// ---- TOML section parsing (line-based, preserves everything outside selected project blocks) ----
+
+function tomlHeaderProjectPath(header) {
+  const m = /^\[projects\.("(?:[^"\\]|\\.)*"|'[^']*'|[^\]\s]+)\]\s*(?:#.*)?$/.exec(header)
+  if (!m) return null
+  const raw = m[1]
+  if (raw.startsWith('"')) {
+    try { return JSON.parse(raw) } catch { return raw.slice(1, -1) }
+  }
+  if (raw.startsWith("'")) return raw.slice(1, -1)
+  return raw
+}
+
+function parseTomlSections(text) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const hasTrailing = text.endsWith(eol)
+  const body = hasTrailing ? text.slice(0, -eol.length) : text
+  const lines = body === '' ? [] : body.split(eol)
+  const sections = []
+  let current = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const isHeader = /^\s*\[\[?.*\]\]?\s*(?:#.*)?$/.test(line) && !/^\s*#/.test(line)
+    if (isHeader) {
+      if (current) current.end = i
+      const header = line.trim()
+      current = { start: i, end: lines.length, header, projectPath: tomlHeaderProjectPath(header) }
+      sections.push(current)
+    }
+  }
+  return { eol, hasTrailing, lines, sections }
+}
+
+function removeProjectSections(text, projectSet) {
+  const parsed = parseTomlSections(text)
+  const drop = new Set()
+  for (const sec of parsed.sections) {
+    if (sec.projectPath != null && projectSet.has(sec.projectPath)) {
+      for (let i = sec.start; i < sec.end; i++) drop.add(i)
+    }
+  }
+  const kept = parsed.lines.filter((_, i) => !drop.has(i))
+  let out = kept.join(parsed.eol)
+  if (parsed.hasTrailing) out += parsed.eol
+  return out
+}
+
+// ---- Action shape ----
+
+export function publicAction(action) {
+  const out = {}
+  for (const [key, value] of Object.entries(action)) {
+    if (key.startsWith('_')) continue
+    out[key] = value
+  }
+  return out
+}
+
+function makeActionFactory(command, rows) {
+  const counts = new Map()
+  return (kind, fields) => {
+    const n = (counts.get(kind) || 0) + 1
+    counts.set(kind, n)
+    const action = {
+      id: `${kind}:${n}`,
+      command,
+      kind,
+      target: fields.target,
+      summary: fields.summary,
+      detail: fields.detail ?? '',
+      sizeBytes: fields.sizeBytes ?? null,
+      reversible: fields.reversible !== false,
+      blocked: fields.blocked ?? null,
+      _op: fields._op ?? null,
+    }
+    rows.push(action)
+    return action
+  }
+}
+
+function totalsOf(rows, kinds) {
+  const byKind = {}
+  for (const kind of kinds) byKind[kind] = 0
+  for (const row of rows) byKind[row.kind] = (byKind[row.kind] || 0) + 1
+  const blocked = rows.filter(r => r.blocked).length
+  return { total: rows.length, applicable: rows.length - blocked, blocked, byKind }
+}
+
+// ---- clean planning ----
+
+export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Applications', backupRoot = path.join(homeDir, '.agentmap-backups'), cwd = process.cwd() } = {}) {
+  void backupRoot
+  void cwd
+  const wanted = normalizeKinds(kinds, CLEAN_KINDS, 'clean')
+  const rows = []
+  const add = makeActionFactory('clean', rows)
+
+  if (wanted.includes('dead-project')) {
+    const configFile = path.join(homeDir, '.codex', 'config.toml')
+    if (fs.existsSync(configFile)) {
+      const text = fs.readFileSync(configFile, 'utf8')
+      const parsed = parseTomlSections(text)
+      for (const sec of parsed.sections) {
+        if (sec.projectPath == null) continue
+        if (fs.existsSync(sec.projectPath)) continue
+        const block = parsed.lines.slice(sec.start, sec.end).join(parsed.eol)
+        const shown = tilde(sec.projectPath, homeDir)
+        add('dead-project', {
+          target: shown,
+          summary: 'remove dead Codex project entry',
+          detail: `[projects."${shown}"] in ~/.codex/config.toml`,
+          sizeBytes: Buffer.byteLength(block),
+          reversible: true,
+          blocked: null,
+          _op: { type: 'remove-config-sections', file: configFile, projects: [sec.projectPath] },
+        })
+      }
+    }
+  }
+
+  if (wanted.includes('broken-symlink')) {
+    for (const dirRel of SKILL_DIRS) {
+      const dir = path.join(homeDir, dirRel)
+      let names = []
+      try { names = fs.readdirSync(dir).sort() } catch { continue }
+      for (const name of names) {
+        if (name === '.DS_Store') continue
+        const p = path.join(dir, name)
+        const st = lstatOrNull(p)
+        if (!st || !st.isSymbolicLink()) continue
+        if (fs.existsSync(p)) continue
+        let linkTarget = ''
+        try { linkTarget = fs.readlinkSync(p) } catch {}
+        add('broken-symlink', {
+          target: tilde(p, homeDir),
+          summary: 'remove dangling skill symlink',
+          detail: `points to missing path ${linkTarget}`,
+          sizeBytes: linkTarget ? Buffer.byteLength(linkTarget) : null,
+          reversible: true,
+          blocked: null,
+          _op: { type: 'remove-symlink', path: p },
+        })
+      }
+    }
+  }
+
+  if (wanted.includes('orphan-hook')) {
+    const codexDir = path.join(homeDir, '.codex')
+    const hooksFile = path.join(codexDir, 'hooks.json')
+    let settingsText = '' // config.toml can call a script too, e.g. through notify
+    for (const f of [hooksFile, path.join(codexDir, 'config.toml')]) try { settingsText += fs.readFileSync(f, 'utf8') } catch {}
+    let installedApps = []
+    try { installedApps = fs.readdirSync(appsDir) } catch {}
+    const appInstalled = app => {
+      const norm = String(app).toLowerCase().replace(/\s+/g, '')
+      return installedApps.some(entry => entry.toLowerCase().replace(/\s+/g, '').includes(norm))
+    }
+    let names = []
+    try { names = fs.readdirSync(codexDir).sort() } catch {}
+    for (const name of names) {
+      if (!name.endsWith('.sh')) continue
+      const p = path.join(codexDir, name)
+      const st = lstatOrNull(p)
+      if (!st || st.isDirectory()) continue
+      if (settingsText.includes(name)) continue
+      const app = hookAppOf(name)
+      if (app && appInstalled(app)) continue
+      add('orphan-hook', {
+        target: tilde(p, homeDir),
+        summary: app ? `remove orphan ${app} hook` : 'remove unreferenced codex hook script',
+        detail: app ? `${app} is not installed in ${tilde(appsDir, homeDir)}` : 'not referenced in ~/.codex/hooks.json or config.toml',
+        sizeBytes: st.isFile() ? st.size : null,
+        reversible: true,
+        blocked: null,
+        _op: { type: 'remove-file', path: p },
+      })
+    }
+  }
+
+  if (wanted.includes('disabled-plugin')) {
+    const settingsFile = path.join(homeDir, '.claude', 'settings.json')
+    const settings = readJsonOrNull(settingsFile)
+    const plugins = settings && settings.enabledPlugins && typeof settings.enabledPlugins === 'object' ? settings.enabledPlugins : null
+    if (plugins) {
+      for (const [name, value] of Object.entries(plugins)) {
+        if (value !== false) continue
+        add('disabled-plugin', {
+          target: name,
+          summary: 'remove disabled plugin from enabledPlugins',
+          detail: `~/.claude/settings.json enabledPlugins["${name}"] = false`,
+          sizeBytes: null,
+          reversible: true,
+          blocked: null,
+          _op: { type: 'prune-settings-key', file: settingsFile, key: name },
+        })
+      }
+    }
+  }
+
+  return { rows, totals: totalsOf(rows, wanted) }
+}
+
+// ---- fix planning ----
+
+function linkStyleForDir(dir) {
+  let names = []
+  try { names = fs.readdirSync(dir) } catch { return 'absolute' }
+  let absolute = 0
+  let relative = 0
+  for (const name of names) {
+    const p = path.join(dir, name)
+    const st = lstatOrNull(p)
+    if (!st || !st.isSymbolicLink()) continue
+    let target = ''
+    try { target = fs.readlinkSync(p) } catch { continue }
+    if (target.startsWith('/')) absolute++
+    else relative++
+  }
+  return relative > absolute ? 'relative' : 'absolute'
+}
+
+function makeSymlinkTarget(linkPath, realTarget, style) {
+  return style === 'relative' ? path.relative(path.dirname(linkPath), realTarget) : realTarget
+}
+
+export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = null, backupRoot = path.join(homeDir, '.agentmap-backups') } = {}) {
+  void backupRoot
+  const wanted = normalizeKinds(kinds, FIX_KINDS, 'fix')
+  const rows = []
+  const add = makeActionFactory('fix', rows)
+
+  if (wanted.includes('missing-link')) {
+    const sourceRoot = path.join(homeDir, '.agents', 'skills')
+    let names = []
+    try { names = fs.readdirSync(sourceRoot).sort() } catch {}
+    const styleCache = new Map()
+    for (const name of names) {
+      if (name === '.DS_Store') continue
+      const realTarget = path.join(sourceRoot, name)
+      const st = lstatOrNull(realTarget)
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) continue
+      if (!fs.existsSync(path.join(realTarget, 'SKILL.md'))) continue
+      for (const dirRel of LINK_TARGET_DIRS) {
+        const linkDir = path.join(homeDir, dirRel)
+        const dirSt = lstatOrNull(linkDir)
+        if (!dirSt) continue
+        const resolvedStat = (() => { try { return fs.statSync(linkDir) } catch { return null } })()
+        if (!resolvedStat || !resolvedStat.isDirectory()) continue
+        const linkPath = path.join(linkDir, name)
+        if (existsLstat(linkPath)) continue
+        if (!styleCache.has(linkDir)) styleCache.set(linkDir, linkStyleForDir(linkDir))
+        const style = styleCache.get(linkDir)
+        const target = makeSymlinkTarget(linkPath, realTarget, style)
+        add('missing-link', {
+          target: tilde(linkPath, homeDir),
+          summary: `link skill ${name} into ${tilde(linkDir, homeDir)}`,
+          detail: `symlink -> ${shownTarget(target, linkPath, homeDir)}`,
+          sizeBytes: null,
+          reversible: true,
+          blocked: null,
+          _op: { type: 'create-symlink', path: linkPath, target, style },
+        })
+      }
+    }
+  }
+
+  if (wanted.includes('duplicate-skill')) {
+    const byName = new Map()
+    for (const dirRel of SKILL_DIRS) {
+      const dir = path.join(homeDir, dirRel)
+      let names = []
+      try { names = fs.readdirSync(dir).sort() } catch { continue }
+      for (const name of names) {
+        if (name === '.DS_Store') continue
+        const copyPath = path.join(dir, name)
+        const st = lstatOrNull(copyPath)
+        if (!st || st.isSymbolicLink() || !st.isDirectory()) continue
+        const skillFile = path.join(copyPath, 'SKILL.md')
+        if (!fs.existsSync(skillFile)) continue
+        if (!byName.has(name)) byName.set(name, [])
+        byName.get(name).push({ dirRel, path: copyPath, sha1: sha1File(skillFile) })
+      }
+    }
+    const duplicateNames = [...byName.keys()].sort().filter(name => byName.get(name).length > 1)
+    for (const name of duplicateNames) {
+      const copies = byName.get(name)
+      const canonical = copies[0]
+      for (const copy of copies.slice(1)) {
+        const same = copy.sha1 === canonical.sha1
+        add('duplicate-skill', {
+          target: tilde(copy.path, homeDir),
+          summary: same
+            ? `replace duplicate skill ${name} with symlink to ${tilde(canonical.path, homeDir)}`
+            : `resolve differing duplicate skill ${name}`,
+          detail: same
+            ? `identical SKILL.md; link to ${tilde(canonical.path, homeDir)}`
+            : `${tilde(copy.path, homeDir)} differs from ${tilde(canonical.path, homeDir)}`,
+          sizeBytes: bytesOfTree(copy.path),
+          reversible: same,
+          blocked: same ? null : 'SKILL.md differs — inspect manually',
+          _op: same ? { type: 'replace-dir-with-symlink', path: copy.path, target: canonical.path } : null,
+        })
+      }
+    }
+  }
+
+  if (wanted.includes('sync-instructions')) {
+    let repoRoot = cwd
+    try {
+      const top = execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } }).trim()
+      if (top) repoRoot = top
+    } catch {}
+    const pairs = [
+      {
+        context: 'global',
+        a: path.join(homeDir, '.claude', 'CLAUDE.md'),
+        b: path.join(homeDir, '.codex', 'AGENTS.md'),
+      },
+      {
+        context: 'repo',
+        a: path.join(repoRoot, 'CLAUDE.md'),
+        b: path.join(repoRoot, 'AGENTS.md'),
+      },
+    ]
+    for (const pair of pairs) {
+      const stA = lstatOrNull(pair.a)
+      const stB = lstatOrNull(pair.b)
+      const aRegular = !!(stA && stA.isFile())
+      const bRegular = !!(stB && stB.isFile())
+      if (aRegular && !stB) {
+        const target = path.relative(path.dirname(pair.b), pair.a)
+        add('sync-instructions', {
+          target: tilde(pair.b, homeDir),
+          summary: `symlink ${path.basename(pair.b)} to ${path.basename(pair.a)}`,
+          detail: `${tilde(pair.b, homeDir)} -> ${tilde(pair.a, homeDir)} (${pair.context})`,
+          sizeBytes: null,
+          reversible: true,
+          blocked: null,
+          _op: { type: 'create-symlink', path: pair.b, target },
+        })
+      } else if (bRegular && !stA) {
+        const target = path.relative(path.dirname(pair.a), pair.b)
+        add('sync-instructions', {
+          target: tilde(pair.a, homeDir),
+          summary: `symlink ${path.basename(pair.a)} to ${path.basename(pair.b)}`,
+          detail: `${tilde(pair.a, homeDir)} -> ${tilde(pair.b, homeDir)} (${pair.context})`,
+          sizeBytes: null,
+          reversible: true,
+          blocked: null,
+          _op: { type: 'create-symlink', path: pair.a, target },
+        })
+      } else if (stA && stB) {
+        let same = null
+        try { same = fs.readFileSync(pair.a).equals(fs.readFileSync(pair.b)) } catch {}
+        if (same === false) {
+          add('sync-instructions', {
+            target: tilde(pair.a, homeDir),
+            summary: `${path.basename(pair.a)} and ${path.basename(pair.b)} differ`,
+            detail: `${tilde(pair.a, homeDir)} vs ${tilde(pair.b, homeDir)} (${pair.context})`,
+            sizeBytes: null,
+            reversible: false,
+            blocked: 'files differ — merge manually',
+            _op: null,
+          })
+        }
+      }
+    }
+  }
+
+  return { rows, totals: totalsOf(rows, wanted) }
+}
+
+function shownTarget(target, linkPath, homeDir) {
+  if (!path.isAbsolute(target)) return target
+  return tilde(target, homeDir)
+}
+
+// ---- backup creation and execution ----
+
+function isoCompact(date = new Date()) {
+  return date.toISOString().replace(/[:.]/g, '-')
+}
+
+function safeLabel(label) {
+  const cleaned = String(label || 'plan').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return cleaned || 'plan'
+}
+
+function uniqueBackupDir(backupRoot, baseId) {
+  let id = baseId
+  let n = 2
+  while (existsLstat(path.join(backupRoot, id))) {
+    id = `${baseId}-${n}`
+    n++
+  }
+  return id
+}
+
+function missingAncestors(p) {
+  const out = []
+  let cur = path.dirname(p)
+  while (cur && cur !== path.dirname(cur)) {
+    if (existsLstat(cur)) break
+    out.push(cur)
+    cur = path.dirname(cur)
+  }
+  return out.reverse()
+}
+
+function snapshotAbsentOrFile(p) {
+  const st = lstatOrNull(p)
+  if (!st) return { kind: 'absent' }
+  if (st.isSymbolicLink()) return { kind: 'symlink', target: fs.readlinkSync(p), mode: st.mode & 0o777 }
+  if (st.isFile()) return { kind: 'file', mode: st.mode & 0o777, bytes: st.size }
+  if (st.isDirectory()) return { kind: 'dir', mode: st.mode & 0o777 }
+  return null
+}
+
+function backupSingleFile(source, backupDir, index) {
+  const dataRoot = path.join(backupDir, 'data')
+  fs.mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
+  fs.chmodSync(dataRoot, 0o700)
+  const rel = `data/file-${index}`
+  const dest = path.join(backupDir, rel)
+  fs.copyFileSync(source, dest)
+  fs.chmodSync(dest, 0o600)
+  return rel
+}
+
+function backupDirTree(source, backupDir, index) {
+  const dataRoot = path.join(backupDir, 'data')
+  fs.mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
+  fs.chmodSync(dataRoot, 0o700)
+  const treeRel = `data/tree-${index}`
+  const treeAbs = path.join(backupDir, treeRel)
+  fs.mkdirSync(treeAbs, { recursive: true, mode: 0o700 })
+  const entries = []
+  const walk = (srcDir, relBase) => {
+    let names = []
+    try { names = fs.readdirSync(srcDir).sort() } catch { return }
+    for (const name of names) {
+      const src = path.join(srcDir, name)
+      const rel = relBase ? `${relBase}/${name}` : name
+      const st = lstatOrNull(src)
+      if (!st) continue
+      if (st.isSymbolicLink()) {
+        entries.push({ rel, kind: 'symlink', target: fs.readlinkSync(src), mode: st.mode & 0o777 })
+      } else if (st.isDirectory()) {
+        entries.push({ rel, kind: 'dir', mode: st.mode & 0o777 })
+        walk(src, rel)
+      } else if (st.isFile()) {
+        const relBackup = `${treeRel}/${rel}`
+        const dest = path.join(backupDir, relBackup)
+        fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 })
+        fs.copyFileSync(src, dest)
+        fs.chmodSync(dest, 0o600)
+        entries.push({ rel, kind: 'file', mode: st.mode & 0o777, bytes: st.size, backup: relBackup })
+      }
+    }
+  }
+  walk(source, '')
+  return { treeRel, entries }
+}
+
+export function executePlan(actions, { apply = false, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), label = 'plan', cwd = process.cwd() } = {}) {
+  void cwd
+  const list = Array.isArray(actions) ? actions : []
+  if (!apply) {
+    return {
+      applied: false,
+      backupDir: null,
+      results: list.map(a => ({ ...publicAction(a), status: a.blocked ? 'blocked' : 'planned' })),
+    }
+  }
+
+  const results = list.map(a => ({ ...publicAction(a), status: a.blocked ? 'skipped-blocked' : 'pending' }))
+  const entries = list.map((a, i) => ({ a, r: results[i] }))
+  for (const e of entries) {
+    if (!e.a.blocked && !e.a._op) {
+      e.r.status = 'failed'
+      e.r.error = 'missing operation'
+    }
+  }
+  const applicable = entries.filter(e => !e.a.blocked && e.a._op)
+  if (!applicable.length) {
+    return { applied: true, backupDir: null, results }
+  }
+
+  const touched = []
+  const seenPaths = new Set()
+  const addPath = p => {
+    if (!p || seenPaths.has(p)) return
+    seenPaths.add(p)
+    touched.push(p)
+  }
+  for (const e of applicable) {
+    const op = e.a._op
+    if (op.type === 'remove-config-sections' || op.type === 'prune-settings-key') addPath(op.file)
+    else if (op.type === 'remove-symlink' || op.type === 'remove-file' || op.type === 'replace-dir-with-symlink') addPath(op.path)
+    else if (op.type === 'create-symlink') {
+      for (const ancestor of missingAncestors(op.path)) addPath(ancestor)
+      addPath(op.path)
+    }
+  }
+
+  fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 })
+  const baseId = `${isoCompact()}-${safeLabel(label)}`
+  const backupId = uniqueBackupDir(backupRoot, baseId)
+  const backupDir = path.join(backupRoot, backupId)
+  fs.mkdirSync(backupDir, { mode: 0o700 })
+  fs.chmodSync(backupDir, 0o700)
+
+  const createdAt = new Date().toISOString()
+  const items = []
+  try {
+    for (const p of touched) {
+      const snap = snapshotAbsentOrFile(p)
+      if (!snap) continue
+      if (snap.kind === 'absent') {
+        items.push({ path: p, kind: 'absent' })
+      } else if (snap.kind === 'symlink') {
+        items.push({ path: p, kind: 'symlink', target: snap.target, mode: snap.mode })
+      } else if (snap.kind === 'file') {
+        const backup = backupSingleFile(p, backupDir, items.length)
+        items.push({ path: p, kind: 'file', backup, mode: snap.mode, bytes: snap.bytes })
+      } else if (snap.kind === 'dir') {
+        const { entries: treeEntries } = backupDirTree(p, backupDir, items.length)
+        items.push({ path: p, kind: 'dir', mode: snap.mode, entries: treeEntries })
+      }
+    }
+    const manifest = {
+      version: 1,
+      id: backupId,
+      kind: 'rollback',
+      label: String(label),
+      createdAt,
+      homeDir,
+      items,
+    }
+    const manifestPath = path.join(backupDir, 'manifest.json')
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
+    fs.chmodSync(manifestPath, 0o600)
+  } catch (err) {
+    for (const e of entries) if (e.r.status === 'pending') { e.r.status = 'failed'; e.r.error = err.message }
+    throw err
+  }
+
+  const configGroups = new Map()
+  const settingsGroups = new Map()
+  const sequential = []
+  for (const e of applicable) {
+    const op = e.a._op
+    if (op.type === 'remove-config-sections') {
+      if (!configGroups.has(op.file)) configGroups.set(op.file, { projects: new Set(), entries: [] })
+      const g = configGroups.get(op.file)
+      for (const project of op.projects || []) g.projects.add(project)
+      g.entries.push(e)
+    } else if (op.type === 'prune-settings-key') {
+      if (!settingsGroups.has(op.file)) settingsGroups.set(op.file, { keys: new Set(), entries: [] })
+      const g = settingsGroups.get(op.file)
+      g.keys.add(op.key)
+      g.entries.push(e)
+    } else if (['remove-symlink', 'remove-file', 'create-symlink', 'replace-dir-with-symlink'].includes(op.type)) {
+      sequential.push(e)
+    } else {
+      e.r.status = 'failed'
+      e.r.error = `unknown operation ${op.type}`
+    }
+  }
+
+  for (const [file, group] of configGroups) {
+    try {
+      const original = fs.readFileSync(file, 'utf8')
+      const updated = removeProjectSections(original, group.projects)
+      if (updated !== original) atomicWriteFile(file, updated)
+      for (const e of group.entries) e.r.status = 'applied'
+    } catch (err) {
+      for (const e of group.entries) { e.r.status = 'failed'; e.r.error = err.message }
+    }
+  }
+
+  for (const [file, group] of settingsGroups) {
+    try {
+      const original = fs.readFileSync(file, 'utf8')
+      const obj = JSON.parse(original)
+      let changed = false
+      const plugins = obj && obj.enabledPlugins && typeof obj.enabledPlugins === 'object' ? obj.enabledPlugins : null
+      if (plugins) {
+        for (const key of group.keys) {
+          if (Object.prototype.hasOwnProperty.call(plugins, key) && plugins[key] === false) {
+            delete plugins[key]
+            changed = true
+          }
+        }
+      }
+      if (changed) {
+        const indent = detectIndent(original)
+        const trailing = original.endsWith('\n') ? '\n' : ''
+        atomicWriteFile(file, JSON.stringify(obj, null, indent) + trailing)
+      }
+      for (const e of group.entries) e.r.status = 'applied'
+    } catch (err) {
+      for (const e of group.entries) { e.r.status = 'failed'; e.r.error = err.message }
+    }
+  }
+
+  for (const e of sequential) {
+    try {
+      const op = e.a._op
+      if (op.type === 'remove-symlink') {
+        const st = lstatOrNull(op.path)
+        if (st) {
+          if (st.isDirectory()) throw new Error('expected a symlink, found a directory')
+          fs.unlinkSync(op.path)
+        }
+      } else if (op.type === 'remove-file') {
+        const st = lstatOrNull(op.path)
+        if (st) {
+          if (st.isDirectory()) fs.rmSync(op.path, { recursive: true, force: true })
+          else fs.unlinkSync(op.path)
+        }
+      } else if (op.type === 'create-symlink') {
+        const st = lstatOrNull(op.path)
+        if (st) {
+          if (st.isDirectory()) throw new Error('symlink target already exists as a directory')
+          fs.unlinkSync(op.path)
+        }
+        fs.mkdirSync(path.dirname(op.path), { recursive: true, mode: 0o700 })
+        fs.symlinkSync(op.target, op.path)
+      } else if (op.type === 'replace-dir-with-symlink') {
+        const st = lstatOrNull(op.path)
+        if (st) {
+          if (st.isDirectory()) fs.rmSync(op.path, { recursive: true, force: true })
+          else fs.unlinkSync(op.path)
+        }
+        fs.mkdirSync(path.dirname(op.path), { recursive: true, mode: 0o700 })
+        fs.symlinkSync(op.target, op.path)
+      }
+      e.r.status = 'applied'
+    } catch (err) {
+      e.r.status = 'failed'
+      e.r.error = err.message
+    }
+  }
+
+  return { applied: true, backupDir, results }
+}
+
+// ---- backup listing ----
+
+export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), cwd = process.cwd() } = {}) {
+  void cwd
+  let names = []
+  try { names = fs.readdirSync(backupRoot) } catch { return [] }
+  const out = []
+  for (const name of names) {
+    const dir = path.join(backupRoot, name)
+    const st = lstatOrNull(dir)
+    if (!st || !st.isDirectory()) continue
+    const manifest = readJsonOrNull(path.join(dir, 'manifest.json'))
+    if (!manifest) continue
+    out.push({
+      id: name,
+      path: dir,
+      createdAt: manifest.createdAt || st.mtime.toISOString(),
+      label: manifest.label || name,
+      kind: manifest.kind || 'unknown',
+      itemCount: Array.isArray(manifest.items) ? manifest.items.length : 0,
+      size: bytesOfTree(dir),
+    })
+  }
+  out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+  return out
+}
+
+// ---- export backup (scrubbed) ----
+
+function redactSettingsJson(text) {
+  const obj = JSON.parse(text)
+  if (obj && typeof obj === 'object' && !Array.isArray(obj) && 'env' in obj) {
+    if (obj.env && typeof obj.env === 'object' && !Array.isArray(obj.env)) {
+      for (const key of Object.keys(obj.env)) obj.env[key] = EXPORT_REDACTED
+    } else if (obj.env !== null && obj.env !== undefined) {
+      obj.env = EXPORT_REDACTED
+    }
+  }
+  const indent = detectIndent(text)
+  const trailing = text.endsWith('\n') ? '\n' : ''
+  return JSON.stringify(obj, null, indent) + trailing
+}
+
+function redactCodexConfig(text) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const hasTrailing = text.endsWith(eol)
+  const body = hasTrailing ? text.slice(0, -eol.length) : text
+  const lines = body === '' ? [] : body.split(eol)
+  let inSecretTable = false
+  const out = lines.map(line => {
+    if (/^\s*\[/.test(line) && /\]\s*(?:#.*)?$/.test(line)) {
+      inSecretTable = /^\s*\[mcp_servers\.[^\]]+\.(?:env|headers)\]\s*(?:#.*)?$/.test(line)
+      return line
+    }
+    if (!inSecretTable) return line
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) return line
+    const eq = line.indexOf('=')
+    if (eq <= 0) return line
+    return `${line.slice(0, eq)}= ${JSON.stringify(EXPORT_REDACTED)}`
+  })
+  let result = out.join(eol)
+  if (hasTrailing) result += eol
+  return result
+}
+
+function skillInventory(homeDir) {
+  const generatedAt = new Date().toISOString()
+  const dirs = {}
+  for (const dirRel of SKILL_DIRS) {
+    const abs = path.join(homeDir, dirRel)
+    const st = lstatOrNull(abs)
+    if (!st) continue
+    const resolved = (() => { try { return fs.statSync(abs) } catch { return null } })()
+    if (!resolved || !resolved.isDirectory()) continue
+    let names = []
+    try { names = fs.readdirSync(abs).sort() } catch {}
+    const entries = []
+    for (const name of names) {
+      if (name === '.DS_Store') continue
+      const p = path.join(abs, name)
+      const itemSt = lstatOrNull(p)
+      if (!itemSt) continue
+      if (itemSt.isSymbolicLink()) {
+        let target = ''
+        try { target = fs.readlinkSync(p) } catch {}
+        entries.push({ name, kind: 'symlink', target })
+      } else if (itemSt.isDirectory()) {
+        entries.push({ name, kind: 'dir', hasSkillMd: fs.existsSync(path.join(p, 'SKILL.md')) })
+      } else if (itemSt.isFile()) {
+        entries.push({ name, kind: 'file' })
+      }
+    }
+    dirs[`~/${dirRel}`] = entries
+  }
+  return { version: 1, generatedAt, dirs }
+}
+
+export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), apply = false, cwd = process.cwd() } = {}) {
+  void cwd
+  const files = []
+  const addConfigFile = (kind, relSource, backupName, redacted) => {
+    const abs = path.join(homeDir, relSource)
+    let st = null
+    try { st = fs.statSync(abs) } catch { return }
+    if (!st.isFile()) return
+    let content = fs.readFileSync(abs, 'utf8')
+    if (redacted === 'settings') content = redactSettingsJson(content)
+    else if (redacted === 'config') content = redactCodexConfig(content)
+    files.push({
+      kind,
+      source: abs,
+      sourceLabel: tilde(abs, homeDir),
+      backupName,
+      redacted: !!redacted,
+      content,
+      generated: false,
+    })
+  }
+
+  addConfigFile('instructions', '.claude/CLAUDE.md', 'claude-CLAUDE.md', false)
+  addConfigFile('instructions', '.codex/AGENTS.md', 'codex-AGENTS.md', false)
+  addConfigFile('instructions', '.gemini/GEMINI.md', 'gemini-GEMINI.md', false)
+  addConfigFile('instructions', '.config/opencode/AGENTS.md', 'opencode-AGENTS.md', false)
+  addConfigFile('settings', '.claude/settings.json', 'claude-settings.json', 'settings')
+  addConfigFile('config', '.codex/config.toml', 'codex-config.toml', 'config')
+  addConfigFile('hooks', '.codex/hooks.json', 'codex-hooks.json', false)
+  addConfigFile('skill-lock', '.agents/.skill-lock.json', 'skill-lock.json', false)
+
+  const inventoryText = JSON.stringify(skillInventory(homeDir), null, 2) + '\n'
+  files.push({
+    kind: 'skill-inventory',
+    source: null,
+    sourceLabel: 'skill inventory',
+    backupName: 'skill-inventory.json',
+    redacted: false,
+    content: inventoryText,
+    generated: true,
+  })
+
+  const rows = files.map(f => ({
+    kind: f.kind,
+    source: f.sourceLabel,
+    redacted: f.redacted,
+    bytes: Buffer.byteLength(f.content),
+  }))
+
+  if (!apply) return { applied: false, backupDir: null, rows }
+
+  fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 })
+  const baseId = `${isoCompact()}-export`
+  const backupId = uniqueBackupDir(backupRoot, baseId)
+  const backupDir = path.join(backupRoot, backupId)
+  fs.mkdirSync(backupDir, { mode: 0o700 })
+  fs.chmodSync(backupDir, 0o700)
+  const filesDir = path.join(backupDir, 'files')
+  fs.mkdirSync(filesDir, { mode: 0o700 })
+  fs.chmodSync(filesDir, 0o700)
+
+  const items = []
+  for (const f of files) {
+    const backupRel = `files/${f.backupName}`
+    const dest = path.join(backupDir, backupRel)
+    fs.writeFileSync(dest, f.content, { mode: 0o600 })
+    fs.chmodSync(dest, 0o600)
+    items.push({
+      kind: f.kind,
+      source: f.sourceLabel,
+      backup: backupRel,
+      redacted: f.redacted,
+      bytes: Buffer.byteLength(f.content),
+    })
+  }
+  const manifest = {
+    version: 1,
+    id: backupId,
+    kind: 'export',
+    label: 'export',
+    createdAt: new Date().toISOString(),
+    items,
+  }
+  const manifestPath = path.join(backupDir, 'manifest.json')
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
+  fs.chmodSync(manifestPath, 0o600)
+
+  return { applied: true, backupDir, id: backupId, rows }
+}
+
+// ---- restore ----
+
+function removePathForce(p) {
+  const st = lstatOrNull(p)
+  if (!st) return
+  if (st.isSymbolicLink() || st.isFile()) fs.unlinkSync(p)
+  else if (st.isDirectory()) fs.rmSync(p, { recursive: true, force: true })
+  else fs.unlinkSync(p)
+}
+
+export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), apply = false, cwd = process.cwd() } = {}) {
+  void cwd
+  if (typeof id !== 'string' || !id || id === '.' || id === '..' || id.includes('/') || id.includes('\\') || id.includes('\0')) {
+    throw new Error('invalid backup id')
+  }
+  const backupDir = path.join(backupRoot, id)
+  const manifestPath = path.join(backupDir, 'manifest.json')
+  if (!fs.existsSync(manifestPath)) throw new Error(`backup not found: ${id}`)
+  let manifest
+  try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) } catch { throw new Error(`invalid backup manifest: ${id}`) }
+  if (manifest.kind !== 'rollback') throw new Error(`backup ${id} is ${manifest.kind || 'unknown'}; only rollback backups can be restored`)
+
+  const items = Array.isArray(manifest.items) ? manifest.items : []
+  const restoreToOf = kind => ({ file: 'file', dir: 'dir', symlink: 'symlink', absent: 'remove' })[kind] || 'unknown'
+  const rows = items.map(item => ({ path: item.path, restoreTo: restoreToOf(item.kind) }))
+  if (!apply) return { applied: false, id, backupDir, rows }
+
+  // Remove current state for every recorded path, deepest first so nested paths clear safely.
+  const removals = [...items].sort((a, b) => b.path.length - a.path.length)
+  for (const item of removals) {
+    try { removePathForce(item.path) } catch {}
+  }
+
+  // Recreate original files, directories and symlinks, shallow first.
+  const restores = [...items].sort((a, b) => a.path.length - b.path.length)
+  for (const item of restores) {
+    if (item.kind === 'absent') continue
+    if (item.kind === 'symlink') {
+      fs.mkdirSync(path.dirname(item.path), { recursive: true })
+      fs.symlinkSync(item.target, item.path)
+    } else if (item.kind === 'file') {
+      fs.mkdirSync(path.dirname(item.path), { recursive: true })
+      fs.copyFileSync(path.join(backupDir, item.backup), item.path)
+      if (typeof item.mode === 'number') fs.chmodSync(item.path, item.mode)
+    } else if (item.kind === 'dir') {
+      fs.mkdirSync(item.path, { recursive: true })
+      for (const entry of item.entries || []) {
+        const dest = path.join(item.path, ...String(entry.rel).split('/'))
+        if (entry.kind === 'dir') {
+          fs.mkdirSync(dest, { recursive: true })
+          if (typeof entry.mode === 'number') fs.chmodSync(dest, entry.mode)
+        } else if (entry.kind === 'symlink') {
+          fs.mkdirSync(path.dirname(dest), { recursive: true })
+          fs.symlinkSync(entry.target, dest)
+        } else if (entry.kind === 'file') {
+          fs.mkdirSync(path.dirname(dest), { recursive: true })
+          fs.copyFileSync(path.join(backupDir, entry.backup), dest)
+          if (typeof entry.mode === 'number') fs.chmodSync(dest, entry.mode)
+        }
+      }
+      if (typeof item.mode === 'number') fs.chmodSync(item.path, item.mode)
+    } else {
+      throw new Error(`unknown manifest item kind "${item.kind}"`)
+    }
+  }
+  return { applied: true, id, backupDir, rows }
+}

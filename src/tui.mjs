@@ -1,0 +1,680 @@
+// Interactive view for `agentmap tui`: one adaptive screen, plain English, one-key Explain. Keyboard only, read-only.
+// Every segment is drawn at an absolute position, so a terminal that disagrees about a character's width
+// can never shift its neighbours. Importing this file does nothing; runTui() owns the terminal until it exits.
+import fs from 'node:fs'
+import { loadPhase1, startPhase2 } from './tui-loader.mjs'
+import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
+import * as T from './tui-copy.mjs'
+
+const AMB = 2 // budget every East Asian Ambiguous character at its widest; safe in every terminal
+const WIDE_MIN_COLS = 110
+
+// ---- display width ----
+const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const SGR_SPLIT = /(\x1b\[[0-9;]*m)/
+const SGR_RE = /\x1b\[[0-9;]*m/g
+const ZERO_RE = /^[\p{Mn}\p{Me}\p{Cf}]$/u
+const R = (a, b = a) => [a, b]
+const WIDE = [R(0x1100, 0x115f), R(0x2e80, 0x303e), R(0x3041, 0x33ff), R(0x3400, 0x4dbf), R(0x4e00, 0xa4cf), R(0xa960, 0xa97f), R(0xac00, 0xd7a3),
+  R(0xf900, 0xfaff), R(0xfe10, 0xfe19), R(0xfe30, 0xfe6f), R(0xff01, 0xff60), R(0xffe0, 0xffe6), R(0x16fe0, 0x18cff), R(0x1aff0, 0x1b2ff),
+  R(0x1f000, 0x1faff), R(0x20000, 0x3fffd)]
+// Superset of East Asian Ambiguous: over-budgeting is always safe with CUP rendering.
+const AMBIG = [R(0xa1), R(0xa4), R(0xa7, 0xa8), R(0xaa), R(0xae), R(0xb0, 0xb4), R(0xb6, 0xba), R(0xbc, 0xbf), R(0xc6), R(0xd0), R(0xd7, 0xd8),
+  R(0xde, 0xe1), R(0xe6), R(0xe8, 0xea), R(0xec, 0xed), R(0xf0), R(0xf2, 0xf3), R(0xf7, 0xfa), R(0xfc), R(0xfe), R(0x101), R(0x111), R(0x113),
+  R(0x11b), R(0x126, 0x127), R(0x12b), R(0x131, 0x133), R(0x138), R(0x13f, 0x142), R(0x144), R(0x148, 0x14b), R(0x14d), R(0x152, 0x153),
+  R(0x166, 0x167), R(0x16b), R(0x1ce), R(0x1d0), R(0x1d2), R(0x1d4), R(0x1d6), R(0x1d8), R(0x1da), R(0x1dc), R(0x251), R(0x261), R(0x2c4),
+  R(0x2c7), R(0x2c9, 0x2cb), R(0x2cd), R(0x2d0), R(0x2d8, 0x2db), R(0x2dd), R(0x2df), R(0x391, 0x3a9), R(0x3b1, 0x3c9), R(0x401), R(0x410, 0x44f),
+  R(0x451), R(0x2010, 0x2027), R(0x2030, 0x203e), R(0x2074), R(0x207f, 0x2084), R(0x20ac), R(0x2100, 0x27bf), R(0x2b00, 0x2bff),
+  R(0xe000, 0xf8ff), R(0xfffd)]
+const inR = (t, cp) => { for (const [a, b] of t) if (cp >= a && cp <= b) return true; return false }
+function cpw(cp) {
+  if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0
+  if (cp < 0x7f) return 1
+  if (cp === 0xad) return 1
+  if (cp >= 0x1160 && cp <= 0x11ff) return 0 // Hangul conjoining V/T jamo
+  if (ZERO_RE.test(String.fromCodePoint(cp))) return 0
+  if (inR(WIDE, cp)) return 2
+  if (inR(AMBIG, cp)) return AMB
+  return 1
+}
+const gwCache = new Map()
+// Width BUDGET of one grapheme = worst case over terminals: sum of per-codepoint widths (legacy wcwidth
+// terminals render ZWJ/skin-tone sequences unjoined), VS16 promoted to 2.
+function gw(g) {
+  if (g.length === 1) { const c = g.charCodeAt(0); if (c >= 0x20 && c < 0x7f) return 1 }
+  let w = gwCache.get(g)
+  if (w !== undefined) return w
+  w = 0
+  for (const ch of g) w += cpw(ch.codePointAt(0))
+  if (g.includes('\ufe0f') && w < 2) w = 2
+  gwCache.set(g, w)
+  return w
+}
+function sw(s) { let w = 0; for (const { segment } of seg.segment(s.replace(SGR_RE, ''))) w += gw(segment); return w }
+const ELL = '…'
+// Truncate (never splitting a grapheme) + pad to exactly w budget cells. SGR-aware.
+function fit(s, w) {
+  if (w <= 0) return ''
+  const total = sw(s)
+  if (total <= w) return s + ' '.repeat(w - total)
+  const ew = gw(ELL)
+  if (w < ew) return ' '.repeat(w)
+  let acc = 0, out = '', done = false
+  for (const tok of s.split(SGR_SPLIT)) {
+    if (tok.startsWith('\x1b[')) { out += tok; continue }
+    for (const { segment: g } of seg.segment(tok)) {
+      const x = gw(g)
+      if (acc + x > w - ew) { done = true; break }
+      out += g; acc += x
+    }
+    if (done) break
+  }
+  out += ELL
+  acc += ew
+  return out + ' '.repeat(Math.max(0, w - acc))
+}
+// Break at spaces, or between wide characters; never start a line with closing punctuation.
+const NO_START = /^[、。，．・：；！？）」』】〕》〉ー々,.:;!?)\]}]/u
+function wrap(s, w) {
+  const out = []
+  let line = [], acc = 0, brk = 0 // brk = index in `line` where a break is allowed
+  for (const { segment: g } of seg.segment(s)) {
+    const x = gw(g)
+    if (acc + x > w && line.length) {
+      const at = g === ' ' ? line.length : brk > 0 ? brk : line.length
+      out.push(line.slice(0, at).join('').trimEnd())
+      line = line.slice(at)
+      while (line[0] === ' ') line.shift()
+      acc = line.reduce((n, c) => n + gw(c), 0)
+      brk = 0
+      if (g === ' ') { if (line.length) { line.push(g); acc += x; brk = line.length } continue }
+    }
+    if (x >= 2 && line.length && !NO_START.test(g)) brk = line.length
+    line.push(g); acc += x
+    if (g === ' ' || g === '/') brk = line.length
+  }
+  if (line.length || !out.length) out.push(line.join('').trimEnd())
+  return out
+}
+const sentenceSeg = new Intl.Segmenter('ja', { granularity: 'sentence' })
+// Whole sentences that fit in maxLines. Only when the first sentence alone is too long: full lines ending in an ellipsis.
+function summarize(text, w, maxLines) {
+  let kept = ''
+  for (const { segment } of sentenceSeg.segment(text)) {
+    if (wrap((kept + segment).trim(), w).length > maxLines) break
+    kept += segment
+  }
+  if (kept.trim()) return wrap(kept.trim(), w)
+  const lines = wrap(text, w - gw(ELL)).slice(0, maxLines)
+  lines[maxLines - 1] = lines[maxLines - 1].replace(/[\s,、]+$/, '') + ELL
+  return lines
+}
+// Text that already went through the gate: only make it safe to print.
+const plain = s => stripAnsiControls(s ?? '').replace(/\t/g, '  ').replace(/\n/g, ' ')
+const cleaned = new Map()
+// Everything else on screen, whatever its source, goes through the gate here.
+function clean(s) {
+  s = String(s ?? '')
+  let out = cleaned.get(s)
+  if (out === undefined) cleaned.set(s, out = plain(redactInline(s)))
+  return out
+}
+
+/**
+ * Take over the terminal and show the interactive view. Needs a TTY on stdin and stdout; ends the process itself.
+ * For the tests only: AGENTMAP_TUI_STATE_FD=<n> writes one JSON line per frame to that file descriptor,
+ * AGENTMAP_TUI_SIMULATE_CRASH=1 throws after the first frame.
+ */
+export function runTui({ color = true } = {}) {
+  const stateFd = Number(process.env.AGENTMAP_TUI_STATE_FD) || 0
+
+  // ---- data -> pages ----
+  let state = loadPhase1()
+  const count = (list, f) => list.filter(f).length
+  const base = p => p.split('/').pop()
+  let scope = 'global' // or 'repo': only what belongs to the project this was started in
+  // The same data, cut down to the active scope. Lists and findings read this; single items are always looked up in full.
+  function scoped() {
+    const s = state
+    if (scope === 'global') return s
+    const own = list => list.filter(x => x.scope === 'repo'), hooks = own(s.hooks)
+    const part = { ...s, hooks, skills: s.skills.filter(k => k.inProject), missingClaudeSkills: [], plugins: own(s.plugins), mcp: own(s.mcp), configFiles: own(s.configFiles), brokenLinks: own(s.brokenLinks), secretKeys: own(s.secretKeys), deadProjects: [],
+      apps: s.apps.map(a => ({ ...a, wrote: a.wrote.filter(h => h.scope === 'repo') })).filter(a => a.wrote.length).map(a => ({ ...a, hooks: a.wrote.length })), worktrees: s.worktrees.filter(w => w.isCurrentRepo) }
+    const used = new Set([...hooks, ...part.plugins, ...part.mcp, ...part.configFiles].map(x => x.agent).concat(part.skills.flatMap(k => Object.keys(k.linked).filter(a => k.linked[a]))))
+    return { ...part, agents: s.agents.filter(a => used.has(a.id)) }
+  }
+  const scopeFact = repo => [T.FACT.scope, T.SCOPE.fact(repo, state.project)]
+  const fileInRepo = p => state.configFiles.some(f => f.path === p && f.scope === 'repo') || state.skills.some(k => k.scope === 'repo' && (k.skillFile === p || k.source.record === p))
+  const agentName = id => state.agents.find(a => a.id === id)?.name || T.TOOL[id] || id
+  // Shortest path ending that tells same-named folders apart: work/app vs personal/app.
+  function shortNames(paths) {
+    const out = new Map(), all = [...new Set(paths)]
+    for (const p of all) {
+      const parts = p.split('/')
+      let n = 1
+      while (n < parts.length && all.some(q => q !== p && q.split('/').slice(-n).join('/') === parts.slice(-n).join('/'))) n++
+      out.set(p, parts.slice(-n).join('/'))
+    }
+    return out
+  }
+  const unchecked = w => !w.exists || w.changedFiles == null || w.commits == null
+  function worktreeTag(w) { // two facts at most: where the commits are, then what else could be lost, or how old it is
+    if (!w.exists) return T.TAG.missingFolder
+    if (!w.onlyHere && unchecked(w)) return ''
+    if (!w.onlyHere && !w.hasRemote) return T.TAG.empty
+    const old = w.lastTouchedMs ? T.TAG.age(w.lastTouchedMs) : '', unsaved = w.changedFiles ? T.TAG.unsaved(w.changedFiles) : ''
+    const parts = w.hasRemote === false ? [T.TAG.noCopy, w.commits ? T.TAG.commits(w.commits) : unsaved] : w.commits ? [T.TAG.notSent(w.commits), unsaved || old] : [unsaved, old]
+    return parts.filter(Boolean).join(' · ')
+  }
+  // Tools grouped by what is known about them and this skill: [[state, [tool ids]]]
+  function reach(k) {
+    const out = new Map(Object.keys(T.REACH).map(x => [x, []]))
+    for (const a of state.agents) out.get(k.disabledIn[a.id] ? 'off' : k.loaded[a.id] ? 'loads' : k.linked[a.id] ? 'linked' : 'none').push(a.id)
+    return [...out].filter(([, ids]) => ids.length)
+  }
+  const DEFAULT_BRANCH = /^(main|master)$/
+  function worktreeLabel(w) {
+    const repo = shortNames(state.worktrees.map(x => x.repoPath)).get(w.repoPath)
+    return w.isMain && DEFAULT_BRANCH.test(w.branch) ? repo : `${repo} / ${w.branch}`
+  }
+  function pluginTag(p) {
+    if (p.project) return T.TAG.forProject(shortNames(state.plugins.filter(x => x.project).map(x => x.project)).get(p.project))
+    return count(state.plugins, x => x.agent === p.agent && x.name === p.name) > 1 && p.marketplace ? T.TAG.from(p.marketplace) : ''
+  }
+  const hookTitle = h => ['script', 'extension', 'plugin'].includes(h.event) ? h.script : `${h.event}  ${h.script}`
+
+  function findings() {
+    const s = scoped(), here = scope === 'repo', out = []
+    const add = (key, id, data, target, facts) => out.push({ key, id: 'find:' + id, data, target, facts, badge: T.FINDINGS[key].badge })
+    for (const { key, file, scope } of s.secretKeys) add('secret', `secret:${scope === 'repo' ? file + ':' : ''}${key}`, { key, file: base(file), project: scope === 'repo' }, `file:${file}#env:${key}`, [[T.FACT.where, file], [T.FACT.name, key], scopeFact(scope === 'repo')])
+    const codex = s.agents.find(a => a.id === 'codex')
+    if (!here && codex?.manualLoaded) add('codex', 'codex', { n: codex.manualLoaded }, 'list:codex/manual', [[T.FACT.skills, T.VALUE.skillsLoaded(codex.total, codex.manualLoaded)], ...(s.codexCheckedAt ? [[T.FACT.checked, T.VALUE.ago(s.codexCheckedAt)]] : [])])
+    const projects = list => new Set(list.map(w => w.repoPath)).size, atRisk = projects(s.worktrees.filter(w => w.onlyHere))
+    if (atRisk && !s.loading.worktrees) add('changes', 'changes', { n: atRisk, here }, 'cat:worktrees', here ? [[T.FACT.folder, s.project.path]] : [[T.FACT.count, T.VALUE.ofTotal(atRisk, projects(s.worktrees))]])
+    if (s.missingClaudeSkills.length) add('claudeMissing', 'claude-missing', { n: s.missingClaudeSkills.length }, 'list:claude-code/missing', [[T.FACT.skills, s.missingClaudeSkills.map(k => k.name).join(', ')]])
+    for (const a of s.apps) if (a.hooks && ['missing', 'checking'].includes(a.state)) add('hook', 'hook:' + a.app, { app: a.app, n: a.hooks, unused: a.wrote.every(h => h.unused) }, 'app:' + a.app, [[T.FACT.status, T.APP_STATE[a.state]], [T.FACT.file, a.wrote[0].file]])
+    if (s.deadProjects.length) add('folders', 'folders', { n: s.deadProjects.length, total: s.codexProjectCount }, 'list:codex/folders', [[T.FACT.file, '~/.codex/config.toml'], [T.FACT.count, T.VALUE.ofTotal(s.deadProjects.length, s.codexProjectCount)]])
+    const off = count(s.plugins, p => !p.enabled)
+    if (off) add('plugins', 'plugins', { n: off }, 'cat:plugins', [[T.FACT.count, T.VALUE.ofTotal(off, s.plugins.length)]])
+    for (const l of s.brokenLinks) add('shortcut', 'shortcut:' + l.path, { name: l.name }, 'file:' + l.path, [[T.FACT.file, l.path], [T.FACT.connects, l.target]])
+    return out.sort((a, b) => T.BADGE_ORDER.indexOf(a.badge) - T.BADGE_ORDER.indexOf(b.badge))
+  }
+
+  const H = text => ({ h: text }), GAP = { gap: true }, NOTE = text => ({ note: text })
+  const row = (id, label, tag = '', badge = null, find = '') => ({ id, label, tag, badge, find }) // find: more words a search may match
+  const grouped = groups => groups.filter(g => g[1].length).flatMap(([title, rows], i) => [...(i ? [GAP] : []), ...(title ? [H(title)] : []), ...rows])
+  const skillRow = k => row('skill:' + k.path, k.name, k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : '')
+  const fileRow = (p, rel = '') => row('file:' + p, base(p), rel)
+  const agentRow = (id, rel) => row('agent:' + id, agentName(id), rel)
+
+  // The script and tool go in a heading, so each row shows only what differs: the moment it runs.
+  function hookGroups(hooks) {
+    const groups = new Map()
+    for (const h of hooks) {
+      const what = { script: T.GROUP.scripts, extension: T.GROUP.extensions, plugin: T.GROUP.plugins }[h.event]
+      const title = T.GROUP.hooks(agentName(h.agent), what || h.script) + (h.scope === 'repo' && scope === 'global' ? `  (${T.SCOPE.here(state.project)})` : '')
+      if (!groups.has(title)) groups.set(title, [])
+      groups.get(title).push(row('hook:' + h.id, what ? h.script : h.event, what ? '' : T.HOOK_MOMENT[h.event] || ''))
+    }
+    return grouped([...groups])
+  }
+
+  const CATS = {
+    agents: s => s.agents.map(a => row('agent:' + a.id, a.name, a.manualLoaded ? T.TAG.loads(a.manualLoaded) : '')),
+    skills: s => grouped([[T.GROUP.autoSkills, s.skills.filter(k => k.mode === 'auto').map(skillRow)], [T.GROUP.manualSkills, s.skills.filter(k => k.mode === 'user').map(skillRow)]]),
+    hooks: s => hookGroups(s.hooks),
+    apps: s => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state])),
+    plugins: s => {
+      const tools = [...new Set(s.plugins.map(p => p.agent))]
+      const pick = (tool, on) => s.plugins.filter(p => p.agent === tool && p.enabled === on).map(p => row('plugin:' + state.plugins.indexOf(p), p.name, pluginTag(p)))
+      return grouped([...tools.map(t => [T.GROUP.pluginsOff(agentName(t)), pick(t, false)]), ...tools.map(t => [T.GROUP.pluginsOn(agentName(t)), pick(t, true)])])
+    },
+    mcp: s => s.mcp.map(m => row('mcp:' + m.id, m.name, m.enabled ? '' : T.TAG.off)),
+    worktrees: s => {
+      const loss = w => w.commits + w.changedFiles, group = { onlyHere: [], synced: [], emptyProjects: [], unknown: [] }
+      for (const w of s.worktrees) group[w.onlyHere ? 'onlyHere' : unchecked(w) ? 'unknown' : w.hasRemote ? 'synced' : 'emptyProjects'].push(w)
+      group.onlyHere.sort((a, b) => a.throwaway - b.throwaway || loss(b) - loss(a)) // most to lose first
+      return grouped(Object.entries(group).map(([k, list]) => [k === 'unknown' && s.loading.worktrees ? T.GROUP.stillChecking : T.GROUP[k], list.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w)))]))
+    },
+    files: s => {
+      const own = s.configFiles.filter(f => f.scope === 'repo'), global = s.configFiles.filter(f => f.scope !== 'repo'), tools = [...new Set(global.map(f => f.agent))]
+      return grouped([[T.SCOPE.here(s.project), own.map(f => row('file:' + f.path, f.path.slice(s.project.path.length + 1)))], ...tools.map(t => [agentName(t), global.filter(f => f.agent === t).map(f => row('file:' + f.path, f.path))])])
+    },
+  }
+
+  // One list over every category. A row stands alone here, so its label says what its group heading says elsewhere.
+  function searchAll(query) {
+    const s = scoped(), q = query.toLowerCase(), hit = text => clean(text).toLowerCase().includes(q) // cleaned first, so a hidden value cannot be guessed by searching
+    const all = [
+      [T.LABEL.attention, findings().map(f => row(f.id, T.FINDINGS[f.key].title(f.data), '', f.badge, f.facts.map(x => x[1]).join(' ')))],
+      ...Object.entries({
+        agents: () => CATS.agents(s),
+        skills: () => s.skills.map(k => ({ ...skillRow(k), find: k.description, why: T.TAG.mentioned })),
+        hooks: () => s.hooks.map(h => row('hook:' + h.id, hookTitle(h), agentName(h.agent), null, `${h.by || ''} ${h.file} ${T.HOOK_MOMENT[h.event] || ''}`)),
+        apps: () => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state], null, a.dirs.join(' '))),
+        plugins: () => s.plugins.map(p => row('plugin:' + state.plugins.indexOf(p), p.name, [agentName(p.agent), p.enabled ? '' : T.TAG.off].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
+        mcp: () => s.mcp.map(m => row('mcp:' + m.id, m.name, agentName(m.agent), null, `${m.target} ${m.file}`)),
+        worktrees: () => s.worktrees.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w), null, `${w.repo} ${w.branch} ${w.path}`)),
+        files: () => s.configFiles.map(f => row('file:' + f.path, f.path, '', null, `${agentName(f.agent)} ${T.fileRole(f.path)}`)),
+      }).map(([c, rows]) => [T.CATEGORY[c].name, rows()]),
+    ]
+    return grouped(all.map(([title, rows]) => {
+      const named = rows.filter(r => hit(`${r.label} ${r.tag}`)), rest = rows.filter(r => !named.includes(r) && hit(r.find))
+      return [title, [...named, ...rest.map(r => (r.why ? { ...r, tag: r.why } : r))]]
+    }))
+  }
+  const itemsOf = rows => rows.filter(r => r.id)
+
+  function parseFile(key) { // path[#jsonKey[:highlightedName]]
+    const m = /^(.*?)(?:#([A-Za-z_]+)(?::(.+))?)?$/.exec(key)
+    return { path: m[1], focus: m[2] || null, mark: m[3] || null }
+  }
+
+  // Everything the UI knows about one id. rows() = what opening it lists; go = where Enter leads when not to itself.
+  function node(id) {
+    const i = id.indexOf(':')
+    const kind = i < 0 ? id : id.slice(0, i), key = i < 0 ? '' : id.slice(i + 1), s = state, F = T.FACT, V = T.VALUE
+    const none = { kind: 'gone', title: T.LABEL.notFound, facts: [], rows: () => [], explain: () => null }
+    switch (kind) {
+      case 'top': {
+        return { kind, title: scope === 'repo' ? `${T.APP_NAME}  ·  ${T.SCOPE.here(s.project)}` : T.APP_NAME, facts: [], explain: () => null, rows: () => {
+          const here = scope === 'repo', part = scoped(), fs_ = findings(), out = [H(T.LABEL.attention)]
+          fs_.forEach((f, n) => { if (n && fs_[n - 1].badge === 'security' && f.badge !== 'security') out.push(GAP); out.push(row(f.id, T.FINDINGS[f.key].title(f.data), '', f.badge)) })
+          if (!fs_.length) out.push(NOTE(here ? T.SCOPE.allClear : T.LABEL.allClear))
+          if (here) {} // whether Codex was asked is about the whole Mac
+          else if (s.codexFailed) out.push(NOTE(T.LABEL.codexFailed))
+          else if (!s.agents.find(a => a.id === 'codex').checked && !s.loading.codex) out.push(NOTE(T.LABEL.codexUnchecked))
+          return [...out, GAP, H(T.LABEL.browse), ...Object.keys(T.CATEGORY).map(c => {
+            const n = itemsOf(CATS[c](part)).length
+            return row('cat:' + c, T.CATEGORY[c].name, c === 'worktrees' && s.loading.worktrees && !s.worktrees.length ? V.counting : here && !n ? (c === 'worktrees' ? T.SCOPE.noFolders : T.SCOPE.globalOnly) : String(n))
+          })]
+        } }
+      }
+      case 'find': {
+        const f = findings().find(x => x.id === id)
+        return f ? { kind, title: T.FINDINGS[f.key].title(f.data), badge: f.badge, facts: f.facts, go: f.target, rows: () => [], explain: () => T.FINDINGS[f.key].explain(f.data) } : none
+      }
+      case 'cat': return { kind, title: T.CATEGORY[key].name, line: T.CATEGORY[key].line, facts: [], rows: () => { const rows = CATS[key](scoped()); return rows.length || scope === 'global' ? rows : [NOTE(T.SCOPE.emptyPage)] }, explain: () => T.explain(id) }
+      case 'agent': {
+        const a = s.agents.find(x => x.id === key)
+        if (!a) return none
+        const codex = key === 'codex', part = scoped(), hooks = count(part.hooks, h => h.agent === key), manual = count(part.skills, k => k.mode === 'user' && k.loaded[key]), loads = count(part.skills, k => k.loaded[key])
+        return { kind, title: a.name, facts: [[F.skills, a.checked ? V.skillsLoaded(a.total, a.manualLoaded) : codex ? V.notCheckedCodex : V.notChecked], [F.hooks, String(hooks || V.none)], ...(codex && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
+          explain: () => T.explain('agent', { name: a.name, codex, checked: a.checked, total: a.total, manual: a.manualLoaded }),
+          rows: () => [...(manual ? [row(`list:${key}/manual`, T.LISTS.toolManual, String(manual))] : []), ...(a.checked && (loads || scope === 'global') ? [row(`list:${key}/skills`, T.LISTS.toolSkills, String(loads))] : []),
+            ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length))] : []),
+            ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length))] : []), ...part.configFiles.filter(f => f.agent === key).map(f => fileRow(f.path))] }
+      }
+      case 'list': {
+        const [tool, which] = key.split('/'), s = scoped()
+        const rows = { missing: () => s.missingClaudeSkills.map(skillRow), manual: () => s.skills.filter(k => k.mode === 'user' && k.loaded[tool]).map(skillRow), skills: () => s.skills.filter(k => k.loaded[tool]).map(skillRow),
+          hooks: () => hookGroups(s.hooks.filter(h => h.agent === tool)), folders: () => s.deadProjects.map(p => row('folder:' + p, p)) }[which]
+        const title = { missing: T.LISTS.claudeMissing, manual: tool === 'codex' ? T.LISTS.codexManual : T.LISTS.toolManual, skills: T.LISTS.toolSkills, hooks: T.LISTS.toolHooks, folders: T.LISTS.deletedFolders }[which]
+        return { kind, title, facts: [[F.tool, agentName(tool)], [F.count, String(itemsOf(rows()).length)]], rows, explain: () => which === 'folders' ? T.explain('folder') : T.explain('list:' + which, { tool: agentName(tool) }) }
+      }
+      case 'skill': {
+        const k = s.skills.find(x => x.path === key)
+        if (!k) return none
+        const missing = s.missingClaudeSkills.includes(k), works = reach(k)
+        const from = (V.origin[k.source.kind] || V.origin.unknown)(k.source.ref)
+        return { kind, title: k.name, text: k.description, facts: [...works.map(([st, ids], n) => [n ? '' : F.works, V.reach(ids.map(agentName).join(', '), T.REACH[st])]), [F.starts, k.mode === 'user' ? V.manual : V.auto], ...(k.uses == null ? [] : [[F.used, V.times(k.uses, k.lastUsedAt)]]), scopeFact(k.scope === 'repo'), [F.source, from], [F.added, k.created], [F.folder, k.path]],
+          explain: () => T.explain('skill', { manual: k.mode === 'user', codex: !!k.loaded.codex, missing, off: !!k.disabledIn['claude-code'] }),
+          rows: () => [fileRow(k.skillFile, T.REL.instructions), ...works.flatMap(([st, ids]) => ids.map(a => agentRow(a, T.REACH[st]))), ...(k.source.record ? [fileRow(k.source.record, T.REL.record)] : [])] }
+      }
+      case 'hook': {
+        const h = s.hooks.find(x => x.id === key)
+        if (!h) return none
+        const app = s.apps.find(a => a.app === h.by), tool = agentName(h.agent), moment = T.hookMoment(h.event, tool, h.unused)
+        return { kind, title: hookTitle(h), facts: [[F.runs, moment || h.event], [F.tool, tool], ...(h.by ? [[F.addedBy, h.by]] : []), scopeFact(h.scope === 'repo'), [F.file, h.file]],
+          explain: () => T.explain('hook', { event: h.event, tool, script: h.script, moment, by: h.by, unused: h.unused, appGone: app?.state === 'missing' }),
+          rows: () => [fileRow(h.file, h.event in T.HOOK_MOMENT ? T.REL.settings : T.REL.script), ...(app ? [row('app:' + app.app, app.app, T.REL.addedIt)] : []), agentRow(h.agent, T.REL.runsIt)] }
+      }
+      case 'app': {
+        const a = scoped().apps.find(x => x.app === key) || s.apps.find(x => x.app === key)
+        if (!a) return none
+        return { kind, title: a.app, facts: [[F.status, T.APP_STATE[a.state]], [F.hooks, String(a.hooks || V.none)], ...(a.dirs.length ? a.dirs : [V.noFolders]).map((d, n) => [n ? '' : F.folder, d])],
+          explain: () => T.explain('app', { app: a.app, state: a.state, hooks: a.hooks, folders: a.dirs.length }), rows: () => hookGroups(a.wrote) }
+      }
+      case 'plugin': {
+        const p = s.plugins[Number(key)]
+        if (!p) return none
+        return { kind, title: p.name, facts: [[F.status, p.enabled ? V.on : V.off], [F.tool, agentName(p.agent)], ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : [scopeFact(p.scope === 'repo')])],
+          explain: () => T.explain('plugin', { name: p.name, tool: agentName(p.agent), toolId: p.agent, enabled: p.enabled }), rows: () => [fileRow(p.configFile, T.REL.settings), agentRow(p.agent, T.REL.usesIt)] }
+      }
+      case 'mcp': {
+        const m = s.mcp.find(x => x.id === key)
+        if (!m) return none
+        return { kind, title: m.name, facts: [[F.status, m.enabled ? V.on : V.off], [F.tool, agentName(m.agent)], [F.connects, m.target], scopeFact(m.scope === 'repo'), ...(m.envKeys.length ? [[F.settings, m.envKeys.join(', ')]] : [])],
+          explain: () => T.explain('mcp', { name: m.name, tool: agentName(m.agent), toolId: m.agent, web: m.transport === 'http', enabled: m.enabled }), rows: () => [row(`file:${m.file}${m.file.endsWith('.json') ? '#mcpServers' : ''}`, base(m.file), T.REL.settings), agentRow(m.agent, T.REL.usesIt)] }
+      }
+      case 'wt': {
+        const w = s.worktrees.find(x => x.path === key)
+        if (!w) return none
+        return { kind, title: worktreeLabel(w), facts: [[F.folder, w.path], [F.branch, w.branch], ...(!w.exists ? [[F.status, T.TAG.missingFolder]] : unchecked(w) && s.loading.worktrees ? [[F.online, V.counting]] : [[F.online, V.online(w.hasRemote, w.commits, w.otherCommits)], [F.edits, V.filesChanged(w.changedFiles)], ...(w.lastTouchedMs ? [[F.lastEdit, V.age(w.lastTouchedMs)]] : [])]), ...(w.isMain ? [] : [[F.copyOf, w.repoPath]])],
+          explain: () => T.explain('worktree', { isMain: w.isMain, changed: w.changedFiles, commits: w.commits, other: w.otherCommits, hasRemote: w.hasRemote, unknown: unchecked(w) }),
+          rows: () => s.worktrees.filter(x => x.repoPath === w.repoPath && x.path !== w.path).map(x => row('wt:' + x.path, worktreeLabel(x), x.isMain ? T.REL.mainFolder : '')) }
+      }
+      case 'folder': return { kind, title: key, facts: [[F.file, '~/.codex/config.toml']], go: 'file:~/.codex/config.toml', rows: () => [], explain: () => T.explain('folder') }
+      case 'file': {
+        const f = parseFile(key), skill = f.path.endsWith('/SKILL.md')
+        return { kind, title: base(f.path), line: T.fileRole(f.path), facts: [[F.file, f.path], scopeFact(fileInRepo(f.path))], file: f, rows: () => [],
+          explain: () => T.explain('file', { role: T.fileRole(f.path), skill, secret: s.secretKeys.some(k => k.file === f.path), open: leaf() }) }
+      }
+    }
+    return none
+  }
+
+  const previews = new Map()
+  function preview(id) { // lazy + cached; ALWAYS through the redaction gate
+    if (!previews.has(id)) { const { path, focus } = node(id).file; previews.set(id, safeReadPreview(path, { maxLines: 400, jsonFocusKey: focus })) }
+    return previews.get(id)
+  }
+
+  // ---- navigation state ----
+  const stack = [{ id: 'top', sel: null, filter: '', scroll: 0 }]
+  let typing = false, explaining = false
+  const top = () => stack[stack.length - 1]
+  const leaf = () => top().id.startsWith('file:')
+  const listFrame = () => leaf() ? stack[stack.length - 2] : top()
+  function rowsOf(fr) {
+    if (fr.filter && fr.id === 'top') { const found = searchAll(fr.filter); return found.length ? found : [NOTE(T.LABEL.noMatch(fr.filter))] }
+    const rows = node(fr.id).rows()
+    if (!fr.filter) return rows
+    const q = fr.filter.toLowerCase(), out = []
+    let head = null
+    for (const r of rows) {
+      if (r.h) head = r
+      else if (r.id && clean(`${r.label} ${r.tag}`).toLowerCase().includes(q)) { if (head) { if (out.length) out.push(GAP); out.push(head); head = null } out.push(r) }
+    }
+    return out.length ? out : [NOTE(T.LABEL.noMatch(fr.filter))]
+  }
+  function view() {
+    const fr = listFrame(), rows = rowsOf(fr), items = itemsOf(rows)
+    const at = items.findIndex(r => r.id === fr.sel)
+    fr.sel = items[Math.max(0, at)]?.id ?? null // tracked by id: background loading reorders rows under the cursor
+    return { fr, rows, items, at: Math.max(0, at), sel: fr.sel, target: leaf() ? top().id : fr.sel || fr.id }
+  }
+
+  // ---- rendering ----
+  const ink = code => color ? `\x1b[${code}m` : ''
+  const REV = '\x1b[7m', BOLD = '\x1b[1m', DIM = '\x1b[2m', PLAIN = '\x1b[22m', CYAN = ink(36), NO_INK = ink(39)
+  const COLOR = { red: ink(31) + BOLD, yellow: ink(33), cyan: CYAN }
+  const BADGE_W = 10
+  const size = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
+  const line = (t = '', s = '') => ({ t, s })
+
+  function factLines(facts, w) {
+    const col = Math.max(...facts.map(f => sw(f[0])), 0) + 3
+    return facts.flatMap(([k, v]) => wrap(clean(v), Math.max(10, w - col)).map((l, i) => line(`${DIM}${(i ? '' : k).padEnd(col)}${PLAIN}${l}`)))
+  }
+  let lastSummary = null
+  function glance(id, w, { title = true } = {}) { // Layer 0 for one item
+    const n = node(id), out = []
+    if (title) {
+      if (n.badge) out.push(line(T.BADGE[n.badge].text, COLOR[T.BADGE[n.badge].color]))
+      for (const l of wrap(clean(n.title), w)) out.push(line(l, BOLD))
+    }
+    if (n.line) out.push(line(n.line))
+    if (n.text) { const sum = summarize(clean(n.text), w, 4); lastSummary = { full: clean(n.text), lines: sum, w }; out.push(...sum.map(l => line(l))) }
+    if (n.facts.length) { if (out.length) out.push(line()); out.push(...factLines(n.facts, w)) }
+    return out
+  }
+  function explainLines(id, w) { // Layer 1
+    const e = node(id).explain()
+    if (!e) return []
+    const col = w >= 60 ? 18 : 0, tw = Math.min(w - col, 84), out = []
+    for (const k of ['means', 'matters', 'todo', 'hint']) {
+      if (!e[k]) continue
+      if (out.length && k !== 'hint') out.push(line())
+      const head = T.EXPLAIN_HEADINGS[k], body = wrap(clean(e[k]), tw), mark = k === 'hint' ? DIM : BOLD
+      if (!col) out.push(line(head, mark))
+      body.forEach((l, i) => out.push(line(col ? `${mark}${(i ? '' : head).padEnd(col)}${PLAIN}${l}` : l)))
+    }
+    return out
+  }
+  function listLines(v, w, h, inlineAt) { // list pane, windowed so the selection (and its inline block) stays visible
+    const out = [], n = node(v.fr.id)
+    if (!['top', 'cat', 'list'].includes(n.kind)) {
+      out.push(...glance(v.fr.id, w), line())
+      if (v.items.length && !v.rows[0].h) out.push({ ...line(T.LABEL.related, CYAN + BOLD), heading: true })
+    }
+    const tagged = v.items.filter(r => r.tag)
+    const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(r => sw(clean(r.label)))), Math.max(12, w - 5 - Math.max(...tagged.map(r => sw(clean(r.tag)))))) + 3 : 0
+    let a = 0, b = 0, blockH = 0, afterBlock = false
+    for (const r of v.rows) {
+      if (r.gap) { if (afterBlock) blockH--; else out.push(line()); afterBlock = false; continue } // the block already ends in a blank
+      afterBlock = false
+      if (r.h) out.push({ ...line(clean(r.h), CYAN + BOLD), heading: true })
+      else if (r.note) out.push(line('  ' + clean(r.note), DIM))
+      else {
+        const sel = r.id === v.sel, label = clean(r.label)
+        if (sel) a = out.length
+        out.push({ item: r, sel, t: r.tag ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
+        if (sel && inlineAt) { out.push(line(), ...inlineAt.map(l => ({ ...l, indent: 4 })), line()); blockH = inlineAt.length + 2; afterBlock = true }
+        if (sel) b = out.length
+      }
+    }
+    if (!v.rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
+    // Scroll as if Explain were closed, then only as far as needed to show the block: the list moves as little as possible.
+    let start = Math.max(0, Math.min(a - Math.floor(h / 2), out.length - blockH - h))
+    start = Math.min(a, Math.max(start, b - h))
+    if (v.at === 0 && b <= h) start = 0 // a page opens on its title and facts
+    const shown = out.slice(start, start + h)
+    if (!leaf()) page = Math.max(1, count(shown, l => l.item) - 1)
+    if (shown.at(-1)?.heading) shown.pop() // a heading with none of its rows on screen says nothing
+    return shown
+  }
+  function previewLines(w, h) { // Layer 2
+    const t = top(), p = preview(t.id), { file } = node(t.id)
+    const notes = [file.path, `${T.FACT.scope}: ${T.SCOPE.fact(fileInRepo(file.path), state.project)}`, [file.focus ? T.PREVIEW.part(file.focus) : '', p.ok && !p.blocked ? (p.redactedCount ? T.PREVIEW.hidden(p.redactedCount) : T.PREVIEW.nothingHidden) : '', p.truncated ? T.PREVIEW.short(p.lines.length) : ''].filter(Boolean).join(' ')]
+    const out = [line(clean(base(file.path)), BOLD), ...notes.filter(Boolean).flatMap(x => wrap(clean(x), w)).map(l => line(l, DIM)), line()]
+    if (!p.ok) return [...out, line(T.PREVIEW.missing, DIM)]
+    if (t.wrapW !== w) {
+      t.wrapW = w
+      t.vis = p.lines.flatMap((l, i) => wrap(plain(l), w - 6).map((x, j) => ({ x, n: j ? 0 : i + 1, at: i + 1, mark: !!file.mark && l.includes(`"${file.mark}"`) })))
+      if (t.srcLine) t.scroll = Math.max(0, t.vis.findIndex(l => l.at === t.srcLine))
+    }
+    const room = Math.max(1, h - out.length)
+    page = Math.max(1, room - 1)
+    if (t.scroll == null) { const m = t.vis.findIndex(l => l.mark); t.scroll = m >= room ? m - Math.floor(room / 2) : 0 }
+    t.scroll = Math.max(0, Math.min(t.scroll, t.vis.length - room))
+    t.srcLine = t.vis[t.scroll]?.at || 1
+    for (const l of t.vis.slice(t.scroll, t.scroll + room)) out.push(line(`${l.mark ? CYAN + BOLD : DIM}${(l.n ? (l.mark ? '> ' : '') + l.n : '').padStart(4)}${PLAIN}${NO_INK}  ${l.mark ? BOLD : ''}${l.x}`))
+    return out
+  }
+
+  let frameNo = 0, forceClear = false, page = 10 // page = how far PageUp and PageDown go: what the last frame could show
+  function footer(v, cols, wide) {
+    const items = v.items.length > 0
+    const keys = typing ? ['typing', 'done', 'clear']
+      : [leaf() ? 'scroll' : items ? 'move' : null, !leaf() && items ? 'open' : null,
+        !explaining && !leaf() && v.fr.filter ? 'clearSearch' : stack.length > 1 ? (explaining ? 'backOnly' : 'back') : null, // each key is named once
+        explaining ? 'close' : 'explain', leaf() || v.fr.filter ? null : 'search', scope === 'repo' ? 'scopeAll' : state.project.inRepo ? 'scopeProject' : 'scopeFolder', 'refresh', 'quit'].filter(Boolean)
+    const gap = wide ? '    ' : '  '
+    const text = () => keys.map(k => T.FOOTER[k][wide ? 1 : 0]).join(gap)
+    const tab = ['scopeAll', 'scopeProject', 'scopeFolder']
+    for (const k of stack.length > 1 ? [...tab, 'refresh', 'search', 'move', 'scroll'] : ['refresh', 'search', 'move', ...tab]) if (sw(text()) > cols - 4 && keys.includes(k)) keys.splice(keys.indexOf(k), 1)
+    return text()
+  }
+  function buildSegments() { // [{ row, x, w, t, s, bar }]
+    const { cols, rows } = size(), wide = cols >= WIDE_MIN_COLS, v = view()
+    const segs = [], put = (r, x, w, l) => {
+      if (r < 0 || r >= rows || w <= 0 || !l) return
+      if (l.item) {
+        const badge = l.item.badge ? T.BADGE[l.item.badge] : null, bx = x + 2 + (badge ? BADGE_W : 0)
+        if (l.sel) segs.push({ row: r, x, w: 2, t: '> ', s: CYAN + BOLD })
+        if (badge) segs.push({ row: r, x: x + 2, w: BADGE_W, t: badge.text, s: COLOR[badge.color] })
+        segs.push({ row: r, x: bx, w: w - (bx - x), t: l.t, s: l.sel && !leaf() ? REV : l.sel ? BOLD : '', bar: l.sel && !leaf() })
+      } else if (l.t || l.s) segs.push({ row: r, x: x + (l.indent || 0), w: w - (l.indent || 0), t: l.t, s: l.s })
+    }
+    lastSummary = null
+    const M = 2, top0 = rows >= 30 ? 1 : 0, searching = typing || !!v.fr.filter, bodyTop = top0 + (searching ? 3 : 2), h = Math.max(1, rows - bodyTop - 2), full = cols - M * 2
+    // title row
+    const pending = state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
+    let div = null, fits = true
+    if (wide) {
+      const listW = Math.max(52, Math.min(68, Math.floor(cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
+      div = M + listW + 3
+      const rx = div + 4, rw = cols - rx - M
+      listLines(v, listW, h, null).forEach((l, i) => put(bodyTop + i, M, listW, l))
+      for (let i = 0; i < h; i++) segs.push({ row: bodyTop + i, x: div, w: 2, t: '│', s: DIM })
+      let right = []
+      if (explaining) {
+        const n = node(v.target), head = []
+        if (n.badge) head.push(line(T.BADGE[n.badge].text, COLOR[T.BADGE[n.badge].color]))
+        right = [...head, line(clean(n.title), BOLD), line(), ...explainLines(v.target, rw), line()]
+        fits = right.length <= h
+      }
+      const rest = Math.max(0, h - right.length)
+      if (leaf()) right.push(...previewLines(rw, rest))
+      else if (v.sel) {
+        const facts = glance(v.sel, rw, { title: !right.length })
+        if (right.length && facts.length) right.push(line(node(v.sel).kind === 'skill' ? T.LABEL.aboutSkill : T.LABEL.about, CYAN + BOLD))
+        right.push(...facts)
+      }
+      right.slice(0, h).forEach((l, i) => put(bodyTop + i, rx, rw, l))
+    } else if (leaf()) {
+      const block = explaining ? [...explainLines(v.target, full), line()] : []
+      fits = block.length < h
+      ;[...block, ...previewLines(full, h - block.length)].slice(0, h).forEach((l, i) => put(bodyTop + i, M, full, l))
+    } else {
+      const inline = explaining ? explainLines(v.target, full - 4) : null
+      fits = !inline || inline.length + 3 <= h
+      const noRows = inline && !v.sel
+      const ls = noRows ? [...inline, line(), ...listLines(v, full, h)].slice(0, h) : listLines(v, full, h, inline)
+      ls.forEach((l, i) => put(bodyTop + i, M, full, l))
+    }
+    let where = ''
+    if (leaf()) { const p = preview(top().id); where = p.ok && !p.blocked ? T.PREVIEW.position(top().srcLine || 1, p.totalLines) : '' }
+    else if (v.fr.id !== 'top' && !v.fr.filter && v.items.length > 1) where = T.LABEL.position(v.at + 1, v.items.length)
+    const right = pending || where, rw2 = right ? sw(right) : 0
+    const names = stack.map(f => clean(node(f.id).title)), room = full - (rw2 ? rw2 + 2 : 0)
+    let crumbs = names.join(' > ')
+    const first = scope === 'repo' ? clean(T.SCOPE.here(state.project)) : '' // the scope stays in view however deep the page is
+    while (names.length > 1 && sw(crumbs) > room) { names.shift(); crumbs = [first, ELL, ...names].filter(Boolean).join(' > ') } // drop whole steps, never half a word
+    segs.push({ row: top0, x: M, w: room, t: crumbs, s: CYAN })
+    if (rw2) segs.push({ row: top0, x: cols - M - rw2, w: rw2, t: right, s: DIM })
+    if (searching) {
+      const found = v.fr.filter && v.fr.id === 'top' ? T.LABEL.found(v.items.length) : v.fr.filter ? T.LABEL.matches(v.items.length, itemsOf(node(v.fr.id).rows()).length) : '', fw = sw(found)
+      if (fw) segs.push({ row: top0 + 1, x: cols - M - fw, w: fw, t: found, s: DIM })
+      segs.push({ row: top0 + 1, x: M, w: full - (fw ? fw + 2 : 0), t: `${v.fr.id === 'top' ? T.LABEL.searchAll : T.LABEL.search}: ${plain(v.fr.filter)}${typing ? '_' : ''}`, s: CYAN + BOLD })
+    }
+    segs.push({ row: rows - 1, x: M, w: full, t: footer(v, cols, wide), s: DIM })
+    return { segs, info: { scope, frame: v.fr.id, page: top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, bodyTop, bodyEnd: bodyTop + h, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
+  }
+  function render() {
+    const { rows } = size(), { segs, info } = buildSegments()
+    let out = '\x1b[?2026h' // synchronized update: one atomic frame
+    if (forceClear) { out += '\x1b[2J'; forceClear = false }
+    for (let r = 0; r < rows; r++) out += `\x1b[${r + 1};1H\x1b[2K`
+    for (const sg of segs) { // every segment is re-anchored, so a width disagreement can never shift its neighbour
+      const at = `\x1b[${sg.row + 1};${sg.x + 1}H`
+      if (sg.bar) out += `${at}${sg.s}${' '.repeat(sg.w)}` // full-width bar first; text may be narrower than its budget
+      out += `${at}${sg.s}${sg.bar ? fit(sg.t, sg.w) : fit(sg.t, sg.w).trimEnd()}\x1b[0m`
+    }
+    process.stdout.write(out + '\x1b[?2026l')
+    if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, ...info }) + '\n') } catch {}
+  }
+
+  // ---- input ----
+  function move(d) {
+    if (leaf()) { top().scroll = Math.max(0, (top().scroll || 0) + d); return }
+    const v = view()
+    if (v.items.length) v.fr.sel = v.items[Math.max(0, Math.min(v.at + d, v.items.length - 1))].id
+  }
+  function open() {
+    const v = view()
+    if (leaf() || !v.sel) return
+    const id = node(v.sel).go || v.sel
+    if (node(id).kind === 'gone') return
+    explaining = false
+    stack.push({ id, sel: null, filter: '', scroll: null })
+  }
+  function escape() { // Esc undoes the latest thing: Explain, then the search, then the page
+    if (explaining) explaining = false
+    else if (!leaf() && top().filter) top().filter = ''
+    else if (stack.length > 1) stack.pop()
+  }
+  function switchScope() { // always lands on the top screen of the other scope, with nothing left over
+    scope = scope === 'repo' ? 'global' : 'repo'
+    stack.splice(0, stack.length, { id: 'top', sel: null, filter: '', scroll: 0 })
+    typing = explaining = false
+  }
+  function back() { // Left always leaves the page, as the footer says
+    explaining = false
+    if (stack.length > 1) stack.pop()
+    else top().filter = ''
+  }
+  let stopLoading = () => {}
+  function refresh() {
+    if (state.loading.codex) return
+    stopLoading()
+    const old = state
+    state = loadPhase1()
+    state.worktrees = old.worktrees // keep showing what we have until the new answers arrive
+    for (const a of state.apps) if (a.state === 'checking') a.state = old.apps.find(x => x.app === a.app)?.state || a.state
+    previews.clear()
+    for (const f of stack) f.wrapW = null
+    stopLoading = startPhase2(state, render, { runCodex: true })
+  }
+  const KEYS = { '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', '[5~': 'pageUp', '[6~': 'pageDown' }
+  function handle(k) {
+    if (k === '\x03') quit(130)
+    const nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
+    if (k === '\t') return switchScope()
+    if (typing) {
+      const fr = top(), before = fr.filter
+      if (k === '\r' || nav && nav !== 'left' && nav !== 'right') typing = false
+      else if (k === '\x1b') { typing = false; fr.filter = '' }
+      else if (k === '\x7f') fr.filter = [...seg.segment(fr.filter)].slice(0, -1).map(x => x.segment).join('')
+      else if (!k.startsWith('\x1b') && k >= ' ') fr.filter += k
+      if (fr.id === 'top' && fr.filter !== before) fr.sel = null // the best match, not whatever was selected before
+      if (!nav) return
+    }
+    if (nav === 'up') return move(-1)
+    if (nav === 'down') return move(1)
+    if (nav === 'pageUp') return move(-page)
+    if (nav === 'pageDown') return move(page)
+    if (nav === 'right' || k === '\r') return open()
+    if (nav === 'left') return back()
+    if (k === '\x1b' || k === '\x7f') return escape()
+    if (k === ' ') { explaining = !explaining; return }
+    if (k === '/' && !leaf()) { typing = true; explaining = false; return }
+    if (k === 'r') return refresh()
+    if (k === 'q') quit(0)
+  }
+  function onData(s) {
+    while (s.length) {
+      let k
+      if (s[0] === '\x1b') { const m = /^\x1b(\[[0-9;]*[A-Za-z~]|O[A-Z])/.exec(s); k = m ? m[0] : '\x1b' } else k = String.fromCodePoint(s.codePointAt(0))
+      s = s.slice(k.length)
+      handle(k)
+    }
+    render()
+  }
+
+  // ---- terminal lifecycle ----
+  let restored = true // until the alternate screen is entered
+  function cleanup() {
+    if (restored) return
+    restored = true
+    try { process.stdin.setRawMode(false) } catch {}
+    try { process.stdout.write('\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l') } catch {}
+  }
+  function quit(code) { cleanup(); process.exit(code) }
+  process.on('exit', cleanup)
+  for (const [sig, n] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) process.on(sig, () => quit(128 + n))
+  const crash = e => { cleanup(); console.error(T.LABEL.crashed, String(e?.stack || e).split('\n').map(redactInline).join('\n')); process.exit(1) }
+  process.on('uncaughtException', crash)
+  process.on('unhandledRejection', crash)
+
+  restored = false
+  process.stdin.setRawMode(true)
+  process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J')
+  process.stdin.setEncoding('utf8') // keeps characters split across reads whole
+  process.stdin.on('data', onData)
+  process.stdout.on('resize', () => { forceClear = true; render() })
+  render() // first interactive frame: file reads only
+  stopLoading = startPhase2(state, render)
+  if (process.env.AGENTMAP_TUI_SIMULATE_CRASH === '1') setTimeout(() => { throw new Error('simulated crash after first render') }, 60)
+}
