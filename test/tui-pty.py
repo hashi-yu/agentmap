@@ -275,7 +275,7 @@ class App:
     def wait(self, pred=lambda: True, timeout=20, what='a frame'):
         end = time.perf_counter() + timeout
         while time.perf_counter() < end:
-            if self.st and self.P.frames == self.st['f'] and pred():  # the simulator has drawn exactly what the app reports
+            if self.st and self.P.fid == self.P.frames == self.st['f'] and pred():  # the simulator has drawn exactly what the app reports, and is not halfway into the next frame
                 return self
             if self.p.poll() is not None and not self.pump(0.02):
                 break
@@ -1169,6 +1169,222 @@ def linked_skills(cols, rows):
     return out, {}, {}
 
 
+def contents(root):
+    """What is in every file and link, and its mode. Unlike fingerprint(), equal again after a change was undone."""
+    return {p: (oct(os.lstat(p).st_mode), os.readlink(p) if os.path.islink(p) else None if os.path.isdir(p) else open(p, 'rb').read()) for d, dirs, files in os.walk(root) for p in (os.path.join(d, n) for n in dirs + files)}
+
+
+def changes(cols, rows):
+    """f previews a fix, Enter or y applies it, u undoes it. Nothing else ever writes."""
+    tag, out = f'changes {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-changes-{cols}'))
+    at = lambda rel: os.path.join(home, rel)
+    write(at('.codex/takt-notify.sh'), f'#!/bin/sh\nexport TAKT_TOKEN={secrets["script export"]}\n', 0o755)  # its app was removed
+    takt = glob.glob('/Applications/*[tT]akt*') or subprocess.run(['pgrep', '-f', r'/\.takt/'], capture_output=True).stdout
+    backups = at('.agentmap-backups')
+    session = lambda: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app'))
+    head = lambda: a.text().split('Browse')[0]
+    seen = []
+
+    def do(*ks):  # each change starts loading again, so let that settle: its frames must not be taken for the answer to a key
+        for k in ks:
+            a.ready().key(k)
+        return a
+
+    def end(name):
+        code = a.finish()
+        ok(f'{name}: exits 0', code == 0)
+        out.update(a.verdicts(f'{tag}, {name}'))
+        seen.extend(t for t, (page, _) in a.screens.items() if page.startswith('change:'))
+
+    def page_of(*path):  # from the top screen down to one row
+        while a.st['page'] != 'top' or a.st['filter'] or a.st['explain']:
+            do(ESC)
+        for i, step in enumerate(path):
+            a.ready().goto(step, UP)
+            i < len(path) - 1 and a.key(ENTER)
+
+    # what to select, what the preview says, what is true on disk once it is applied, what the first screen says then
+    settings, config, skills = at('.claude/settings.json'), at('.codex/config.toml'), at('.claude/skills')
+    linked = lambda n: os.path.islink(f'{skills}/{n}') and os.path.samefile(f'{skills}/{n}', at(f'.agents/skills/{n}'))
+    off = lambda: json.loads(read(settings))['enabledPlugins']
+    gone = lambda text: lambda t: text not in t
+    TARGETS = [
+        ('missing skill shortcuts', ['find:claude-missing'], ['Add 2 shortcuts for Claude Code', '~/.claude/skills/demo', '~/.claude/skills/manual-0'], lambda: linked('demo') and linked('manual-0') and not os.path.lexists(f'{skills}/manual-2') and not os.path.lexists(at('.gemini/config/skills')), gone("Claude Code can't see"), False),
+        ('one missing skill shortcut', ['cat:skills', 'skill:~/.agents/skills/demo'], ['Add 1 shortcut for Claude Code', '~/.claude/skills/demo'], lambda: linked('demo') and not os.path.lexists(f'{skills}/manual-0'), lambda t: "Claude Code can't see 1 skill" in t, False),
+        ('deleted Codex folders', ['find:folders'], ['Remove 2 deleted folders from Codex config', '/no/such/folder/one', '/no/such/folder/two', '~/.codex/config.toml'], lambda: '/no/such' not in read(config) and 'enabled = false' in read(config) and secrets['toml args'] in read(config), gone('deleted folder'), True),
+        ('one deleted Codex folder', ['cat:agents', 'agent:codex', 'list:codex/folders', 'folder:/no/such/folder/two'], ['Remove 1 deleted folder from Codex config', '/no/such/folder/two'], lambda: 'folder/two' not in read(config) and 'folder/one' in read(config), lambda t: '1 deleted folder in' in t, True),
+        ('disabled plugin', ['find:plugins'], ['Remove 1 disabled plugin from settings', 'offplugin@market', '1 other item here cannot be fixed'], lambda: off() == {'onplugin@market': True} and json.loads(read(settings))['env']['OPENCODE_API_KEY'] == secrets['settings env key'], lambda t: '1 disabled plugin still' in t, True),
+        ('broken shortcut', ['find:shortcut'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost', 'Claude Code, opencode'], lambda: not os.path.lexists(f'{skills}/ghost'), gone('Skill shortcut points'), False),
+        ('leftover script', ['cat:hooks', 'hook:codex:script:plain.sh'], ['Delete 1 leftover script', '~/.codex/plain.sh', 'No Codex setting uses this'], lambda: not os.path.exists(at('.codex/plain.sh')) and os.path.exists(at('.codex/herdr-helper.sh')), lambda t: True, True),
+    ] + ([] if takt else [('hook of a removed app', ['find:hook:takt'], ['Delete 1 leftover script', '~/.codex/takt-notify.sh'], lambda: not os.path.exists(at('.codex/takt-notify.sh')), gone('(takt)'), True)])
+    if takt:
+        out[f'{tag}: SKIP hook of a removed app (takt is on this Mac)'] = None
+
+    before, calls = fingerprint(home), codex_calls()
+    with session() as a:
+        a.ready()
+        for name, path, words, *_, private in TARGETS:
+            page_of(*path)
+            was = a.text()
+            ok(f'{name}: the footer offers f', ' f fix' in was or 'f preview fix' in was, was)
+            a.key(b'f'); t = a.pane(); shown = a.text()
+            ok(f'{name}: f says what would change', a.st['page'] == 'change:preview' and a.st['fits'] and 'Nothing has changed yet' in t and all(w in t for w in words) and 'Undo copy ~/.agentmap-backups' in t, a.text())
+            ok(f'{name}: it asks, and names both answers', 'Press Enter or y to apply. Press Esc to cancel.' in t and re.search(r'Enter or y apply +Esc cancel', a.P.row_text(rows - 1)), a.text())
+            ok(f'{name}: it warns about private values only when there are some', ('holds private values' in t) == private, t)
+            a.type('jkhlgGbv123?furn/').keys(SPACE, TAB, RIGHT, UP, DOWN)
+            ok(f'{name}: no other key does anything', a.text() == shown)
+            for close in (ESC, LEFT, BKSP):
+                a.key(close); back = a.text() == was; a.key(b'f')
+                ok(f'{name}: {close!r} cancels, back to the same screen', back and a.text() == shown, was)
+            a.key(ESC)
+        page_of('find:folders'); a.key(b'f\r')
+        ok('Enter that arrives together with f, before the preview was seen, applies nothing', a.st['page'] == 'change:preview'); a.key(ESC)
+        a.key(SPACE); ok('Explain says what f does', a.explained() and 'or f to preview removing them. Nothing changes until you confirm.' in a.pane(), a.pane()); was = a.text()
+        a.keys(b'f', ESC); ok('cancelling leaves Explain open', a.text() == was); a.key(ESC)
+        for sel in ('find:secret', 'find:codex', 'find:changes', 'find:hook:Acme Helper', 'cat:skills'):
+            page_of(sel); was = a.text(); a.type('fyu')
+            ok(f'f, y and u do nothing on {sel}', a.text() == was and ' f fix' not in was and 'preview fix' not in was)
+        page_of('cat:files', 'file:~/.codex/config.toml'); a.key(ENTER); was = a.text(); a.type('fyu')
+        ok('f, y and u do nothing inside a file', a.text() == was); a.keys(ESC, ESC)
+        a.type('/fuy'); ok('f, u and y are letters while searching', a.st['filter'] == 'fuy' and a.st['typing'], a.text()); a.key(ESC)
+        ok('previews and cancelling: 0 changes under HOME', fingerprint(home) == before)
+        end('previews')
+
+    original = contents(home)
+    with session() as a:
+        a.ready()
+        for i, (name, path, words, applied, screen, private) in enumerate(TARGETS):
+            page_of(*path)
+            sel = a.st['sel']
+            do(b'f', b'y' if i % 2 else ENTER); t = a.pane()
+            ok(f'{name}: applied on disk', a.st['page'] == 'change:result' and 'Press u to undo' in t and applied(), a.text())
+            ok(f'{name}: the result warns about a private copy only when there is one', ('undo copy holds private values' in t) == private, t)
+            saved = [os.path.join(d, n) for d, dirs, files in os.walk(backups) for n in dirs + files]
+            ok(f'{name}: one undo copy, for this user only', len(os.listdir(backups)) == 1 and all(os.lstat(p).st_mode & 0o077 == 0 for p in [backups, *saved]), saved)
+            do(ENTER); page_of('find:'); top = head()
+            ok(f'{name}: the first screen shows it at once', screen(top), top)
+            do(b'u'); t = a.pane()
+            ok(f'{name}: u later asks first', a.st['page'] == 'change:preview' and 'Undo the last change' in t and 'edited after' not in t, a.text())
+            do(ESC); ok(f'{name}: and can be cancelled', applied() and a.st['page'] == 'top')
+            do(b'u', ENTER)
+            ok(f'{name}: undone on disk to the last byte, no copy left', contents(home) == original and 'Everything is back as it was' in a.pane() and 'undo copy was deleted' in a.pane(), a.text())
+            # and again, with the one key
+            do(ESC).ready(); page_of(*path); do(b'f', ENTER); done = applied(); do(b'u')
+            ok(f'{name}: u on the result undoes it with one key', done and contents(home) == original and 'Undone.' in a.pane(), a.text())
+            do(ENTER)
+            ok(f'{name}: the same row is back and selected', a.st['sel'] == sel or a.st['page'] == 'top', (sel, a.st['sel']))
+        ok('nothing is left to undo', do(*[ESC] * 6, b'u').st['page'] == 'top')
+        ok('codex was not started', codex_calls() == calls)
+        end('apply and undo')
+
+    with session() as a:  # two changes to one file, undone in turn; then edits made elsewhere
+        a.ready(); page_of('cat:agents', 'agent:codex', 'list:codex/folders', 'folder:/no/such/folder/one')
+        do(b'f', ENTER, ENTER); ok('the cursor stays in the list, on the row that is left', a.st['page'] == 'list:codex/folders' and a.st['sel'] == 'folder:/no/such/folder/two', a.text())
+        do(b'f', ENTER, ENTER); ok('an emptied list says so', 'Nothing here' in a.text(), a.text())
+        do(b'u', ENTER, ENTER); half = read(config)
+        do(b'u', ENTER, ENTER); ok('two changes are undone one by one, latest first', 'folder/two' in half and 'folder/one' not in half and contents(home) == original)
+        a.ready(); page_of('find:folders'); do(b'f', ENTER)
+        write(config, read(config) + '# added by hand\n')
+        do(b'u'); t = a.pane()
+        ok('u warns when the file was edited since, instead of undoing', a.st['page'] == 'change:preview' and '~/.codex/config.toml was edited after this change' in t and 'added by hand' in read(config), a.text())
+        do(ENTER, ESC); ok('and does it once confirmed', contents(home) == original)
+        a.ready(); page_of('find:folders'); do(b'f')
+        write(config, read(config).replace('/no/such/folder/one', home)); mine = read(config)
+        do(ENTER); ok('files that changed under an open preview are shown again, not written', a.st['page'] == 'change:preview' and 'the preview was updated' in a.pane() and 'Remove 1 deleted folder' in a.pane() and 'cannot be fixed' not in a.pane() and read(config) == mine, a.text())
+        do(ESC); write(config, mine.replace(home, '/no/such/folder/one'))
+        page_of('find:shortcut'); os.chmod(skills, 0o555)
+        do(b'f', ENTER); t = a.pane(); os.chmod(skills, 0o755)
+        ok('a change that fails says so and leaves nothing behind', 'Nothing was changed' in t and 'could not write' in t and not os.path.exists(backups) and contents(home) == original, a.text())
+        do(ESC); end('edits made elsewhere')
+
+    # something else writes while a preview is open, or between a change and its undo
+    demo, asks = f'{skills}/demo', lambda: a.st['page'] == 'change:preview' and 'the preview was updated' in a.pane()
+    kept = lambda: len(os.listdir(backups)) == 1 if os.path.isdir(backups) else False
+    with session() as a:
+        a.ready(); page_of('cat:skills', 'skill:~/.agents/skills/demo'); do(b'f', ENTER, ENTER, b'u')
+        os.unlink(demo); write(f'{demo}/SKILL.md', 'mine')
+        do(ENTER); t = a.pane()
+        ok('race: a folder put in place of the shortcut stops the undo and is shown', asks() and '~/.claude/skills/demo was edited after this change' in t and read(f'{demo}/SKILL.md') == 'mine' and kept(), a.text())
+        do(ESC); shutil.rmtree(demo); os.symlink('../../.agents/skills/manual-2', demo)
+        do(b'u'); ok('race: a shortcut that now leads elsewhere is a reason to ask', '~/.claude/skills/demo was edited after this change' in a.pane() and os.path.islink(demo), a.text())
+        do(ENTER); ok('race: and is removed once confirmed', 'Undone.' in a.pane() and not os.path.lexists(demo), a.text())
+        do(ESC); ok('race: undone in the end', contents(home) == original, a.text())
+
+        page_of('find:folders'); do(b'f', ENTER, ENTER, b'u')
+        write(config, read(config) + '# new work\n'); do(ENTER)
+        ok('later: an edit made while the undo preview is open stops it', asks() and 'config.toml was edited after this change' in a.pane() and '# new work' in read(config) and kept(), a.text())
+        do(ENTER); ok('later: confirming what is now shown undoes it', 'Undone.' in a.pane() and contents(home) == original, a.text()); do(ESC)
+
+        page_of('find:folders'); do(b'f', ENTER); os.chmod(config, 0o600); do(b'u')
+        ok('mode: changed permissions are a reason to ask', a.st['page'] == 'change:preview' and 'permissions' in a.pane() and os.stat(config).st_mode & 0o777 == 0o600 and kept(), a.text())
+        do(ENTER); ok('mode: put back once confirmed', contents(home) == original); do(ESC)
+
+        page_of('cat:skills', 'skill:~/.agents/skills/demo'); do(b'f', ENTER); os.chmod(skills, 0o555)
+        for how, ks in (('at once', [b'u']), ('later', [ESC, b'u', ENTER])):
+            do(*ks); t = a.pane()
+            ok(f'deny: an undo {how} that cannot remove the shortcut says so and keeps the copy', 'Could not undo everything' in t and 'press u to try again' in t and 'Everything is back' not in t and os.path.islink(demo) and kept(), a.text())
+        os.chmod(skills, 0o755); do(ESC, b'u', ENTER)
+        ok('deny: trying again works', 'Undone.' in a.pane() and contents(home) == original, a.text()); do(ESC)
+
+        # A folder that cannot be opened hides what is in it. Look at the disk only once it is open again.
+        for how, first, ks in (('at once', [], [b'u']), ('later', [ESC], [b'u']), ('from an open preview', [ESC, b'u'], [ENTER])):
+            page_of('cat:skills', 'skill:~/.agents/skills/demo'); do(b'f', ENTER, *first)
+            try:
+                os.chmod(skills, 0); do(*ks); t = a.pane(); full = a.text(); copy = kept()
+                again = do(ESC, b'u').pane()
+            finally:
+                os.chmod(skills, 0o755)
+            ok(f'locked: an undo {how} in a folder it cannot open says so', all('Could not undo everything' in x and 'press u to try again' in x and not re.search(r'Undone\.|was deleted|missing or damaged|was edited', x) for x in (t, again)), full)
+            ok(f'locked: an undo {how} keeps the shortcut and the copy', copy and kept() and os.path.islink(demo), full)
+            do(ESC, b'u', ENTER)
+            ok(f'locked: after an undo {how}, trying again works and deletes the copy', 'Undone.' in a.pane() and 'undo copy was deleted' in a.pane() and contents(home) == original and not os.path.exists(backups), a.text()); do(ESC)
+
+        for how in ('before u', 'after u'):
+            page_of('find:folders'); do(b'f', ENTER); applied_config = read(config)
+            if how == 'after u':
+                do(ESC, b'u')
+            shutil.rmtree(os.path.join(backups, os.listdir(backups)[0], 'data')); do(ENTER if how == 'after u' else b'u'); t = a.pane()
+            ok(f'missingcopy, {how}: it says the copy is unusable and promises nothing', 'is missing or damaged' in t and 'cannot be undone here' in t and not re.search(r'safe|try again|Press Enter|Undone\.', t) and read(config) == applied_config, a.text())
+            was = do(ESC).text(); ok(f'missingcopy, {how}: u is no longer offered', 'u undo' not in was)
+            shutil.rmtree(backups); write(config, original[config][1].decode())
+            page_of('find:shortcut'); do(b'f', ENTER, b'u', ESC)  # reads everything again
+
+        page_of('find:plugins'); do(b'f'); assert_off = 'offplugin@market' in a.pane()
+        installed = write(at('.claude/plugins/installed_plugins.json'), json.dumps({'plugins': {'offplugin@market': [{'version': '1'}]}})); held = read(settings)
+        do(ENTER); t = a.pane()
+        ok('newinstall: a plugin installed meanwhile stays in the settings', assert_off and asks() and 'Nothing here can be fixed automatically' in t and 'Press Enter' not in t and read(settings) == held and not os.path.exists(backups), a.text())
+        do(ENTER, b'y'); ok('newinstall: and cannot be confirmed any more', read(settings) == held and not os.path.exists(backups)); do(ESC)
+        shutil.rmtree(os.path.dirname(installed))
+
+        write(config, '[projects."/no/such/folder/one"]\ntrust_level = "trusted"\n'); page_of('find:shortcut'); do(b'f', ENTER, b'u', ESC)
+        page_of('find:folders'); do(b'f'); calm = 'private values' not in a.pane()
+        write(config, read(config) + f'[mcp_servers.demo.env]\nDEMO_API_KEY = "{secrets["toml env"]}"\n'); held = read(config)
+        do(ENTER); ok('private: a key added meanwhile is warned about before anything is copied', calm and asks() and 'config.toml holds private values' in a.pane() and read(config) == held and not os.path.exists(backups), a.text())
+        do(ENTER); ok('private: confirming the warning applies it', '/no/such' not in read(config) and 'undo copy holds private values' in a.pane())
+        do(b'u'); ok('private: and undo deletes the copy', read(config) == held and not os.path.exists(backups))
+        write(config, original[config][1].decode())
+        end('writes from elsewhere')
+
+    # settings kept in a Git folder of their own, with work that is only on this Mac
+    os.makedirs(at('dotfiles')); os.rename(config, at('dotfiles/config.toml')); os.symlink('../dotfiles/config.toml', config)
+    for args in (['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x']):
+        subprocess.run(['git', '-C', at('dotfiles'), *args], check=True, env=dict(CLEAN_ENV, HOME=home, GIT_CONFIG_GLOBAL='/dev/null'))
+    write(at('dotfiles/draft.txt'), 'x')
+    original = contents(home)
+    with session() as a:
+        a.ready(); page_of('find:folders'); do(b'f'); t = a.pane()
+        ok('it warns about a Git folder with work that is only here', a.st['fits'] and '~/dotfiles is a Git folder with no online copy, 1 unsaved edit.' in t, a.text())
+        do(ESC); ok('and cancelling changes nothing', contents(home) == original)
+        do(b'f', ENTER); ok('the shortcut to the settings file survives', os.path.islink(config) and '/no/such' not in read(config))
+        do(b'u'); ok('and undo restores the file behind it', contents(home) == original, a.text())
+        end('settings in a Git folder')
+    ban = sorted({b.pattern for t in seen for b in BANNED if b.search(t)})
+    ok(f'0 banned words on {len(seen)} preview and result screens', len(seen) > 20 and not ban, ban)
+    return out, {}, {}
+
+
 # ───────────────────────── words ─────────────────────────
 DUMP = '''
 const T = await import(process.argv[1])
@@ -1339,6 +1555,7 @@ def main():
         ('this Mac, every category', [go(real_scenario, c, r) for c, r in reversed(SIZES)]),
         ('mock HOME, every screen', [go(mock_walk, c, r) for c, r in reversed(SIZES)]),
         ('scope, search, work only on this Mac, tools per skill', [go(fn, c, r) for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in SIZES]),
+        ('fix, preview and undo', [go(changes, c, r) for c, r in SIZES]),
         ('other sizes and live resize', [go(real_sizes, c, r) for c, r in [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]] + [go(real_resize)]),
         ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))]),
         ('colour', [go(colorless, c, r) for c, r in SIZES]),
