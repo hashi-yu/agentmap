@@ -104,7 +104,7 @@ function detectIndent(text) {
 
 function atomicWriteFile(file, content) {
   const st = lstatOrNull(file)
-  const mode = st && st.isFile() ? (st.mode & 0o777) : 0o600
+  const mode = st && st.isFile() ? (st.mode & 0o7777) : 0o600
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.agentmap-tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
   try {
     fs.writeFileSync(tmp, content, { mode: 0o600 })
@@ -540,11 +540,9 @@ export function planImpact(actions, { homeDir = os.homedir() } = {}) {
   const show = p => { const short = tilde(p, homeDir); return short === p ? tilde(p, realOf(homeDir)) : short }
   const touched = touchedPaths(actions.filter(a => !a.blocked && a._op))
   const roots = new Set(touched.map(gitRootOf).filter(Boolean))
-  return {
-    paths: touched.map(show),
-    privateFiles: touched.filter(p => lstatOrNull(p)?.isFile() && holdsPrivateValues(p)).map(show),
-    folders: [...roots].map(dir => ({ path: show(dir), ...gitStateOf(dir) })),
-  }
+  const folders = [...roots].map(dir => ({ path: show(dir), ...gitStateOf(dir) }))
+  const privateFiles = touched.filter(p => lstatOrNull(p)?.isFile() && holdsPrivateValues(p)).map(show) // last: Git can take a while
+  return { paths: touched.map(show), privateFiles, folders }
 }
 
 // ---- backup creation and execution ----
@@ -582,17 +580,23 @@ function missingAncestors(p) {
 function snapshotAbsentOrFile(p) {
   const st = lstatOrNull(p)
   if (!st) return { kind: 'absent' }
-  if (st.isSymbolicLink()) return { kind: 'symlink', target: fs.readlinkSync(p), mode: st.mode & 0o777 }
-  if (st.isFile()) return { kind: 'file', mode: st.mode & 0o777, bytes: st.size }
-  if (st.isDirectory()) return { kind: 'dir', mode: st.mode & 0o777 }
+  if (st.isSymbolicLink()) return { kind: 'symlink', target: fs.readlinkSync(p), mode: st.mode & 0o7777 }
+  if (st.isFile()) return { kind: 'file', mode: st.mode & 0o7777, bytes: st.size }
+  if (st.isDirectory()) return { kind: 'dir', mode: st.mode & 0o7777 }
   return null
 }
 
+/** What is at a path, in one line that differs whenever its kind, content, link target or permissions differ. */
 function stateOf(p) {
-  const st = lstatOrNull(p)
+  const st = lstatOrNull(p), mode = st && (st.mode & 0o7777).toString(8)
   if (!st) return 'absent'
   if (st.isSymbolicLink()) return `symlink:${fs.readlinkSync(p)}`
-  return st.isFile() ? `file:${sha1File(p)}` : 'dir'
+  try {
+    if (st.isFile()) return `file:${mode}:${sha1File(p)}`
+    if (!st.isDirectory()) return `other:${mode}`
+    const inside = fs.readdirSync(p).sort().map(name => [name, stateOf(path.join(p, name))])
+    return `dir:${mode}:${crypto.createHash('sha1').update(JSON.stringify(inside)).digest('hex')}`
+  } catch { return `unreadable:${mode}` }
 }
 
 function backupSingleFile(source, backupDir, index) {
@@ -623,9 +627,9 @@ function backupDirTree(source, backupDir, index) {
       const st = lstatOrNull(src)
       if (!st) continue
       if (st.isSymbolicLink()) {
-        entries.push({ rel, kind: 'symlink', target: fs.readlinkSync(src), mode: st.mode & 0o777 })
+        entries.push({ rel, kind: 'symlink', target: fs.readlinkSync(src), mode: st.mode & 0o7777 })
       } else if (st.isDirectory()) {
-        entries.push({ rel, kind: 'dir', mode: st.mode & 0o777 })
+        entries.push({ rel, kind: 'dir', mode: st.mode & 0o7777 })
         walk(src, rel)
       } else if (st.isFile()) {
         const relBackup = `${treeRel}/${rel}`
@@ -633,7 +637,7 @@ function backupDirTree(source, backupDir, index) {
         fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 })
         fs.copyFileSync(src, dest)
         fs.chmodSync(dest, 0o600)
-        entries.push({ rel, kind: 'file', mode: st.mode & 0o777, bytes: st.size, backup: relBackup })
+        entries.push({ rel, kind: 'file', mode: st.mode & 0o7777, bytes: st.size, backup: relBackup, sha1: sha1File(dest) })
       }
     }
   }
@@ -689,7 +693,7 @@ export function executePlan(actions, { apply = false, homeDir = os.homedir(), ba
         items.push({ path: p, kind: 'symlink', target: snap.target, mode: snap.mode })
       } else if (snap.kind === 'file') {
         const backup = backupSingleFile(p, backupDir, items.length)
-        items.push({ path: p, kind: 'file', backup, mode: snap.mode, bytes: snap.bytes })
+        items.push({ path: p, kind: 'file', backup, sha1: sha1File(path.join(backupDir, backup)), mode: snap.mode, bytes: snap.bytes })
       } else if (snap.kind === 'dir') {
         const { entries: treeEntries } = backupDirTree(p, backupDir, items.length)
         items.push({ path: p, kind: 'dir', mode: snap.mode, entries: treeEntries })
@@ -998,85 +1002,101 @@ export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.j
 
 // ---- restore ----
 
-function removePathForce(p) {
+// The one failure that trying again cannot help: the backup itself is missing, incomplete or damaged.
+const unusable = message => Object.assign(new Error(message), { code: 'BACKUP_UNUSABLE' })
+
+function removePath(p) { // already gone is fine; anything else that keeps it there is an error
   const st = lstatOrNull(p)
   if (!st) return
-  if (st.isSymbolicLink() || st.isFile()) fs.unlinkSync(p)
-  else if (st.isDirectory()) fs.rmSync(p, { recursive: true, force: true })
-  else fs.unlinkSync(p)
+  if (st.isDirectory()) fs.rmSync(p, { recursive: true })
+  else try { fs.unlinkSync(p) } catch (err) { if (err.code !== 'ENOENT') throw err }
+}
+
+function restoreFile(backupDir, { backup, mode }, dest) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  atomicWriteFile(dest, fs.readFileSync(path.join(backupDir, backup)))
+  if (typeof mode === 'number') fs.chmodSync(dest, mode)
+}
+
+const inTree = (root, rel) => path.join(root, ...String(rel).split('/'))
+
+// Is this path as the backup recorded it?
+function isRestored(backupDir, item, dest = item.path) {
+  const st = lstatOrNull(dest)
+  if (item.kind === 'absent') return !st
+  if (!st) return false
+  if (item.kind === 'symlink') return st.isSymbolicLink() && fs.readlinkSync(dest) === item.target
+  if (typeof item.mode === 'number' && (st.mode & 0o7777) !== item.mode) return false
+  try {
+    if (item.kind === 'file') return st.isFile() && sha1File(dest) === sha1File(path.join(backupDir, item.backup))
+    return st.isDirectory() && (!item.entries || (fs.readdirSync(dest, { recursive: true }).length === item.entries.length && item.entries.every(e => isRestored(backupDir, e, inTree(dest, e.rel)))))
+  } catch { return false }
 }
 
 /**
- * Put back what a rollback backup recorded. rows[].changed: the path was changed by something else since the backup's
- * action ran, so restoring would undo that too. discard: delete the backup once everything is back, so that no
- * forgotten copy of a private file stays behind.
+ * Put back what a rollback backup recorded. Without `apply` nothing is written.
+ * rows[].changed: the path was changed by something else since the backup's action ran, so restoring would undo that too.
+ * seen: what is at each path now. Pass it back as `expect` to restore only if nothing has changed since; otherwise
+ * nothing is written and the answer has moved: true.
+ * discard: delete the backup once every path is verified to be back, so that no forgotten copy of a private file stays.
+ * Throws when anything could not be put back; the backup is then kept. err.code is BACKUP_UNUSABLE when the backup itself is the problem.
  */
-export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), apply = false, discard = false, cwd = process.cwd() } = {}) {
+export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), apply = false, discard = false, expect = null, cwd = process.cwd() } = {}) {
   void cwd
   if (typeof id !== 'string' || !id || id === '.' || id === '..' || id.includes('/') || id.includes('\\') || id.includes('\0')) {
     throw new Error('invalid backup id')
   }
   const backupDir = path.join(backupRoot, id)
   const manifestPath = path.join(backupDir, 'manifest.json')
-  if (!fs.existsSync(manifestPath)) throw new Error(`backup not found: ${id}`)
-  let manifest
-  try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) } catch { throw new Error(`invalid backup manifest: ${id}`) }
+  if (!fs.existsSync(manifestPath)) throw unusable(`backup not found: ${id}`)
+  const manifest = readJsonOrNull(manifestPath)
+  if (!manifest) throw unusable(`invalid backup manifest: ${id}`)
   if (manifest.kind !== 'rollback') throw new Error(`backup ${id} is ${manifest.kind || 'unknown'}; only rollback backups can be restored`)
 
   const items = Array.isArray(manifest.items) ? manifest.items : []
-  const restoreToOf = kind => ({ file: 'file', dir: 'dir', symlink: 'symlink', absent: 'remove' })[kind] || 'unknown'
-  const rows = items.map(item => ({ path: item.path, restoreTo: restoreToOf(item.kind), changed: item.after !== undefined && item.after !== stateOf(item.path) }))
-  if (!apply) return { applied: false, id, backupDir, rows }
-
+  const restoreTo = { file: 'file', dir: 'dir', symlink: 'symlink', absent: 'remove' }
+  for (const item of items) if (!Object.hasOwn(restoreTo, item.kind)) throw unusable(`unknown manifest item kind "${item.kind}"`)
   // Never remove anything the backup cannot put back.
-  for (const { backup } of items.flatMap(item => [item, ...(item.entries || [])])) {
-    if (backup && !lstatOrNull(path.join(backupDir, backup))?.isFile()) throw new Error(`backup ${id} is incomplete`)
+  for (const { kind, backup, sha1 } of items.flatMap(item => [item, ...(item.entries || [])])) {
+    if (kind !== 'file') continue
+    let found = null
+    try { found = sha1File(path.join(backupDir, backup)) } catch {}
+    if (!found || (sha1 && sha1 !== found)) throw unusable(`backup ${id} is incomplete or damaged`)
   }
+
+  const seen = items.map(item => stateOf(item.path))
+  const rows = items.map((item, i) => ({ path: item.path, restoreTo: restoreTo[item.kind], changed: item.after !== undefined && item.after !== seen[i] && !isRestored(backupDir, item) }))
+  if (!apply) return { applied: false, id, backupDir, rows, seen }
+  if (expect && JSON.stringify(expect) !== JSON.stringify(seen)) return { applied: false, moved: true, id, backupDir, rows, seen }
 
   // A path that is already as recorded is left alone, so restoring after a failed change cannot fail for the same reason.
-  const recorded = item => item.kind === 'symlink' ? `symlink:${item.target}` : item.kind === 'file' ? `file:${sha1File(path.join(backupDir, item.backup))}` : item.kind
-  const isBack = item => item.kind !== 'dir' && stateOf(item.path) === recorded(item) && (item.kind !== 'file' || (lstatOrNull(item.path).mode & 0o777) === item.mode)
-  const todo = items.filter(item => !isBack(item))
-
+  const todo = items.filter(item => !isRestored(backupDir, item))
   // Remove current state for every recorded path, deepest first so nested paths clear safely.
-  const removals = [...todo].sort((a, b) => b.path.length - a.path.length)
-  for (const item of removals) {
+  for (const item of [...todo].sort((a, b) => b.path.length - a.path.length)) {
     if (item.kind === 'file' && !lstatOrNull(item.path)?.isDirectory()) continue // replaced in one step below
-    try { removePathForce(item.path) } catch {}
+    removePath(item.path)
   }
-
   // Recreate original files, directories and symlinks, shallow first.
-  const restores = [...todo].sort((a, b) => a.path.length - b.path.length)
-  for (const item of restores) {
-    if (item.kind === 'absent') continue
-    if (item.kind === 'symlink') {
+  for (const item of [...todo].sort((a, b) => a.path.length - b.path.length)) {
+    if (item.kind === 'file') restoreFile(backupDir, item, item.path)
+    else if (item.kind === 'symlink') {
       fs.mkdirSync(path.dirname(item.path), { recursive: true })
       fs.symlinkSync(item.target, item.path)
-    } else if (item.kind === 'file') {
-      fs.mkdirSync(path.dirname(item.path), { recursive: true })
-      atomicWriteFile(item.path, fs.readFileSync(path.join(backupDir, item.backup)))
-      if (typeof item.mode === 'number') fs.chmodSync(item.path, item.mode)
     } else if (item.kind === 'dir') {
+      const folders = [{ dest: item.path, mode: item.mode }]
       fs.mkdirSync(item.path, { recursive: true })
       for (const entry of item.entries || []) {
-        const dest = path.join(item.path, ...String(entry.rel).split('/'))
-        if (entry.kind === 'dir') {
-          fs.mkdirSync(dest, { recursive: true })
-          if (typeof entry.mode === 'number') fs.chmodSync(dest, entry.mode)
-        } else if (entry.kind === 'symlink') {
-          fs.mkdirSync(path.dirname(dest), { recursive: true })
-          fs.symlinkSync(entry.target, dest)
-        } else if (entry.kind === 'file') {
-          fs.mkdirSync(path.dirname(dest), { recursive: true })
-          fs.copyFileSync(path.join(backupDir, entry.backup), dest)
-          if (typeof entry.mode === 'number') fs.chmodSync(dest, entry.mode)
-        }
+        const dest = inTree(item.path, entry.rel)
+        if (entry.kind === 'dir') { fs.mkdirSync(dest, { recursive: true }); folders.push({ dest, mode: entry.mode }) }
+        else if (entry.kind === 'symlink') fs.symlinkSync(entry.target, dest)
+        else if (entry.kind === 'file') restoreFile(backupDir, entry, dest)
       }
-      if (typeof item.mode === 'number') fs.chmodSync(item.path, item.mode)
-    } else {
-      throw new Error(`unknown manifest item kind "${item.kind}"`)
+      for (const { dest, mode } of folders.reverse()) if (typeof mode === 'number') fs.chmodSync(dest, mode) // last: a read-only folder takes no files
     }
   }
+  const missed = items.filter(item => !isRestored(backupDir, item))
+  if (missed.length) throw new Error(`could not restore ${missed.length} of ${items.length} paths; backup ${id} is kept`)
+
   let discarded = false
   if (discard) {
     try { fs.rmSync(backupDir, { recursive: true }); discarded = true } catch {}

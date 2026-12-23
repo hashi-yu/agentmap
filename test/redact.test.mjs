@@ -379,3 +379,92 @@ test('an incomplete backup is refused before anything is removed, and a failed b
     assert.deepEqual(fs.readdirSync(h.at('.agentmap-backups')), [])
   } finally { h.end() }
 })
+
+test('undo stops when a path changed after it was looked at, whatever the change', () => {
+  const h = changeHome('race')
+  try {
+    const link = h.at('.claude/skills/demo'), at = { homeDir: h.homeDir }
+    const linkRun = applyIn(h, h.fix('missing-link')), linkSeen = M.restoreBackup({ id: idOf(linkRun), ...at })
+    fs.unlinkSync(link); h.put('.claude/skills/demo/SKILL.md', 'mine\n')
+    const stopped = M.restoreBackup({ id: idOf(linkRun), ...at, apply: true, discard: true, expect: linkSeen.seen })
+    assert.deepEqual([stopped.applied, stopped.moved, stopped.rows[0].changed], [false, true, true])
+    assert.equal(h.read('.claude/skills/demo/SKILL.md'), 'mine\n')
+    h.put('.claude/skills/demo/more.md', 'more\n') // an edit deeper inside counts too
+    assert.equal(M.restoreBackup({ id: idOf(linkRun), ...at, apply: true, discard: true, expect: stopped.seen }).moved, true)
+    assert.ok(fs.existsSync(linkRun.backupDir))
+
+    const run = applyIn(h, h.clean('dead-project')), dry = () => M.restoreBackup({ id: idOf(run), ...at }), first = dry()
+    fs.appendFileSync(h.at('.codex/config.toml'), '# new work\n')
+    assert.equal(M.restoreBackup({ id: idOf(run), ...at, apply: true, discard: true, expect: first.seen }).moved, true)
+    assert.ok(h.read('.codex/config.toml').includes('# new work'))
+    assert.equal(M.restoreBackup({ id: idOf(run), ...at, apply: true, discard: true, expect: dry().seen }).discarded, true)
+  } finally { h.end() }
+})
+
+test('a change of permissions alone counts as a change', () => {
+  const h = changeHome('mode')
+  try {
+    const run = applyIn(h, h.clean('dead-project')), dry = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir }), before = dry()
+    assert.equal(before.rows[0].changed, false)
+    fs.chmodSync(h.at('.codex/config.toml'), 0o600)
+    assert.equal(dry().rows[0].changed, true)
+    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, expect: before.seen }).moved, true)
+    assert.equal(modeOf(h.at('.codex/config.toml')), 0o600)
+  } finally { h.end() }
+})
+
+test('a path that cannot be removed fails the undo and keeps the backup, and trying again works', () => {
+  const h = changeHome('deny')
+  try {
+    const run = applyIn(h, h.fix('missing-link')), undo = () => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true })
+    fs.chmodSync(h.at('.claude/skills'), 0o555)
+    assert.throws(undo, { code: 'EACCES' })
+    assert.ok(fs.lstatSync(h.at('.claude/skills/demo')).isSymbolicLink() && fs.existsSync(run.backupDir))
+    fs.chmodSync(h.at('.claude/skills'), 0o755)
+    assert.equal(undo().discarded, true)
+    assert.ok(!fs.existsSync(h.at('.claude/skills/demo')))
+  } finally { h.end() }
+})
+
+test('a missing or damaged backup is told apart from a path that cannot be written', () => {
+  const h = changeHome('damaged')
+  try {
+    const run = applyIn(h, h.clean('dead-project')), now = h.read('.codex/config.toml'), data = path.join(run.backupDir, 'data/file-0')
+    for (const harm of [() => fs.appendFileSync(data, 'x'), () => fs.rmSync(data), () => fs.rmSync(path.join(run.backupDir, 'manifest.json'))]) {
+      harm()
+      for (const apply of [false, true]) assert.throws(() => M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply, discard: true }), { code: 'BACKUP_UNUSABLE' })
+      assert.equal(h.read('.codex/config.toml'), now)
+      assert.ok(fs.existsSync(run.backupDir))
+    }
+  } finally { h.end() }
+})
+
+test('planImpact sees a private value as soon as it is written', () => {
+  const h = changeHome('late-secret')
+  try {
+    h.put('.codex/config.toml', '[projects."/no/such/one"]\ntrust_level = "trusted"\n')
+    const files = () => M.planImpact(h.clean('dead-project'), { homeDir: h.homeDir }).privateFiles
+    assert.deepEqual(files(), [])
+    fs.appendFileSync(h.at('.codex/config.toml'), `[mcp_servers.demo.env]\nDEMO_API_KEY = "${secret()}"\n`)
+    assert.deepEqual(files(), ['~/.codex/config.toml'])
+  } finally { h.end() }
+})
+
+test('a folder with read-only parts is restored completely', () => {
+  const h = changeHome('tree')
+  try {
+    for (const root of ['.agents', '.codex']) h.put(`${root}/skills/twin/SKILL.md`, 'same\n')
+    h.put('.codex/skills/twin/ref/a.md', 'a\n', 0o440)
+    fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o555)
+    const [row] = h.fix('duplicate-skill').filter(r => r.target.includes('.codex'))
+    fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o755)
+    const run = applyIn(h, [row])
+    assert.ok(fs.lstatSync(h.at('.codex/skills/twin')).isSymbolicLink())
+    const manifest = path.join(run.backupDir, 'manifest.json'), doc = JSON.parse(fs.readFileSync(manifest, 'utf8'))
+    doc.items[0].entries.find(e => e.rel === 'ref').mode = 0o555
+    fs.writeFileSync(manifest, JSON.stringify(doc))
+    assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true }).discarded, true)
+    assert.deepEqual([modeOf(h.at('.codex/skills/twin/ref')), modeOf(h.at('.codex/skills/twin/ref/a.md')), h.read('.codex/skills/twin/ref/a.md')], [0o555, 0o440, 'a\n'])
+    fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o755)
+  } finally { h.end() }
+})
