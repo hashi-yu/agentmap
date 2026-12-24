@@ -40,15 +40,17 @@ The name is *mame* (豆, a tiny bean) plus *mop*.
 You need macOS and Node.js 20 or newer.
 
 ```bash
-npx mamemop tui   # browse interactively
-npx mamemop       # quick health check
+npx mamemop          # browse interactively
+npx mamemop status   # quick health check
 ```
+
+In an interactive terminal, `mamemop` on its own opens the TUI, the same as `mamemop tui`. When piped, run without a terminal, or given `--json`, it prints the `status` health check instead, so scripts keep working.
 
 Or run it from source:
 
 ```bash
 git clone https://github.com/hashi-yu/mamemop.git
-node mamemop/mamemop.mjs tui
+node mamemop/mamemop.mjs
 ```
 
 ## More

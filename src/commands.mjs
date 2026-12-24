@@ -1018,7 +1018,6 @@ export const COMMANDS = {
   json: { summary: 'everything as one JSON document (for piping into an agent or jq)', run: () => jsonOut(everything()) },
 }
 
-export const DEFAULT_COMMAND = 'status'
 // Help layout. `help` is not in COMMANDS: the entry point answers it.
 export const GROUPS = [
   { title: 'Inspect', note: 'read-only except tui (changes only after you confirm)', commands: ['status', 'tui', 'here', 'skills', 'skill', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees'] },
