@@ -197,7 +197,7 @@ function skillIndex() {
   const lock = readJson(home('.agents/.skill-lock.json')).skills || {}
   const shipped = shippedIndex()
   const sourceOf = (name, real) => {
-    if (lock[name]) return { kind: 'skills-cli', ref: lock[name].source, record: '~/.agents/.skill-lock.json', installedAt: (lock[name].installedAt || '').slice(0, 10) }
+    if (lock[name]) return { kind: 'skills-cli', ref: redactInline(lock[name].source), record: '~/.agents/.skill-lock.json', installedAt: (lock[name].installedAt || '').slice(0, 10) }
     const origin = detectSkillOrigin(real)
     if (origin) return origin
     const copy = shipped[sha1(path.join(real, 'SKILL.md'))]

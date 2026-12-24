@@ -615,6 +615,38 @@ test('CLI help states the confirmed-change TUI behavior and fix/undo keys', () =
   assert.match(topHelp, /piped[^\n]*--json: [^\n]*same as mamemop status/)
 })
 
+test('skill lock URLs hide credentials in skill listings, details, unused skills and JSON', () => {
+  const h = changeHome('skill-lock')
+  try {
+    const repo = 'github.com/u/r.git'
+    const skills = {
+      userinfo: { source: `https://${secret('ghp_')}@${repo}` },
+      query: { source: `https://${repo}?access_token=${secret()}` },
+      fragment: { source: `https://${repo}#eyJ${secret()}.${secret()}.${secret()}` },
+      demo: { source: 'u/r' },
+    }
+    for (const name of Object.keys(skills)) h.put(`.agents/skills/${name}/SKILL.md`, 'Body.\n')
+    h.put('.agents/.skill-lock.json', JSON.stringify({ skills }))
+    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+    const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+    const run = (...args) => {
+      const { stdout, stderr, status } = spawnSync(process.execPath, [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8' })
+      assertClean(stdout + stderr, args.join(' '))
+      assert.equal(status, 0, stderr)
+      return stdout
+    }
+    const rows = JSON.parse(run('skills', '--json'))
+    assert.deepEqual(Object.fromEntries(rows.map(s => [s.name, s.source.ref])), {
+      userinfo: `https://${REDACTED}@${repo}`,
+      query: `https://${repo}?access_token=${REDACTED}`,
+      fragment: `https://${repo}#${REDACTED}`,
+      demo: 'u/r',
+    })
+    for (const args of [['skills'], ['skills', '--all'], ['unused'], ['json']]) assert.ok(run(...args).includes(REDACTED))
+    for (const name of ['userinfo', 'query', 'fragment']) assert.ok(run('skill', name).includes(REDACTED))
+  } finally { h.end() }
+})
+
 test('without a terminal, mamemop on its own prints status', () => {
   const h = changeHome('bare')
   try {
