@@ -20,7 +20,12 @@ const isDir = p => { const st = statSafe(p); return !!st && st.isDirectory() }
 const isFile = p => { const st = statSafe(p); return !!st && st.isFile() }
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
 const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
-const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
+function readJson(file, malformed) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch (error) {
+    if (error instanceof SyntaxError) malformed?.push(tilde(file))
+    return null
+  }
+}
 const unique = values => [...new Set(values)]
 const preview = (values, max = 8) => values.length <= max ? values.join(', ') : `${values.slice(0, max).join(', ')}, +${values.length - max} more`
 
@@ -680,12 +685,18 @@ function addMcpRows(agent, scope, defs, file, rows) {
   }
 }
 
+function mcpJsonFiles(root) {
+  return { claudeFile: home('.claude.json'), projectMcpFile: path.join(root, '.mcp.json'), cursorFile: home('.cursor/mcp.json') }
+}
+
 export function collectMcp({ cwd = process.cwd() } = {}) {
   const rows = []
+  const malformed = []
+  const { abs, repoRoot } = projectRoot(cwd)
+  const { claudeFile, projectMcpFile, cursorFile } = mcpJsonFiles(repoRoot || abs)
 
   // Claude Code: ~/.claude.json global and project-scoped servers.
-  const claudeFile = home('.claude.json')
-  const claude = readJson(claudeFile)
+  const claude = readJson(claudeFile, malformed)
   if (claude && typeof claude === 'object') {
     addMcpRows('claude-code', 'global', claude.mcpServers, claudeFile, rows)
     if (claude.projects && typeof claude.projects === 'object') {
@@ -697,9 +708,7 @@ export function collectMcp({ cwd = process.cwd() } = {}) {
   }
 
   // Project .mcp.json at the repo root (or cwd).
-  const { abs, repoRoot } = projectRoot(cwd)
-  const projectMcpFile = path.join(repoRoot || abs, '.mcp.json')
-  const projectMcp = readJson(projectMcpFile)
+  const projectMcp = readJson(projectMcpFile, malformed)
   if (projectMcp && typeof projectMcp === 'object') {
     const defs = projectMcp.mcpServers && typeof projectMcp.mcpServers === 'object' ? projectMcp.mcpServers : projectMcp
     addMcpRows('claude-code', 'project', defs, projectMcpFile, rows)
@@ -745,13 +754,12 @@ export function collectMcp({ cwd = process.cwd() } = {}) {
     const json = readJson(file)
     if (json && typeof json === 'object') addMcpRows('antigravity', 'global', json.mcpServers, file, rows)
   }
-  const cursorFile = home('.cursor/mcp.json')
-  const cursor = readJson(cursorFile)
+  const cursor = readJson(cursorFile, malformed)
   if (cursor && typeof cursor === 'object') addMcpRows('cursor', 'global', cursor.mcpServers, cursorFile, rows)
 
   const byAgent = {}
   for (const row of rows) byAgent[row.agent] = (byAgent[row.agent] || 0) + 1
-  return { rows, totals: { total: rows.length, byAgent } }
+  return { rows, malformed, totals: { total: rows.length, byAgent } }
 }
 
 // ---- bloat ----
@@ -967,9 +975,9 @@ function auditDuplicates(rows) {
   }
 }
 
-function auditConfigs(rows) {
-  for (const spec of JSON_CONFIG_FILES) {
-    const file = fromTilde(spec)
+function auditConfigs(root, rows) {
+  for (const file of [...JSON_CONFIG_FILES.map(fromTilde), ...Object.values(mcpJsonFiles(root))]) {
+    const spec = tilde(file)
     if (!isFile(file)) continue
     let valid = true
     try { JSON.parse(fs.readFileSync(file, 'utf8')) } catch { valid = false }
@@ -1051,7 +1059,7 @@ export function collectAudit({ cwd = process.cwd(), skills: sharedSkills = null,
   auditSecrets(repoRoot || abs, rows)
   const skills = sharedSkills || collectSkills()
   auditLeaks(skills, rows)
-  auditConfigs(rows)
+  auditConfigs(repoRoot || abs, rows)
   auditSymlinks(rows)
   auditDuplicates(rows)
   auditOrphans(sharedHooks || collectHooks(), rows)
@@ -1265,7 +1273,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
     { area: 'here', count: here.rows.length, issues: 0, detail: `${here.instructions.length} instructions, ${here.configs.length} configs, ${here.localSkills.length} local skills` },
     { area: 'worktrees', count: worktrees.rows.length, issues: dirtyWorktrees + worktrees.totals.prunable + worktrees.totals.missing, detail: `${worktrees.totals.repos} repos, ${worktrees.totals.linked} linked, ${dirtyWorktrees} dirty, ${worktrees.totals.missing} missing` },
     { area: 'plugins', count: plugins.rows.length, issues: disabledPlugins, detail: `${enabledPlugins} enabled, ${disabledPlugins} disabled` },
-    { area: 'mcp', count: mcp.rows.length, issues: mcpDisabled, detail: Object.entries(mcp.totals.byAgent).map(([agent, count]) => `${agent}: ${count}`).join(', ') || 'none' },
+    { area: 'mcp', count: mcp.rows.length, issues: mcpDisabled + mcp.malformed.length, detail: Object.entries(mcp.totals.byAgent).map(([agent, count]) => `${agent}: ${count}`).join(', ') || 'none' },
     { area: 'bloat', count: bloat.rows.length, issues: bloat.totals.leakedSkills, detail: `${bloat.totals.totalBytes} bytes, ${bloat.totals.totalTokens} tokens, ${bloat.totals.leakedBytes} leaked bytes` },
     { area: 'audit', count: audit.totals.total, issues: audit.totals.bad + audit.totals.warn, detail: `${audit.totals.bad} bad, ${audit.totals.warn} warn, ${audit.totals.info} info` },
   ]

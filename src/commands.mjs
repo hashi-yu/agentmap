@@ -535,7 +535,7 @@ const mcp = {
     agent: (a, b) => a.agent.localeCompare(b.agent) || byName(a, b),
     name: byName,
   },
-  dashboard({ rows, totals }) {
+  dashboard({ rows, totals, malformed }) {
     title('mcp', `${plural(totals.total, 'server')}`)
     heading('SERVERS', 'env shows key names only, never values')
     if (!rows.length) none()
@@ -554,14 +554,15 @@ const mcp = {
       const off = rows.filter(r => r.agent === agent && !r.enabled).length
       stat(agent, n, `${bar(n / totals.total)}${off ? ' ' + dim(`${off} disabled`) : ''}`)
     }
-    findings(rows.flatMap(r => {
+    const serverFindings = rows.flatMap(r => {
       const secret = r.envKeys.filter(k => SECRET_NAME.test(k)), label = `${r.name} (${r.agent})`
       return [
         ...(secret.length ? [['warn', `${label} keeps secret-looking env keys in ${r.file}: ${secret.join(', ')}`]] : []),
         ...(r.envKeys.length && !secret.length ? [['info', `${label} is passed ${plural(r.envKeys.length, 'env key')}`, `mamemop mcp --grep ${lower(r.name)}`]] : []),
         ...(!r.enabled ? [['info', `${label} is configured but disabled`, 'mamemop mcp --disabled']] : []),
       ]
-    }).sort((a, b) => (a[0] === 'warn' ? 0 : 1) - (b[0] === 'warn' ? 0 : 1)))
+    }).sort((a, b) => (a[0] === 'warn' ? 0 : 1) - (b[0] === 'warn' ? 0 : 1))
+    findings([...malformed.map(file => ['bad', `malformed JSON in ${file}`]), ...serverFindings])
   },
 }
 
