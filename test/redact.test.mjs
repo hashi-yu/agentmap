@@ -1,7 +1,7 @@
 // The redaction gate against a mock HOME full of made-up secrets. Run: node --test test/redact.test.mjs
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -634,4 +634,36 @@ test('chat memory in the TUI has the sizes of collectBloat, starts no program an
     assert.deepEqual(brief(repo), [['AGENTS.md', 300, true], ['own', 9, false]])
     assert.ok(!fs.existsSync(h.at('ran')))
   } finally { h.end() }
+})
+
+test('mcp, audit and status identify malformed MCP files without exposing their contents', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(home, 'mcp-')))
+  const project = path.join(root, 'app')
+  const subdir = path.join(project, 'src')
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const env = { HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const run = (cwd, command) => {
+    const { stdout, stderr, status } = spawnSync(process.execPath, [cli, command], { cwd, env, encoding: 'utf8' })
+    assertClean(stdout + stderr, command)
+    assert.equal(status, 0)
+    return stdout
+  }
+  for (const dir of [subdir, path.join(root, '.cursor'), path.join(root, '.config/opencode')]) fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(root, '.config/opencode/opencode.json'), '{ /* JSONC */ }')
+  const files = ['.claude.json', '.cursor/mcp.json', 'app/.mcp.json']
+  for (const file of files) fs.writeFileSync(path.join(root, file), `{"token":${secret()}}`)
+  for (const cwd of [project, subdir]) {
+    if (cwd === subdir) execFileSync('git', ['init', '-q', project], { env })
+    for (const command of ['mcp', 'audit', 'status']) {
+      const out = run(cwd, command)
+      for (const file of files) assert.ok(out.includes(`malformed JSON in ~/${file}`), `${command}: ${file}`)
+      assert.doesNotMatch(out, /opencode\.json|nothing to flag|all clear|all checks passed/)
+    }
+  }
+  for (const [i, file] of files.entries()) {
+    fs.writeFileSync(path.join(root, file), JSON.stringify({ mcpServers: { [`demo${i}`]: { command: 'npx' } } }))
+  }
+  const out = run(subdir, 'mcp')
+  for (const name of ['demo0', 'demo1', 'demo2']) assert.ok(out.includes(name))
+  assert.doesNotMatch(out, /malformed JSON/)
 })
