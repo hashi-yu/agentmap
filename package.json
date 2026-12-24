@@ -1,11 +1,17 @@
 {
-  "name": "agentmap",
+  "name": "mamemop",
   "version": "0.1.0",
-  "description": "See where AI coding agent configs, skills, hooks, MCP servers, plugins, and worktrees live — CLI and interactive TUI with zero dependencies.",
+  "description": "See and tidy every AI coding agent setup on your Mac — zero-dependency CLI and interactive TUI.",
   "type": "module",
   "bin": {
-    "agentmap": "./agentmap.mjs"
+    "mamemop": "./mamemop.mjs"
   },
+  "files": [
+    "mamemop.mjs",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test test/redact.test.mjs",
     "test:pty": "python3 -B test/tui-pty.py"
@@ -13,9 +19,27 @@
   "engines": {
     "node": ">=20"
   },
+  "os": [
+    "darwin"
+  ],
+  "keywords": [
+    "ai",
+    "coding-agent",
+    "claude-code",
+    "codex",
+    "mcp",
+    "skills",
+    "tui",
+    "cli",
+    "macos"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hashi-yu/agentmap.git"
+    "url": "https://github.com/hashi-yu/mamemop.git"
+  },
+  "homepage": "https://github.com/hashi-yu/mamemop#readme",
+  "bugs": {
+    "url": "https://github.com/hashi-yu/mamemop/issues"
   }
 }

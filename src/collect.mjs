@@ -24,9 +24,9 @@ const exists = p => fs.existsSync(p)
 
 // ---- folders that are searched for Git projects ----
 const STANDARD_REPO_ROOTS = ['Projects', 'projects', 'Code', 'code', 'Developer', 'dev', 'src', 'repos', 'work', 'workspace', 'workspaces', 'git', 'GitHub']
-/** Existing folders from AGENTMAP_REPO_ROOTS and the standard list. By real path: on most Macs ~/Projects and ~/projects are one folder. */
+/** Existing folders from MAMEMOP_REPO_ROOTS and the standard list. By real path: on most Macs ~/Projects and ~/projects are one folder. */
 export function repoRoots() {
-  const fromEnv = (process.env.AGENTMAP_REPO_ROOTS || '').split(path.delimiter).map(s => s.trim()).filter(Boolean).map(s => path.resolve(s.replace(/^~(?=\/|$)/, HOME)))
+  const fromEnv = (process.env.MAMEMOP_REPO_ROOTS || '').split(path.delimiter).map(s => s.trim()).filter(Boolean).map(s => path.resolve(s.replace(/^~(?=\/|$)/, HOME)))
   return [...new Set([...fromEnv, ...STANDARD_REPO_ROOTS.map(d => home(d))].flatMap(p => { try { return fs.statSync(p).isDirectory() ? [fs.realpathSync.native(p)] : [] } catch { return [] } }))]
 }
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store') } catch { return [] } }
@@ -40,7 +40,7 @@ const sha1 = file => crypto.createHash('sha1').update(fs.readFileSync(file)).dig
 const dirSize = p => exists(p) ? parseInt(run('du', ['-sk', p]).split(/\s/)[0] || '0') * 1024 : 0
 const progress = text => process.stderr.write(`  ${text}\n`)
 
-const CACHE = path.join(os.tmpdir(), 'agentmap-cache')
+const CACHE = path.join(os.tmpdir(), 'mamemop-cache')
 fs.mkdirSync(CACHE, { recursive: true, mode: 0o700 })
 function cached(name, hours, compute) {
   const file = path.join(CACHE, name + '.json')

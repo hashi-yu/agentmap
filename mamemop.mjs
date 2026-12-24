@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agentmap: where AI coding agents' config lives on this machine, who installed it, and which agent loads it.
+// mamemop: where AI coding agents' config lives on this machine, who installed it, and which agent loads it.
 // Read-only unless a maintain command is given --apply. Entry point: parses argv, picks a command from the table, reports errors.
 import { COMMANDS, GROUPS, DEFAULT_COMMAND, LIST_FLAGS, CliError, fail } from './src/commands.mjs'
 import { setColor, bold, dim, pad } from './src/render.mjs'
@@ -39,15 +39,15 @@ function parse(argv) {
 const flagLine = ([name, f]) => { const flag = `--${name}${f.arg ? ' ' + f.arg : ''}`; return flag.length > 26 ? `  ${flag}\n  ${pad('', 26)} ${f.help}` : `  ${pad(flag, 26)} ${f.help}` }
 
 const usageOf = name => [name, ...(COMMANDS[name]?.args || []).map(a => `<${a}>`)].join(' ')
-const HELP_SUMMARY = 'this text; agentmap <command> --help lists that command\'s filters'
+const HELP_SUMMARY = 'this text; mamemop <command> --help lists that command\'s filters'
 
 function help() {
   const commandLine = name => `  ${pad(usageOf(name), 14)} ${name === 'help' ? HELP_SUMMARY : COMMANDS[name].summary}${name === DEFAULT_COMMAND ? dim('  (default)') : ''}`
-  console.log(`${bold('agentmap')} — where AI coding agents' config lives, who installed it, and which agent loads it.
+  console.log(`${bold('mamemop')} — where AI coding agents' config lives, who installed it, and which agent loads it.
 
 ${bold('Usage')}
-  agentmap                      health check of this Mac (same as agentmap ${DEFAULT_COMMAND})
-  agentmap <command> [options]
+  mamemop                      health check of this Mac (same as mamemop ${DEFAULT_COMMAND})
+  mamemop <command> [options]
 
 ${GROUPS.map(group => `${bold(group.title)}${group.note ? dim('  ' + group.note) : ''}\n${group.commands.map(commandLine).join('\n')}`).join('\n\n')}
 
@@ -59,26 +59,26 @@ ${flagLine(['apply', { help: 'clean, fix, backup: execute instead of previewing'
   With any of them, or --all, it prints a table. --json prints data.
 
 ${bold('Examples')}
-  agentmap                               is anything wrong on this Mac?
-  agentmap tui                           browse it all interactively
-  agentmap here                          what agents read in this project
-  agentmap skills --sort uses --limit 8  the eight most used skills
-  agentmap skill bro                     everything about one skill
-  agentmap bloat --leak                  user-only skills that still cost tokens every turn
-  agentmap audit --severity bad          only the checks that need action
-  agentmap worktrees --dirty             worktrees with uncommitted changes
-  agentmap clean                         preview the cleanup (changes nothing)
-  agentmap clean --kind dead-project --apply
+  mamemop                               is anything wrong on this Mac?
+  mamemop tui                           browse it all interactively
+  mamemop here                          what agents read in this project
+  mamemop skills --sort uses --limit 8  the eight most used skills
+  mamemop skill bro                     everything about one skill
+  mamemop bloat --leak                  user-only skills that still cost tokens every turn
+  mamemop audit --severity bad          only the checks that need action
+  mamemop worktrees --dirty             worktrees with uncommitted changes
+  mamemop clean                         preview the cleanup (changes nothing)
+  mamemop clean --kind dead-project --apply
                                          apply one kind, with a rollback backup
-  agentmap backup --restore <id>         preview undoing an applied change`)
+  mamemop backup --restore <id>         preview undoing an applied change`)
 }
 
 function commandHelp(name, cmd) {
   const filters = Object.entries(cmd.filters || {}), own = ownFlags(cmd)
-  console.log(`${bold(`agentmap ${name}`)} — ${cmd.summary}
+  console.log(`${bold(`mamemop ${name}`)} — ${cmd.summary}
 
 ${bold('Usage')}
-  agentmap ${usageOf(name)} [options]`)
+  mamemop ${usageOf(name)} [options]`)
   if (cmd.notes) console.log('\n' + cmd.notes.map(line => '  ' + line).join('\n'))
   if (filters.length) console.log(`\n${bold('Filters')}\n${filters.map(flagLine).join('\n')}`)
   if (cmd.sorts) console.log(`\n${bold('Sort keys')}\n  ${Object.keys(cmd.sorts).join(', ')}${cmd.defaultSort ? dim(`   default: ${cmd.defaultSort}`) : ''}`)
@@ -89,21 +89,21 @@ function main(argv) {
   const { positionals, opts } = parse(argv)
   setColor(!!process.stdout.isTTY && !opts['no-color'] && !process.env.NO_COLOR)
   let [name, ...args] = positionals
-  // `agentmap help <command>` is `agentmap <command> --help`.
+  // `mamemop help <command>` is `mamemop <command> --help`.
   if (name === 'help' && args.length) { [name, ...args] = args; opts.help = true }
   if (name === 'help' || (!name && opts.help)) {
-    for (const flag of Object.keys(opts)) if (!(flag in GLOBAL_FLAGS)) fail(`unknown option --${flag} (see agentmap --help)`)
+    for (const flag of Object.keys(opts)) if (!(flag in GLOBAL_FLAGS)) fail(`unknown option --${flag} (see mamemop --help)`)
     return help()
   }
   const bare = !name
   name ||= DEFAULT_COMMAND
-  const cmd = COMMANDS[name] || fail(`unknown command "${name}" (see agentmap --help)`)
+  const cmd = COMMANDS[name] || fail(`unknown command "${name}" (see mamemop --help)`)
   const allowed = flagsOf(cmd)
-  for (const flag of Object.keys(opts)) if (!(flag in allowed)) fail(bare ? `unknown option --${flag} (see agentmap --help)` : `unknown option --${flag} for "${name}" (see agentmap ${name} --help)`)
+  for (const flag of Object.keys(opts)) if (!(flag in allowed)) fail(bare ? `unknown option --${flag} (see mamemop --help)` : `unknown option --${flag} for "${name}" (see mamemop ${name} --help)`)
   for (const flag of Object.keys(opts)) if (opts[flag] !== true && !allowed[flag].arg) fail(`--${flag} takes no value`)
   if (opts.help) return commandHelp(name, cmd)
   const want = cmd.args || []
-  if (args.length < want.length) fail(`"${name}" needs <${want[args.length]}> (see agentmap ${name} --help)`)
+  if (args.length < want.length) fail(`"${name}" needs <${want[args.length]}> (see mamemop ${name} --help)`)
   if (args.length > want.length) fail(`unexpected argument "${args[want.length]}" for "${name}"`)
   cmd.run(args, opts)
 }
@@ -113,6 +113,6 @@ try {
   main(process.argv.slice(2))
 } catch (e) {
   if (!(e instanceof CliError)) throw e
-  process.stderr.write(`agentmap: ${e.message}\n`)
+  process.stderr.write(`mamemop: ${e.message}\n`)
   process.exit(1)
 }

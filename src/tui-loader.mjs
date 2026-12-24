@@ -14,7 +14,7 @@ const execFileAsync = promisify(execFile)
 // Browsing must not touch a repository: no index refresh, no fsmonitor daemon.
 const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }
 const git = (dir, args, timeout) => execFileAsync('git', ['-c', 'core.fsmonitor=false', '-C', dir, ...args], { timeout, env: GIT_ENV, maxBuffer: 1 << 24 })
-const cacheFile = name => path.join(os.tmpdir(), 'agentmap-cache', `${name}.json`)
+const cacheFile = name => path.join(os.tmpdir(), 'mamemop-cache', `${name}.json`)
 const HOME = os.homedir()
 const home = (...parts) => path.join(HOME, ...parts)
 const fromTilde = p => p.startsWith('~') ? path.join(HOME, p.slice(1)) : p
@@ -423,7 +423,7 @@ function applyCodex(state, names, checkedAt) {
 
 /**
  * What chats start with, per scope, biggest first: [{ kind: 'skill'|'instruction', path, name, scope, bytes, confirmed }].
- * Sizes are those of `agentmap bloat`, but an item counts once here, however many tools load it. A skill is confirmed when
+ * Sizes are those of `mamemop bloat`, but an item counts once here, however many tools load it. A skill is confirmed when
  * a tool said it loads it. One that is only linked counts too, unless it is manual-only, since a tool may well load it.
  * MCP servers have no known size, so they are not in here.
  */

@@ -1,4 +1,4 @@
-// Interactive view for `agentmap tui`: one adaptive screen, plain English, one-key Explain. Keyboard only.
+// Interactive view for `mamemop tui`: one adaptive screen, plain English, one-key Explain. Keyboard only.
 // Read-only until a previewed change is confirmed; every write goes through mutate.mjs, which saves an undo copy first.
 // Every segment is drawn at an absolute position, so a terminal that disagrees about a character's width
 // can never shift its neighbours. Importing this file does nothing; runTui() owns the terminal until it exits.
@@ -126,11 +126,11 @@ function clean(s) {
 
 /**
  * Take over the terminal and show the interactive view. Needs a TTY on stdin and stdout; ends the process itself.
- * For the tests only: AGENTMAP_TUI_STATE_FD=<n> writes one JSON line per frame to that file descriptor,
- * AGENTMAP_TUI_SIMULATE_CRASH=1 throws after the first frame.
+ * For the tests only: MAMEMOP_TUI_STATE_FD=<n> writes one JSON line per frame to that file descriptor,
+ * MAMEMOP_TUI_SIMULATE_CRASH=1 throws after the first frame.
  */
 export function runTui({ color = true } = {}) {
-  const stateFd = Number(process.env.AGENTMAP_TUI_STATE_FD) || 0
+  const stateFd = Number(process.env.MAMEMOP_TUI_STATE_FD) || 0
 
   // ---- data -> pages ----
   let state = loadPhase1()
@@ -547,7 +547,7 @@ export function runTui({ color = true } = {}) {
     const file = { 'dead-project': '~/.codex/config.toml', 'disabled-plugin': '~/.claude/settings.json' }[kind]
     const tools = { 'missing-link': ['claude-code'], 'disabled-plugin': ['claude-code'], 'broken-symlink': [...new Set(names.flatMap(toolsReading))] }[kind] || ['codex']
     say(words.title(names.length), BOLD); say(words.effect)
-    facts([[words.items, names], ...(file ? [[P.file, [file]]] : []), [P.tools, [tools.map(agentName).join(', ')]], [P.savedTo, ['~/.agentmap-backups']]])
+    facts([[words.items, names], ...(file ? [[P.file, [file]]] : []), [P.tools, [tools.map(agentName).join(', ')]], [P.savedTo, ['~/.mamemop-backups']]])
     warn([
       ...c.impact.folders.map(f => [f, [f.hasRemote === false && P.noCopy, f.changed && P.unsaved(f.changed), f.commits && f.hasRemote && P.notSent(f.commits), [f.hasRemote, f.changed, f.commits].includes(null) && P.unknown].filter(Boolean)])
         .filter(([, facts_]) => facts_.length).map(([f, facts_]) => P.folder(f.path, facts_.join(', '))),
@@ -913,5 +913,5 @@ export function runTui({ color = true } = {}) {
   process.stdout.on('resize', () => { forceClear = true; render() })
   render() // first interactive frame: file reads only
   stopLoading = startPhase2(state, render)
-  if (process.env.AGENTMAP_TUI_SIMULATE_CRASH === '1') setTimeout(() => { throw new Error('simulated crash after first render') }, 60)
+  if (process.env.MAMEMOP_TUI_SIMULATE_CRASH === '1') setTimeout(() => { throw new Error('simulated crash after first render') }, 60)
 }

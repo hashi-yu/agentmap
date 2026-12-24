@@ -61,7 +61,7 @@ def git(cwd, home, *args):
     })
     cmd = [
         'git', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false',
-        '-c', 'user.name=Agentmap CI', '-c', 'user.email=ci@example.invalid',
+        '-c', 'user.name=Mamemop CI', '-c', 'user.email=ci@example.invalid',
         '-C', cwd, *args,
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, env=env)

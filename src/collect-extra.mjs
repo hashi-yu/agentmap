@@ -994,7 +994,7 @@ function auditLeaks(skills, rows) {
       category: 'leak',
       target: agent.id,
       summary: `${agent.id} loads ${leaked.length} user-only skill${leaked.length === 1 ? '' : 's'}: ${preview(leaked)}`,
-      hint: 'agentmap skills --leak',
+      hint: 'mamemop skills --leak',
     })
   }
 }
@@ -1018,7 +1018,7 @@ function auditOrphans(hooks, rows) {
       category: 'orphan',
       target: `${group.by} -> ${group.agent}`,
       summary: `${group.by} left ${group.count} hook${group.count === 1 ? '' : 's'} in ${group.agent} but the app is ${group.state === 'running-no-app' ? 'running without an app' : 'not installed'} (${group.files.join(', ')})`,
-      hint: `agentmap hooks --by ${group.by.toLowerCase()}`,
+      hint: `mamemop hooks --by ${group.by.toLowerCase()}`,
     })
   }
 }
@@ -1138,7 +1138,7 @@ function diffProjects(beforeCount, afterCount, rows) {
 }
 
 export function collectDiff({ save = false } = {}) {
-  const dir = path.join(os.tmpdir(), 'agentmap-cache')
+  const dir = path.join(os.tmpdir(), 'mamemop-cache')
   const file = path.join(dir, 'snapshot.json')
   const currentAt = new Date().toISOString()
   const state = snapshotState()
@@ -1276,13 +1276,13 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
     if (row.severity === 'bad') push('bad', row.category, row.summary, row.hint)
     else if (row.severity === 'warn') push('warn', row.category, row.summary, row.hint)
   }
-  if (dirtyWorktrees) push('warn', 'worktrees', `${dirtyWorktrees} worktree${dirtyWorktrees === 1 ? '' : 's'} with uncommitted changes`, 'agentmap worktrees --dirty')
+  if (dirtyWorktrees) push('warn', 'worktrees', `${dirtyWorktrees} worktree${dirtyWorktrees === 1 ? '' : 's'} with uncommitted changes`, 'mamemop worktrees --dirty')
   if (worktrees.totals.prunable) push('warn', 'worktrees', `${worktrees.totals.prunable} worktree${worktrees.totals.prunable === 1 ? '' : 's'} can be pruned`, 'git worktree prune')
-  if (worktrees.totals.missing) push('warn', 'worktrees', `${worktrees.totals.missing} worktree path${worktrees.totals.missing === 1 ? '' : 's'} missing`, 'agentmap worktrees --missing')
-  if (deadProjects) push('warn', 'projects', `codex remembers ${deadProjects} project${deadProjects === 1 ? '' : 's'} that no longer exist`, 'agentmap unused --kind project')
-  if (disabledPlugins) push('warn', 'plugins', `${disabledPlugins} disabled plugin${disabledPlugins === 1 ? '' : 's'} still on disk`, 'agentmap plugins --disabled')
-  if (appsNonInstalled) push('warn', 'apps', `${appsNonInstalled} app${appsNonInstalled === 1 ? '' : 's'} have folders or hooks but no app`, 'agentmap apps --state missing')
-  if (unusedSkills) push('warn', 'skills', `${unusedSkills} of ${skills.rows.length} skills never invoked`, 'agentmap skills --unused')
+  if (worktrees.totals.missing) push('warn', 'worktrees', `${worktrees.totals.missing} worktree path${worktrees.totals.missing === 1 ? '' : 's'} missing`, 'mamemop worktrees --missing')
+  if (deadProjects) push('warn', 'projects', `codex remembers ${deadProjects} project${deadProjects === 1 ? '' : 's'} that no longer exist`, 'mamemop unused --kind project')
+  if (disabledPlugins) push('warn', 'plugins', `${disabledPlugins} disabled plugin${disabledPlugins === 1 ? '' : 's'} still on disk`, 'mamemop plugins --disabled')
+  if (appsNonInstalled) push('warn', 'apps', `${appsNonInstalled} app${appsNonInstalled === 1 ? '' : 's'} have folders or hooks but no app`, 'mamemop apps --state missing')
+  if (unusedSkills) push('warn', 'skills', `${unusedSkills} of ${skills.rows.length} skills never invoked`, 'mamemop skills --unused')
 
   if (!findings.length) {
     push('ok', 'all', 'nothing to flag', '')

@@ -29,7 +29,7 @@ export function table(columns, rows, { indent = '' } = {}) {
 
 // Dashboard pieces.
 // badge is an already-coloured label (e.g. DRY RUN) shown before the dim note.
-export const title = (command, note, badge) => print(bold('agentmap') + (badge ? dim(` · ${command}   `) + badge + dim(note ? ' · ' + note : '') : dim(` · ${command}   ${note}`)))
+export const title = (command, note, badge) => print(bold('mamemop') + (badge ? dim(` · ${command}   `) + badge + dim(note ? ' · ' + note : '') : dim(` · ${command}   ${note}`)))
 export const heading = (text, note) => print('\n  ' + bold(text) + (note ? dim('  ' + note) : ''))
 export function bar(fraction, cells = 20) {
   const filled = Math.round(Math.min(1, Math.max(0, fraction || 0)) * cells)

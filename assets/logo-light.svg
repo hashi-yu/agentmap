@@ -1,7 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" width="600" height="120" role="img" aria-labelledby="t">
-<title id="t">agentmap</title>
-<g fill="none" stroke-width="8">
-<path stroke="#1f2328" stroke-linejoin="round" d="M8 36L30 26L54 36L76 26V78L54 88L30 78L8 88ZM30 26V78M54 36V88"/>
-<path stroke="#1f2328" d="M112 60a20 20 0 1 0 40 0a20 20 0 1 0-40 0M152 36V84M174 60a20 20 0 1 0 40 0a20 20 0 1 0-40 0M214 36V84A20 20 0 0 1 178 96M236 60H276A20 20 0 1 0 270.1 74.1M298 84V36M298 58A18 18 0 0 1 334 58V84M358 22V68A12 12 0 0 0 370 80H378M346 40H378M400 84V36M400 56A16 16 0 0 1 432 56V84M432 56A16 16 0 0 1 464 56V84M486 60a20 20 0 1 0 40 0a20 20 0 1 0-40 0M526 36V84M548 60a20 20 0 1 0 40 0a20 20 0 1 0-40 0M548 36V108"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 597 120" width="597" height="120" role="img" aria-labelledby="t">
+<title id="t">mamemop</title>
+<g transform="rotate(-9 48 70)">
+<path stroke="#6cc07f" stroke-width="6" d="M48 50V27"/>
+<path fill="#6cc07f" d="M48 28C46 15 36 11 26 13C27 24 36 30 48 28ZM48 28C48 13 58 6 71 8C71 21 61 30 48 28Z"/>
+<path fill="#6cc07f" d="M8 81C8 57 25 45 48 45S88 57 88 81V90a10 10 0 0 1-20 0a10 10 0 0 1-20 0a10 10 0 0 1-20 0a10 10 0 0 1-20 0Z"/>
+<g fill="#173322"><circle cx="39" cy="71" r="3.6"/><circle cx="57" cy="71" r="3.6"/></g>
 </g>
+<path fill="#f2b134" d="M92 19Q94.3 29.7 105 32Q94.3 34.3 92 45Q89.7 34.3 79 32Q89.7 29.7 92 19Z"/>
+<path fill="none" stroke="#1f2328" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M130 80V41M130 55A15 15 0 0 1 160 55V80M160 55A15 15 0 0 1 190 55V80M210 60a20 20 0 1 0 40 0a20 20 0 1 0-40 0M250 41V80M270 80V41M270 55A15 15 0 0 1 300 55V80M300 55A15 15 0 0 1 330 55V80M350 60H390A20 20 0 1 0 383 75.2M409 80V41M409 55A15 15 0 0 1 439 55V80M439 55A15 15 0 0 1 469 55V80M489 60a20 20 0 1 0 40 0a20 20 0 1 0-40 0M548 60a20 20 0 1 0 40 0a20 20 0 1 0-40 0M548 41V104"/>
 </svg>

@@ -1,4 +1,4 @@
-// Plan-then-apply mutation and backup engine for agentmap.
+// Plan-then-apply mutation and backup engine for mamemop.
 // Every function defaults to dry-run: zero writes happen unless `apply: true` is passed.
 // Secret values are never logged, returned, or included in export backups.
 import fs from 'node:fs'
@@ -109,7 +109,7 @@ function detectIndent(text) {
 function atomicWriteFile(file, content) {
   const st = lstatOrNull(file)
   const mode = st && st.isFile() ? (st.mode & 0o7777) : 0o600
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.agentmap-tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.mamemop-tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
   try {
     fs.writeFileSync(tmp, content, { mode: 0o600 })
     fs.chmodSync(tmp, mode)
@@ -210,7 +210,7 @@ function totalsOf(rows, kinds) {
 
 // ---- clean planning ----
 
-export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Applications', backupRoot = path.join(homeDir, '.agentmap-backups'), cwd = process.cwd() } = {}) {
+export function planClean({ homeDir = os.homedir(), kinds = null, appsDir = '/Applications', backupRoot = path.join(homeDir, '.mamemop-backups'), cwd = process.cwd() } = {}) {
   void backupRoot
   void cwd
   const wanted = normalizeKinds(kinds, CLEAN_KINDS, 'clean')
@@ -345,7 +345,7 @@ function makeSymlinkTarget(linkPath, realTarget, style) {
   return style === 'relative' ? path.relative(path.dirname(linkPath), realTarget) : realTarget
 }
 
-export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = null, backupRoot = path.join(homeDir, '.agentmap-backups') } = {}) {
+export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = null, backupRoot = path.join(homeDir, '.mamemop-backups') } = {}) {
   void backupRoot
   const wanted = normalizeKinds(kinds, FIX_KINDS, 'fix')
   const rows = []
@@ -649,7 +649,7 @@ function backupDirTree(source, backupDir, index) {
   return { treeRel, entries }
 }
 
-export function executePlan(actions, { apply = false, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), label = 'plan', cwd = process.cwd() } = {}) {
+export function executePlan(actions, { apply = false, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), label = 'plan', cwd = process.cwd() } = {}) {
   void cwd
   const list = Array.isArray(actions) ? actions : []
   if (!apply) {
@@ -818,7 +818,7 @@ export function executePlan(actions, { apply = false, homeDir = os.homedir(), ba
 
 // ---- backup listing ----
 
-export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), cwd = process.cwd() } = {}) {
+export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), cwd = process.cwd() } = {}) {
   void cwd
   let names = []
   try { names = fs.readdirSync(backupRoot) } catch { return [] }
@@ -914,7 +914,7 @@ function skillInventory(homeDir) {
   return { version: 1, generatedAt, dirs }
 }
 
-export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), apply = false, cwd = process.cwd() } = {}) {
+export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), apply = false, cwd = process.cwd() } = {}) {
   void cwd
   const files = []
   const addConfigFile = (kind, relSource, backupName, redacted) => {
@@ -1047,7 +1047,7 @@ function isRestored(backupDir, item, dest = item.path) {
  * With or without `apply`, it also throws, before anything is written, when a path or the backup cannot be looked at (err.code EACCES, say).
  * That can be put right, so trying again later makes sense.
  */
-export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.agentmap-backups'), apply = false, discard = false, expect = null, cwd = process.cwd() } = {}) {
+export function restoreBackup({ id, homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), apply = false, discard = false, expect = null, cwd = process.cwd() } = {}) {
   void cwd
   if (typeof id !== 'string' || !id || id === '.' || id === '..' || id.includes('/') || id.includes('\\') || id.includes('\0')) {
     throw new Error('invalid backup id')

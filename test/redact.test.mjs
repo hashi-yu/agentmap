@@ -27,7 +27,7 @@ function assertClean(text, where) {
 
 const realHome = process.env.HOME
 let home
-before(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmap-redact-')); process.env.HOME = home })
+before(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-redact-')); process.env.HOME = home })
 after(() => { process.env.HOME = realHome; fs.rmSync(home, { recursive: true, force: true }); console.log(`${secrets.length} secrets, ${checks} leak checks`) })
 function preview(rel, content, opts) {
   const file = path.join(home, rel)
@@ -162,14 +162,14 @@ test('redactInline covers commands, URLs and descriptions', () => {
 
 function hookCli() {
   const root = fs.mkdtempSync(path.join(home, 'hooks-'))
-  const cli = fileURLToPath(new URL('../agentmap.mjs', import.meta.url))
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const run = (...args) => {
     const env = { HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
     const out = execFileSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: 'utf8', stdio: 'pipe' })
     assertClean(out, args.join(' '))
     return out
   }
-  const cache = path.join(root, 'agentmap-cache')
+  const cache = path.join(root, 'mamemop-cache')
   return { root, run, cache, file: path.join(cache, 'snapshot.json') }
 }
 
@@ -279,7 +279,7 @@ test('unreadable, binary, oversized and hostile files fail closed', () => {
 
 test('sync-instructions: @file includes are synced, real divergence is still flagged', async () => {
   const { planFix } = await import('../src/mutate.mjs')
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmap-sync-'))
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-sync-'))
   try {
     const makeProject = (name, claude, agents) => {
       const homeDir = path.join(root, name + '-home')
@@ -342,7 +342,7 @@ test('sync-instructions: @file includes are synced, real divergence is still fla
 // ---- changes and their rollback backups ----
 const M = await import('../src/mutate.mjs')
 function changeHome(name) {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), `agentmap-change-${name}-`)), at = (...p) => path.join(homeDir, ...p)
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), `mamemop-change-${name}-`)), at = (...p) => path.join(homeDir, ...p)
   const put = (rel, text, mode = 0o644) => { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.writeFileSync(at(rel), text); fs.chmodSync(at(rel), mode) }
   const token = secret()
   put('.codex/config.toml', `model = "gpt"\n[mcp_servers.a.env]\nTOKEN = "${token}"\n[projects."/no/such/one"]\ntrust_level = "trusted"\n[projects."/no/such/two"]\ntrust_level = "trusted"\n`, 0o640)
@@ -366,8 +366,8 @@ test('every change can be undone exactly, and discard leaves no copy behind', ()
       assert.ok(rows.length, 'has something to do')
       const run = applyIn(h, rows)
       assert.ok(run.results.every(r => r.status === 'applied'))
-      assert.notDeepEqual(list().filter(([rel]) => !rel.startsWith('.agentmap-backups')), before)
-      assert.equal(modeOf(h.at('.agentmap-backups')), 0o700)
+      assert.notDeepEqual(list().filter(([rel]) => !rel.startsWith('.mamemop-backups')), before)
+      assert.equal(modeOf(h.at('.mamemop-backups')), 0o700)
       assert.equal(modeOf(run.backupDir), 0o700)
       for (const e of fs.readdirSync(run.backupDir, { recursive: true, withFileTypes: true })) assert.equal(modeOf(path.join(e.parentPath ?? e.path, e.name)), e.isDirectory() ? 0o700 : 0o600, e.name)
       assert.ok(!fs.readFileSync(path.join(run.backupDir, 'manifest.json'), 'utf8').includes(h.token), 'the manifest holds no values')
@@ -397,7 +397,7 @@ test('planImpact names files with private values, never the values, and changes 
     assert.deepEqual(M.planImpact(h.fix('missing-link'), { homeDir: h.homeDir }), { paths: ['~/.claude/skills/demo'], privateFiles: [], folders: [] })
     h.put('.codex/old.sh', 'x'.repeat(300 * 1024))
     assert.deepEqual(M.planImpact(h.clean('orphan-hook'), { homeDir: h.homeDir }).privateFiles, ['~/.codex/old.sh'], 'too big to check counts as private')
-    assert.ok(!fs.existsSync(h.at('.agentmap-backups')))
+    assert.ok(!fs.existsSync(h.at('.mamemop-backups')))
   } finally { h.end() }
 })
 
@@ -458,7 +458,7 @@ test('an incomplete backup is refused before anything is removed, and a failed b
     fs.chmodSync(h.at('.codex/old.sh'), 0) // the second file cannot be copied
     assert.throws(() => applyIn(h, rows))
     assert.equal(h.read('.claude/settings.json'), settings)
-    assert.deepEqual(fs.readdirSync(h.at('.agentmap-backups')), [])
+    assert.deepEqual(fs.readdirSync(h.at('.mamemop-backups')), [])
   } finally { h.end() }
 })
 
@@ -551,7 +551,7 @@ test('no change is made to a path that cannot be looked at, and no backup calls 
     const rows = h.fix('missing-link')
     fs.chmodSync(h.at('.claude/skills'), 0)
     try { assert.throws(() => applyIn(h, rows), { code: 'EACCES' }) } finally { fs.chmodSync(h.at('.claude/skills'), 0o755) }
-    assert.deepEqual(fs.readdirSync(h.at('.agentmap-backups')), [])
+    assert.deepEqual(fs.readdirSync(h.at('.mamemop-backups')), [])
     assert.deepEqual(fs.readdirSync(h.at('.claude/skills')), ['ghost'])
   } finally { h.end() }
 })
@@ -600,7 +600,7 @@ test('a folder with read-only parts is restored completely', () => {
 })
 
 test('CLI help states the confirmed-change TUI behavior and fix/undo keys', () => {
-  const cli = fileURLToPath(new URL('../agentmap.mjs', import.meta.url))
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
   const run = (...args) => execFileSync(process.execPath, [cli, ...args], { cwd: home, env, encoding: 'utf8', stdio: 'pipe' })
   const tuiHelp = run('tui', '--help')
@@ -624,7 +624,7 @@ test('chat memory in the TUI has the sizes of collectBloat, starts no program an
     fs.symlinkSync('../../../.codex/auth.json', h.at('.agents/skills/linked/SKILL.md'))
     h.put('.claude/CLAUDE.md', 'x'.repeat(5000)); h.put('.codex/AGENTS.md', '')
     h.put('app/AGENTS.md', 'y'.repeat(300)); h.put('app/.claude/skills/own/SKILL.md', '---\nname: own\ndescription: Own.\n---\n'); fs.mkdirSync(h.at('app/.git'))
-    h.put('tmp/agentmap-cache/codex-native.json', '{"skills":["asked"]}')
+    h.put('tmp/mamemop-cache/codex-native.json', '{"skills":["asked"]}')
     for (const cmd of ['git', 'codex', 'grep', 'which']) h.put(`bin/${cmd}`, `#!/bin/sh\necho ${cmd} >> "${h.at('ran')}"\n`, 0o755)
     const script = `const L = await import(${JSON.stringify(new URL('../src/tui-loader.mjs', import.meta.url).href)}); console.log(JSON.stringify(L.measureMemory(L.loadPhase1())))`
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: h.at('app'), env: { HOME: h.homeDir, TMPDIR: h.at('tmp'), PATH: h.at('bin') }, encoding: 'utf8' })

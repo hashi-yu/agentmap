@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drives `node agentmap.mjs tui` in real pseudo-terminals. Run: python3 -B test/tui-pty.py   (exit 0 = all passed, macOS)
+"""Drives `node mamemop.mjs tui` in real pseudo-terminals. Run: python3 -B test/tui-pty.py   (exit 0 = all passed, macOS)
 
 Two kinds of session, never mixed:
 - this Mac's own HOME, read under sandbox-exec with every write to HOME denied to the app and its children
@@ -12,7 +12,7 @@ import sys; sys.dont_write_bytecode = True
 import atexit, codecs, datetime, fcntl, glob, hashlib, json, os, pty, random, re, select, shutil, signal, statistics, string, struct, subprocess, tempfile, termios, time, unicodedata
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CLI = os.path.join(REPO, 'agentmap.mjs')
+CLI = os.path.join(REPO, 'mamemop.mjs')
 HOME = os.path.expanduser('~')
 SIZES = [(80, 24), (160, 45)]
 UP, DOWN, RIGHT, LEFT, ENTER, ESC, SPACE, BKSP, TAB, PGUP, PGDN = b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D', b'\r', b'\x1b', b' ', b'\x7f', b'\t', b'\x1b[5~', b'\x1b[6~'
@@ -23,11 +23,11 @@ BANNED = [re.compile(p, re.I) for p in [r'\bleak', r'orphan', r'prunable', r'\bd
           r'adaptive:', r'j/k', r'Enter/l', r'Esc/h', r'Tab links', r'1/2/3', r'items:', r'links \(', r'-> ', r'\[(bad|warn|info)\]', r'PageUp|PageDown|PgUp|PgDn', r'drawer|inline', r'symlink', r'\boverrides?\b', r'no backup']]
 COLOR_SGR = re.compile(rb'\x1b\[(?:[0-9;]*;)?(?:[34][0-9]|9[0-7]|10[0-7])(?:;[0-9;]*)?m')
 
-TMP = os.path.realpath(tempfile.mkdtemp(prefix='agentmap-pty-'))
+TMP = os.path.realpath(tempfile.mkdtemp(prefix='mamemop-pty-'))
 OWNER = os.getpid()
 atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_errors=True))
 SHIM, CODEX_LOG, GREP_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log')
-CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR') and not k.startswith(('AGENTMAP_', 'GIT_'))}
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR') and not k.startswith(('MAMEMOP_', 'GIT_'))}
 
 
 def write(path, text, mode=0o644):
@@ -238,7 +238,7 @@ class App:
         self.st, self.first_ms, self.lat = {}, None, []
         self.bad, self.screens, self.summaries = {}, {}, {}
         self.secrets = secrets if secrets is not None else REAL
-        e = dict(CLEAN_ENV, TERM='xterm-256color', PATH=SHIM + ':' + os.environ['PATH'], TMPDIR=tmpdir or REAL_TMP, AGENTMAP_TUI_STATE_FD=str(sw), **(env or {}))
+        e = dict(CLEAN_ENV, TERM='xterm-256color', PATH=SHIM + ':' + os.environ['PATH'], TMPDIR=tmpdir or REAL_TMP, MAMEMOP_TUI_STATE_FD=str(sw), **(env or {}))
         cmd = ['node', CLI, 'tui', *args]
         if home:
             e['HOME'] = home
@@ -601,7 +601,7 @@ def real_upgrades(cols, rows):
 
         # scope
         a.key(TAB); top = a.text()
-        ok('Tab shows this project and says so', a.st['scope'] == 'repo' and f'agentmap  ·  This project: {name}' in top and 'Tab all Mac' in foot(), top)
+        ok('Tab shows this project and says so', a.st['scope'] == 'repo' and f'mamemop  ·  This project: {name}' in top and 'Tab all Mac' in foot(), top)
         ok('categories without anything of this project say so calmly', 'Uses global settings only' in top and len(re.findall(r'^\s+(?:> )?(?:AI Tools|Chat Memory|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files)\b', top, re.M)) == 9, top)
         ok('findings about other places are gone', not re.search('Codex loads|deleted folder|see \\d+ skill', top))
         snapshot(a, '2-top-this-project')
@@ -687,7 +687,7 @@ def real_upgrades(cols, rows):
         if missing:
             ok(f'the finding counts {len(missing)} skills Claude Code cannot see', f"Claude Code can't see {len(missing)} skill" in a.text())
             a.goto('find:claude-missing').key(SPACE); t = a.pane(); snapshot(a, '6-missing-skills-explain')
-            ok('its Explain names the cause and the command', a.explained() and 'without a shortcut for Claude Code' in t and 'agentmap fix --kind missing-link' in t, t)
+            ok('its Explain names the cause and the command', a.explained() and 'without a shortcut for Claude Code' in t and 'mamemop fix --kind missing-link' in t, t)
             a.keys(SPACE, ENTER)
             listed = []
             for _ in range(a.st['items']):
@@ -748,7 +748,7 @@ def real_resize():
 
 
 def restore(how, want):
-    with App(80, 24, env={'AGENTMAP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
+    with App(80, 24, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
         a.wait()
         raw_mode = not termios.tcgetattr(a.s)[3] & (termios.ECHO | termios.ICANON)
         code = a.finish(k={'q': b'q', 'Ctrl+C': b'\x03'}.get(how), sig=getattr(signal, how, None) if how.startswith('SIG') else None)
@@ -902,7 +902,7 @@ trust_level = "trusted"
     git(os.path.join(home, 'projects/follows-topic'), 'branch', '-q', '-f', 'base', 'topic'); git(os.path.join(home, 'projects/follows-topic'), 'branch', '-q', '-u', 'base')
     broken = make('broken')
     write(os.path.join(broken, '.git/index'), 'not an index')
-    cache = os.path.join(tmp, 'agentmap-cache')
+    cache = os.path.join(tmp, 'mamemop-cache')
     write(os.path.join(cache, 'codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': ['auto-one', 'demo', 'manual-0', 'manual-1']}))
     write(os.path.join(cache, 'ask.json'), json.dumps({'Claude Code': {'at': '2026-12-23', 'skills': ['auto-one']}}))
     write(os.path.join(cache, 'usage.json'), json.dumps({'demo': 4}))
@@ -1045,9 +1045,9 @@ def mock_upgrades(cols, rows):
         ok(f'searching for the start of any of {len(secrets)} hidden values finds nothing', not found, found)
         a.key(TAB); ok('outside a Git project it says "This folder"', f'This folder: {os.path.basename(TMP)}' in a.text() and 'Not a Git project' in a.text(), a.text())
         a.finish()
-    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, env={'AGENTMAP_REPO_ROOTS': f'/no/such/folder:~/elsewhere:{home}/projects'}) as a:
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, env={'MAMEMOP_REPO_ROOTS': f'/no/such/folder:~/elsewhere:{home}/projects'}) as a:
         a.ready().goto('cat:worktrees').key(ENTER).goto('wt:~/elsewhere/by-env')
-        ok('AGENTMAP_REPO_ROOTS adds folders and lists nothing twice', a.st['items'] == 13, a.text()); a.finish()
+        ok('MAMEMOP_REPO_ROOTS adds folders and lists nothing twice', a.st['items'] == 13, a.text()); a.finish()
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=home) as a:
         a.ready().key(TAB).goto('cat:files').key(ENTER)
         ok('started in the home folder, global files are not claimed by a project', a.st['items'] == 0 and 'Nothing here belongs' in a.text(), a.text()); a.finish()
@@ -1084,7 +1084,7 @@ def linked_skills(cols, rows):
             if a.st['mode'] == 'wide':
                 ok(f'{tool} says so beside the list too', f'{len(want)} linked (not confirmed)' in a.pane(), a.pane())
             a.key(SPACE)
-            ok(f'Explain for {tool} counts, claims nothing about chats and names the command', a.explained() and f'{len(want)} linked skill' in a.pane() and 'does not confirm which skills load' in a.pane() and 'agentmap skills --ask' in a.pane(), a.pane())
+            ok(f'Explain for {tool} counts, claims nothing about chats and names the command', a.explained() and f'{len(want)} linked skill' in a.pane() and 'does not confirm which skills load' in a.pane() and 'mamemop skills --ask' in a.pane(), a.pane())
             a.keys(SPACE, ENTER)
             ok(f'the {tool} page says {len(want)} linked (not confirmed)', f'{len(want)} linked (not confirmed)' in flat() and 'not checked' not in flat() and 'press r' not in flat(), a.text())
             if want:
@@ -1119,7 +1119,7 @@ def linked_skills(cols, rows):
         a.finish(); out.update(a.verdicts(tag))
 
     os.symlink('../../.agents/skills/manual-2', os.path.join(home, '.claude/skills/manual-2'))  # linked, and turned off in settings.json
-    write(os.path.join(tmp, 'agentmap-cache/ask.json'), '{}')
+    write(os.path.join(tmp, 'mamemop-cache/ask.json'), '{}')
     with session() as a:
         a.ready().goto('cat:agents').key(ENTER).goto('agent:claude-code')
         ok('the tag leaves out what is turned off', row() == '> Claude Code 6 linked', row())
@@ -1171,14 +1171,14 @@ def linked_skills(cols, rows):
 
 
 def chat_memory(cols, rows):
-    """What fills a chat at its start: sizes looked up on disk and in `agentmap bloat`, not asked of the screen."""
+    """What fills a chat at its start: sizes looked up on disk and in `mamemop bloat`, not asked of the screen."""
     tag, out = f'chat memory {cols}x{rows}', {}
     ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-memory-{cols}'))
     at = lambda rel: os.path.join(home, rel)
     for i, n in ((1, 'big'), (2, 'small')):
         write(at(f'.agents/skills/{n}/SKILL.md'), f'---\nname: {n}\ndescription: {"word " * (900 // i)}end.\n---\nBody.\n')
-    write(os.path.join(tmp, 'agentmap-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': ['auto-one', 'big', 'demo', 'manual-0', 'manual-1']}))
+    write(os.path.join(tmp, 'mamemop-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': ['auto-one', 'big', 'demo', 'manual-0', 'manual-1']}))
     write(at('projects/app/AGENTS.md'), 'Read the notes.\n' * 150)
     os.makedirs(at('.agents/skills/locked')); os.symlink('../../../.codex/auth.json', at('.agents/skills/locked/SKILL.md'))
     app, before, calls = at('projects/app'), fingerprint(home), codex_calls()
@@ -1212,7 +1212,7 @@ def chat_memory(cols, rows):
             kinds, items = [i for i in ids if i.startswith('memory:')], [i for i in ids if not i.startswith('memory:')]
             ok(f'{color}: the 3 kinds', sorted(kinds) == ['memory:instruction', 'memory:mcp', 'memory:skill'] and 'not measured' in text['memory:mcp'] and not bar(text['memory:mcp']), kinds)
             shown = {i.split(':', 1)[1]: t for i, t in got if i in items and not i.startswith('mcp:')}
-            ok(f'{color}: each size is the one of "agentmap bloat"', set(told) <= set(shown) and all(f' {size(b)} ━' in shown[p] for p, b in told.items()), (told, shown))
+            ok(f'{color}: each size is the one of "mamemop bloat"', set(told) <= set(shown) and all(f' {size(b)} ━' in shown[p] for p, b in told.items()), (told, shown))
             sure = [i.split(':', 1)[1] for i in items if i.split(':', 1)[1] in told]
             ok(f'{color}: ranked, biggest first, and bars never grow down the list', [told[p] for p in sure] == sorted(told.values(), reverse=True) and items[0] == 'skill:~/.agents/skills/big' and [bar(shown[p]) for p in sure] == sorted((bar(shown[p]) for p in sure), reverse=True) and bar(shown[sure[0]]) >= 2 * bar(shown['~/projects/app/AGENTS.md']) - 1 > 1, [text[i] for i in items])
             rest = [i for i in items if not i.startswith('mcp:') and i.split(':', 1)[1] not in told]
@@ -1222,7 +1222,7 @@ def chat_memory(cols, rows):
             a.goto('memory:', UP).goto('memory:instruction', UP)
             for kind, words, below in (('instruction', 'files of notes for your AI tools', 'file:~/.claude/CLAUDE.md'), ('skill', 'Only the name and description', 'skill:~/.agents/skills/big'), ('mcp', 'what it offers', 'mcp:~/.claude.json#home-web')):
                 a.goto('memory:' + kind, UP).key(SPACE); t = a.pane()
-                ok(f'{color}: Explain for {kind}', a.explained() and words in t and 'agentmap ' in t, t)
+                ok(f'{color}: Explain for {kind}', a.explained() and words in t and 'mamemop ' in t, t)
                 a.keys(SPACE, ENTER); page = a.st['page']
                 ok(f'{color}: {kind} opens its own list', page == 'memory:' + kind and {r.split(':')[0] for r, _ in walk_rows()} == {below.split(':')[0]}, a.text())
                 a.goto(below, UP).key(SPACE); ok(f'{color}: Explain for {below}', a.explained(), a.pane()); a.keys(SPACE, ENTER)
@@ -1260,7 +1260,7 @@ def changes(cols, rows):
     at = lambda rel: os.path.join(home, rel)
     write(at('.codex/takt-notify.sh'), f'#!/bin/sh\nexport TAKT_TOKEN={secrets["script export"]}\n', 0o755)  # its app was removed
     takt = glob.glob('/Applications/*[tT]akt*') or subprocess.run(['pgrep', '-f', r'/\.takt/'], capture_output=True).stdout
-    backups = at('.agentmap-backups')
+    backups = at('.mamemop-backups')
     session = lambda: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app'))
     head = lambda: a.text().split('Browse')[0]
     seen = []
@@ -1308,7 +1308,7 @@ def changes(cols, rows):
             was = a.text()
             ok(f'{name}: the footer offers f', ' f fix' in was or 'f preview fix' in was, was)
             a.key(b'f'); t = a.pane(); shown = a.text()
-            ok(f'{name}: f says what would change', a.st['page'] == 'change:preview' and a.st['fits'] and 'Nothing has changed yet' in t and all(w in t for w in words) and 'Undo copy ~/.agentmap-backups' in t, a.text())
+            ok(f'{name}: f says what would change', a.st['page'] == 'change:preview' and a.st['fits'] and 'Nothing has changed yet' in t and all(w in t for w in words) and 'Undo copy ~/.mamemop-backups' in t, a.text())
             ok(f'{name}: it asks, and names both answers', 'Press Enter or y to apply. Press Esc to cancel.' in t and re.search(r'Enter or y apply +Esc cancel', a.P.row_text(rows - 1)), a.text())
             ok(f'{name}: it warns about private values only when there are some', ('holds private values' in t) == private, t)
             a.type('jkhlgGbv123?furn/').keys(SPACE, TAB, RIGHT, UP, DOWN)
@@ -1551,9 +1551,9 @@ def non_tty(check):
     m, s = pty.openpty()
     for name, kw in (('nothing is a terminal', dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)), ('only stdin is', dict(stdin=s, stdout=subprocess.PIPE)), ('only stdout is', dict(stdin=subprocess.DEVNULL, stdout=s))):
         r = subprocess.run(['node', CLI, 'tui'], stderr=subprocess.PIPE, env=env, timeout=10, **kw)
-        check(f'no TTY, {name}: exit {r.returncode}, one clear line', r.returncode == 1 and r.stderr == b'agentmap: tui needs an interactive terminal (TTY)\n' and not r.stdout, r.stderr[:200])
+        check(f'no TTY, {name}: exit {r.returncode}, one clear line', r.returncode == 1 and r.stderr == b'mamemop: tui needs an interactive terminal (TTY)\n' and not r.stdout, r.stderr[:200])
     r = subprocess.run(['node', CLI, 'tui', '--help'], stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=10)
-    check('tui --help prints help and exits 0', r.returncode == 0 and b'agentmap tui' in r.stdout and not re.search(rb'AGENTMAP_|--explain|--width|crash|\x1b', r.stdout))
+    check('tui --help prints help and exits 0', r.returncode == 0 and b'mamemop tui' in r.stdout and not re.search(rb'MAMEMOP_|--explain|--width|crash|\x1b', r.stdout))
     for f in ('--explain', '--codex-fixture-count', '--render', '--width', '--ambiguous', '--simulate-crash', '--state-fd'):
         r = subprocess.run(['node', CLI, 'tui', f], stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=10)
         r.returncode == 1 and b'unknown option' in r.stderr or check(f'{f} is not a flag', False)
@@ -1562,7 +1562,7 @@ def non_tty(check):
 
 def codex_only_on_r(check):
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-codex'))
-    cache = os.path.join(tmp, 'agentmap-cache/codex-native.json')
+    cache = os.path.join(tmp, 'mamemop-cache/codex-native.json')
     fresh, unchecked = 'Codex loads 3 manual-only skills', 'Codex skills not checked. Press r to check.'
     session = lambda: App(80, 24, home=home, tmpdir=tmp, secrets=secrets)
     n0 = codex_calls()
@@ -1573,7 +1573,7 @@ def codex_only_on_r(check):
     with session() as a:
         a.ready(); check('an answer older than 24 hours is not used, and codex is still not started', unchecked in a.text() and codex_calls() == n0)
         a.goto('cat:agents').key(ENTER).goto('agent:codex').key(SPACE)
-        check('Explain for unchecked Codex counts linked skills and points to r', a.explained() and '5 linked skills' in a.pane() and 'Press r to check' in a.pane() and 'agentmap skills --ask' not in a.pane(), a.pane())
+        check('Explain for unchecked Codex counts linked skills and points to r', a.explained() and '5 linked skills' in a.pane() and 'Press r to check' in a.pane() and 'mamemop skills --ask' not in a.pane(), a.pane())
         a.keys(SPACE, ENTER)
         t = re.sub(r'\s+', ' ', a.text())
         check('its page says what is linked, and that r confirms it', '5 linked (not confirmed, press r)' in t and 'Linked skills (not confirmed)' in t and 'loaded' not in t, t)
@@ -1655,8 +1655,8 @@ def main():
     check(f'{len(REAL)} real credential values were loaded for comparison', len(REAL) > 0)
     check('nothing ever searched files with grep', not read(GREP_LOG))
     check(f'codex was never started by any launch or walk ({codex_calls()} calls)', codex_calls() == 0)
-    probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.agentmap-write-probe')], capture_output=True)
-    check('the sandbox around every session on this Mac really denies writes to HOME', probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.agentmap-write-probe')))
+    probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.mamemop-write-probe')], capture_output=True)
+    check('the sandbox around every session on this Mac really denies writes to HOME', probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.mamemop-write-probe')))
 
     print('== words ==', flush=True)
     copy_checks(check)
@@ -1680,8 +1680,8 @@ if __name__ == '__main__':
     REAL_TMP = os.path.join(TMP, 'real')
     auto, manual = skill_modes()
     MANUAL, SKILLS = len(manual), len(auto | manual)
-    SNAPSHOTS = os.environ.get('AGENTMAP_TEST_SNAPSHOTS')  # a folder outside the repository, for people to look at
-    write(os.path.join(REAL_TMP, 'agentmap-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': sorted(auto | manual)}))
+    SNAPSHOTS = os.environ.get('MAMEMOP_TEST_SNAPSHOTS')  # a folder outside the repository, for people to look at
+    write(os.path.join(REAL_TMP, 'mamemop-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': sorted(auto | manual)}))
     WORKTREES = real_worktrees()
     WORKTREE_JP = next(((p.replace(HOME, '~', 1), os.path.basename(p)) for p, _ in WORKTREES if JP.search(os.path.basename(p)) and os.path.isdir(p)), None)
     sys.exit(main())

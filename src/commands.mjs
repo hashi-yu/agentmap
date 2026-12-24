@@ -90,10 +90,10 @@ const skills = {
     ], agents)
     const seen = agents.filter(a => a.skills !== null)
     findings([
-      ...seen.filter(a => a.leaked).map(a => ['bad', `${a.id} loads ${a.leaked} user-only skills into the model`, 'agentmap skills --leak']),
+      ...seen.filter(a => a.leaked).map(a => ['bad', `${a.id} loads ${a.leaked} user-only skills into the model`, 'mamemop skills --leak']),
       ...seen.filter(a => a.missing.length).map(a => ['warn', `${a.id} cannot see ${a.missing.length}: ${a.missing.join(', ')}`]),
       ...agents.filter(a => a.how === 'failed').map(a => ['warn', `${a.id} gave no skill list: ${a.reason}`]),
-      ...(unused ? [['warn', `${unused} skills never invoked`, 'agentmap skills --unused']] : []),
+      ...(unused ? [['warn', `${unused} skills never invoked`, 'mamemop skills --unused']] : []),
     ])
     const top = rows.filter(r => r.uses).sort((a, b) => b.uses - a.uses).slice(0, 5)
     heading('TOP')
@@ -153,8 +153,8 @@ const hooks = {
     ], [...groups.values()])
     const state = Object.fromEntries(apps.map(a => [a.app, a.state])), unknown = rows.filter(r => !r.by).length
     findings([
-      ...[...groups.values()].filter(g => g.by && state[g.by] !== 'installed').map(g => ['warn', `${g.by} left ${plural(g.n, 'hook')} in ${g.agent} but the app is ${state[g.by] === 'running-no-app' ? 'running without an app' : 'not installed'}`, `agentmap hooks --by ${g.by.toLowerCase()}`]),
-      ...(unknown ? [['warn', `${plural(unknown, 'hook')} with no known owner`, 'agentmap hooks --by unknown']] : []),
+      ...[...groups.values()].filter(g => g.by && state[g.by] !== 'installed').map(g => ['warn', `${g.by} left ${plural(g.n, 'hook')} in ${g.agent} but the app is ${state[g.by] === 'running-no-app' ? 'running without an app' : 'not installed'}`, `mamemop hooks --by ${g.by.toLowerCase()}`]),
+      ...(unknown ? [['warn', `${plural(unknown, 'hook')} with no known owner`, 'mamemop hooks --by unknown']] : []),
     ])
   },
 }
@@ -257,10 +257,10 @@ const unused = {
     stat('path gone', projects.length, bar(projects.length / totals.projects))
     findings([
       ...(secrets.length ? [['bad', `plaintext secret in ${secrets[0].file} env: ${secrets.map(s => s.name).join(', ')}`]] : []),
-      ...(skillRows.length ? [['warn', `${skillRows.length} of ${totals.skills} skills never invoked`, 'agentmap unused --kind skill']] : []),
+      ...(skillRows.length ? [['warn', `${skillRows.length} of ${totals.skills} skills never invoked`, 'mamemop unused --kind skill']] : []),
       ...appRows.map(r => ['warn', `${r.name}: ${r.state === 'running-no-app' ? 'running without an app' : 'no app found'}, ${[r.dirs.length ? human(r.size) + ' left' : '', r.hooks ? plural(r.hooks, 'hook') + ' left' : ''].filter(Boolean).join(', ')}`]),
-      ...(plugins.length ? [['warn', `${plural(plugins.length, 'disabled plugin')} still on disk`, 'agentmap unused --kind plugin']] : []),
-      ...(projects.length ? [['warn', `codex remembers ${plural(projects.length, 'project')} that no longer exist`, 'agentmap unused --kind project']] : []),
+      ...(plugins.length ? [['warn', `${plural(plugins.length, 'disabled plugin')} still on disk`, 'mamemop unused --kind plugin']] : []),
+      ...(projects.length ? [['warn', `codex remembers ${plural(projects.length, 'project')} that no longer exist`, 'mamemop unused --kind project']] : []),
     ])
   },
 }
@@ -273,7 +273,7 @@ const stamp = iso => iso ? `${iso.slice(0, 16).replace('T', ' ')} UTC` : '-'
 const none = () => note('none')
 // mutate.mjs throws plain Errors; a CLI user should see one line, not a stack.
 const guard = fn => { try { return fn() } catch (e) { if (e instanceof CliError) throw e; return fail(e.message) } }
-const BACKUP_ROOT = path.join(os.homedir(), '.agentmap-backups')
+const BACKUP_ROOT = path.join(os.homedir(), '.mamemop-backups')
 
 // ---- status ----
 const statusDetail = text => text.replace(/(\d+) (leaked )?bytes/g, (_, n, leaked) => human(+n) + (leaked ? ' leaked' : '')).replace(/\d{4,}/g, n => num(n))
@@ -299,12 +299,12 @@ const status = {
     issues: (a, b) => b.issues - a.issues,
   },
   json: (data, rows, filtered) => filtered ? rows : data,
-  hint: () => dim('next: agentmap audit · agentmap bloat · agentmap clean (dry-run)   all commands: agentmap --help'),
+  hint: () => dim('next: mamemop audit · mamemop bloat · mamemop clean (dry-run)   all commands: mamemop --help'),
   dashboard({ summary, rows, findings: list }) {
     const bad = list.filter(f => f.level === 'bad').length, warn = list.filter(f => f.level === 'warn').length
     const hot = { skills: summary.leakedSkills, bloat: summary.leakedSkills, audit: summary.auditBad }
     title('status', bad || warn ? `${bad} bad · ${warn} warn` : 'all clear')
-    heading('AT A GLANCE', 'each area is also a command: agentmap <area>')
+    heading('AT A GLANCE', 'each area is also a command: mamemop <area>')
     grid([
       { head: '', get: r => !r.issues ? green('●') : hot[r.area] ? red('●') : yellow('●') },
       { head: 'AREA', get: r => r.area },
@@ -312,11 +312,11 @@ const status = {
       { head: 'ISSUES', get: r => !r.issues ? dim(0) : hot[r.area] ? red(r.issues) : yellow(r.issues), right: true },
       { head: 'DETAIL', get: r => dim(statusDetail(r.detail)) },
     ], rows)
-    heading('CURRENT PROJECT', 'agentmap here')
+    heading('CURRENT PROJECT', 'mamemop here')
     field('cwd', summary.cwd)
     field('repo', summary.repoRoot || dim('not a git repository'))
     findings(list.map(f => [f.level, f.text, f.hint]))
-    if (list.length >= 12) note('  showing the 12 most severe → agentmap audit')
+    if (list.length >= 12) note('  showing the 12 most severe → mamemop audit')
   },
 }
 
@@ -380,8 +380,8 @@ const here = {
     for (const r of instructions) if (!r.isLink && r.sameAs.length) copies.set(r.sha1, [...(copies.get(r.sha1) || []), r.path])
     const claudeMd = project.find(r => r.name === 'CLAUDE.md'), agentsMd = project.find(r => r.name === 'AGENTS.md')
     findings([
-      ...(has('CLAUDE.md') && !has('AGENTS.md') ? [['warn', 'CLAUDE.md exists but AGENTS.md does not: codex and other agents read nothing here', 'agentmap fix --kind sync-instructions']] : []),
-      ...(has('AGENTS.md') && !has('CLAUDE.md') ? [['warn', 'AGENTS.md exists but CLAUDE.md does not: claude-code reads nothing here', 'agentmap fix --kind sync-instructions']] : []),
+      ...(has('CLAUDE.md') && !has('AGENTS.md') ? [['warn', 'CLAUDE.md exists but AGENTS.md does not: codex and other agents read nothing here', 'mamemop fix --kind sync-instructions']] : []),
+      ...(has('AGENTS.md') && !has('CLAUDE.md') ? [['warn', 'AGENTS.md exists but CLAUDE.md does not: claude-code reads nothing here', 'mamemop fix --kind sync-instructions']] : []),
       ...(claudeMd && agentsMd && claudeMd.sha1 !== agentsMd.sha1 ? [['warn', 'CLAUDE.md and AGENTS.md differ: agents get different instructions in this project']] : []),
       ...(!project.length ? [['info', 'no project instruction file (AGENTS.md, CLAUDE.md): agents only get the global ones here']] : []),
       ...[...copies.values()].map(paths => ['info', `${paths.length} identical copies, not linked, so edits can drift: ${paths.join(', ')}`]),
@@ -426,7 +426,7 @@ const worktrees = {
   },
   dashboard({ rows, totals }) {
     title('worktrees', `${plural(totals.worktrees, 'worktree')} in ${plural(totals.repos, 'repo')}`)
-    heading('SUMMARY', 'repos under standard project folders, AGENTMAP_REPO_ROOTS, agent projects and this folder')
+    heading('SUMMARY', 'repos under standard project folders, MAMEMOP_REPO_ROOTS, agent projects and this folder')
     stat('repos', totals.repos)
     stat('worktrees', totals.worktrees)
     stat('linked', totals.linked, totals.worktrees ? bar(totals.linked / totals.worktrees) : '')
@@ -441,12 +441,12 @@ const worktrees = {
       { head: 'STATE', get: worktreeState },
       { head: 'PATH', get: r => clip(r.path, 72) },
     ], rows.slice(0, WORKTREE_CAP))
-    if (rows.length > WORKTREE_CAP) note(`+${rows.length - WORKTREE_CAP} more → agentmap worktrees --all`)
+    if (rows.length > WORKTREE_CAP) note(`+${rows.length - WORKTREE_CAP} more → mamemop worktrees --all`)
     const dirtyLinked = rows.filter(r => !r.isMain && r.dirtyCount > 0).length
     findings([
-      ...(totals.missing ? [['bad', `${plural(totals.missing, 'worktree')} registered but the folder is gone`, 'agentmap worktrees --missing']] : []),
+      ...(totals.missing ? [['bad', `${plural(totals.missing, 'worktree')} registered but the folder is gone`, 'mamemop worktrees --missing']] : []),
       ...(totals.prunable ? [['warn', `${plural(totals.prunable, 'worktree')} can be pruned`, 'git worktree prune (inside the repo)']] : []),
-      ...(totals.dirty ? [['warn', `${plural(totals.dirty, 'worktree')} with uncommitted changes${dirtyLinked ? ` (${dirtyLinked} linked)` : ''}`, 'agentmap worktrees --dirty']] : []),
+      ...(totals.dirty ? [['warn', `${plural(totals.dirty, 'worktree')} with uncommitted changes${dirtyLinked ? ` (${dirtyLinked} linked)` : ''}`, 'mamemop worktrees --dirty']] : []),
     ])
   },
 }
@@ -489,8 +489,8 @@ const plugins = {
     stat('disabled', totals.disabled ? yellow(totals.disabled) : dim(0), totals.total ? bar(totals.disabled / totals.total) : '')
     const stale = rows.filter(r => !r.enabled && r.onDisk)
     findings([
-      ...(stale.length ? [['warn', `${plural(stale.length, 'disabled plugin')} still on disk (${human(stale.reduce((sum, r) => sum + r.size, 0))})`, 'agentmap plugins --disabled']] : []),
-      ...(totals.disabled > stale.length ? [['info', `${plural(totals.disabled - stale.length, 'disabled plugin')} only listed in settings, no files on disk`, 'agentmap clean --kind disabled-plugin']] : []),
+      ...(stale.length ? [['warn', `${plural(stale.length, 'disabled plugin')} still on disk (${human(stale.reduce((sum, r) => sum + r.size, 0))})`, 'mamemop plugins --disabled']] : []),
+      ...(totals.disabled > stale.length ? [['info', `${plural(totals.disabled - stale.length, 'disabled plugin')} only listed in settings, no files on disk`, 'mamemop clean --kind disabled-plugin']] : []),
     ])
   },
 }
@@ -558,8 +558,8 @@ const mcp = {
       const secret = r.envKeys.filter(k => SECRET_NAME.test(k)), label = `${r.name} (${r.agent})`
       return [
         ...(secret.length ? [['warn', `${label} keeps secret-looking env keys in ${r.file}: ${secret.join(', ')}`]] : []),
-        ...(r.envKeys.length && !secret.length ? [['info', `${label} is passed ${plural(r.envKeys.length, 'env key')}`, `agentmap mcp --grep ${lower(r.name)}`]] : []),
-        ...(!r.enabled ? [['info', `${label} is configured but disabled`, 'agentmap mcp --disabled']] : []),
+        ...(r.envKeys.length && !secret.length ? [['info', `${label} is passed ${plural(r.envKeys.length, 'env key')}`, `mamemop mcp --grep ${lower(r.name)}`]] : []),
+        ...(!r.enabled ? [['info', `${label} is configured but disabled`, 'mamemop mcp --disabled']] : []),
       ]
     }).sort((a, b) => (a[0] === 'warn' ? 0 : 1) - (b[0] === 'warn' ? 0 : 1)))
   },
@@ -609,7 +609,7 @@ const bloat = {
       { head: 'INSTR', get: a => a.instructionBytes ? human(a.instructionBytes) : dim('-'), right: true },
       { head: 'MCP', get: a => a.mcpCount || dim('-'), right: true },
     ], agents)
-    note('SKILLS = expected (model-invocable) skills · agents showing - gave no skill list (agentmap skills)')
+    note('SKILLS = expected (model-invocable) skills · agents showing - gave no skill list (mamemop skills)')
     heading('TOP HEAVIEST', 'largest single per-turn items')
     const top = rows.filter(r => typeof r.bytes === 'number').sort((a, b) => b.bytes - a.bytes).slice(0, 8)
     if (!top.length) none()
@@ -622,8 +622,8 @@ const bloat = {
       { head: 'STATUS', get: bloatBadge },
     ], top)
     findings([
-      ...agents.filter(a => a.leakedSkills).map(a => ['bad', `${a.agent} loads ${plural(a.leakedSkills, 'user-only skill')} (~${num(a.leakedTokens)} tok/turn, ${percent(a.leakedTokens, a.totalTokens)}% of its prompt overhead)`, `agentmap bloat --leak --agent ${a.agent}`]),
-      ...agents.filter(a => a.mcpCount).map(a => ['info', `${a.agent} also sends tool schemas for ${plural(a.mcpCount, 'MCP server')} every turn (not measured)`, 'agentmap mcp']),
+      ...agents.filter(a => a.leakedSkills).map(a => ['bad', `${a.agent} loads ${plural(a.leakedSkills, 'user-only skill')} (~${num(a.leakedTokens)} tok/turn, ${percent(a.leakedTokens, a.totalTokens)}% of its prompt overhead)`, `mamemop bloat --leak --agent ${a.agent}`]),
+      ...agents.filter(a => a.mcpCount).map(a => ['info', `${a.agent} also sends tool schemas for ${plural(a.mcpCount, 'MCP server')} every turn (not measured)`, 'mamemop mcp']),
     ])
   },
 }
@@ -697,7 +697,7 @@ const diff = {
   json: (data, rows, filtered) => filtered ? rows : data,
   dashboard({ baselineAt, currentAt, initialized, saved, rows, totals }) {
     title('diff', initialized ? 'first snapshot saved' : `${plural(totals.total, 'change')} since ${stamp(baselineAt)}`)
-    heading('SNAPSHOT', 'kept in the temp cache; agentmap diff --save replaces it')
+    heading('SNAPSHOT', 'kept in the temp cache; mamemop diff --save replaces it')
     field('baseline', initialized ? dim('none before this run') : stamp(baselineAt))
     field('now', stamp(currentAt) + (saved ? dim(initialized ? '  saved as the first baseline' : '  saved as the new baseline') : ''))
     heading('CHANGES')
@@ -705,12 +705,12 @@ const diff = {
     if (rows.length) {
       heading('WHAT CHANGED')
       table(diffColumns, [...rows].sort(diff.sorts.kind).slice(0, DIFF_CAP), { indent: '  ' })
-      if (rows.length > DIFF_CAP) note(`+${rows.length - DIFF_CAP} more → agentmap diff --all`)
+      if (rows.length > DIFF_CAP) note(`+${rows.length - DIFF_CAP} more → mamemop diff --all`)
     }
     findings(initialized
-      ? [['ok', 'first snapshot saved: run agentmap diff again later to see what changed']]
+      ? [['ok', 'first snapshot saved: run mamemop diff again later to see what changed']]
       : !totals.total ? [['ok', `no changes since ${stamp(baselineAt)}`]]
-      : [['warn', `${plural(totals.total, 'change')} since ${stamp(baselineAt)}`, saved ? 'baseline updated' : 'agentmap diff --save accepts them as the new baseline']])
+      : [['warn', `${plural(totals.total, 'change')} since ${stamp(baselineAt)}`, saved ? 'baseline updated' : 'mamemop diff --save accepts them as the new baseline']])
   },
 }
 
@@ -733,7 +733,7 @@ function planView(name, what) {
     heading('TARGETS', 'first 3 of each kind')
     const sample = Object.keys(totals.byKind).flatMap(kind => {
       const mine = rows.filter(r => r.kind === kind && !r.blocked)
-      return [...mine.slice(0, 3), ...(mine.length > 3 ? [{ kind: '', target: dim(`+${mine.length - 3} more`), detail: dim(`agentmap ${name} --kind ${kind}`) }] : [])]
+      return [...mine.slice(0, 3), ...(mine.length > 3 ? [{ kind: '', target: dim(`+${mine.length - 3} more`), detail: dim(`mamemop ${name} --kind ${kind}`) }] : [])]
     })
     if (!sample.length) none()
     else grid([
@@ -751,13 +751,13 @@ function planView(name, what) {
       ], blocked)
     }
     findings([
-      ...(totals.applicable ? [['warn', `${plural(totals.applicable, 'action')} ready`, `agentmap ${name} --all lists every one`]] : []),
+      ...(totals.applicable ? [['warn', `${plural(totals.applicable, 'action')} ready`, `mamemop ${name} --all lists every one`]] : []),
       ...(blocked.length ? [['info', `${plural(blocked.length, 'item')} blocked and left alone`]] : []),
       ...(!rows.length ? [['ok', `nothing to ${name}`]] : []),
     ])
     heading('SAFETY')
     note(`--apply first copies every file it touches to ${tilde(BACKUP_ROOT)}/<id>`)
-    note('undo with agentmap backup --restore <id> --apply')
+    note('undo with mamemop backup --restore <id> --apply')
     note('rollback backups are exact private copies (mode 600) and can hold secrets; only backup --apply exports are redacted')
   }
 }
@@ -766,7 +766,7 @@ function applyPlan(name, rows, opts) {
   const result = guard(() => executePlan(rows, { apply: true, label: name }))
   const by = state => result.results.filter(r => r.status === state)
   const applied = by('applied'), blocked = by('skipped-blocked'), failed = by('failed')
-  const id = result.backupDir ? path.basename(result.backupDir) : null, restore = id ? `agentmap backup --restore ${id} --apply` : null
+  const id = result.backupDir ? path.basename(result.backupDir) : null, restore = id ? `mamemop backup --restore ${id} --apply` : null
   if (failed.length) process.exitCode = 1
   if (opts.json) return jsonOut({ applied: true, counts: { applied: applied.length, skipped: blocked.length, failed: failed.length }, backupId: id, backupDir: result.backupDir, restore, results: result.results })
   title(name, `${applied.length} applied · ${blocked.length} skipped · ${failed.length} failed`, failed.length ? red('APPLIED WITH ERRORS') : applied.length ? green('APPLIED') : yellow('NOTHING TO APPLY'))
@@ -794,7 +794,7 @@ const planCommand = ({ name, summary, kinds, plan, what, applyHelp, sizes }) => 
   return {
     summary,
     flags: { apply: applyHelp },
-    notes: [`Dry-run by default: without --apply, agentmap ${name} only prints the plan and changes nothing.`, `--apply runs the selected actions (filters narrow them) after copying every touched file to ${tilde(BACKUP_ROOT)}/<id>.`, 'Undo with agentmap backup --restore <id> --apply.'],
+    notes: [`Dry-run by default: without --apply, mamemop ${name} only prints the plan and changes nothing.`, `--apply runs the selected actions (filters narrow them) after copying every touched file to ${tilde(BACKUP_ROOT)}/<id>.`, 'Undo with mamemop backup --restore <id> --apply.'],
     collect: () => guard(plan),
     columns: [
       { head: 'KIND', get: r => r.kind },
@@ -868,7 +868,7 @@ function backupRestore(opts) {
   if (apply) return footer(`done — ${plural(rows.length, 'path')} restored from ${tilde(result.backupDir)}`)
   heading('SAFETY')
   note('restore overwrites the current state of these paths and does not take a new backup')
-  console.log(`\n  ${yellow('dry-run')} — nothing changed · run agentmap backup --restore ${id} --apply to execute`)
+  console.log(`\n  ${yellow('dry-run')} — nothing changed · run mamemop backup --restore ${id} --apply to execute`)
 }
 
 function backupExport(opts) {
@@ -897,14 +897,14 @@ function backupOverview(opts) {
     { head: 'ITEMS', get: r => r.itemCount, right: true },
     { head: 'SIZE', get: r => human(r.size), right: true },
   ], backups)
-  heading('EXPORT PREVIEW', 'what agentmap backup --apply will save')
+  heading('EXPORT PREVIEW', 'what mamemop backup --apply will save')
   exportGrid(preview.rows)
   note(`${human(preview.rows.reduce((sum, r) => sum + r.bytes, 0))} in ${plural(preview.rows.length, 'file')} · secrets are redacted: env values and MCP env/header values become <REDACTED>`)
   note('credential files are excluded: no auth, token or keychain file is ever copied')
   const rollbacks = backups.filter(r => r.kind === 'rollback')
-  findings(rollbacks.length ? [['info', `${plural(rollbacks.length, 'rollback backup')} can be restored`, `agentmap backup --restore ${rollbacks[0].id}`]] : [['ok', 'nothing to restore']])
+  findings(rollbacks.length ? [['info', `${plural(rollbacks.length, 'rollback backup')} can be restored`, `mamemop backup --restore ${rollbacks[0].id}`]] : [['ok', 'nothing to restore']])
   console.log(`\n  ${yellow('dry-run')} — nothing written · run with --apply to write this export`)
-  note('restore: agentmap backup --restore <id> previews · add --apply to execute   help: agentmap backup --help')
+  note('restore: mamemop backup --restore <id> previews · add --apply to execute   help: mamemop backup --help')
 }
 
 const backup = {
@@ -955,7 +955,7 @@ function runList(name, spec, opts) {
   if (!tableMode) {
     spec.dashboard(data)
     const filters = Object.entries(spec.filters).map(([flag, f]) => `--${flag}${f.arg ? ' ' + f.arg : ''}`).join(' ')
-    footer(`table: --all   sort: --sort ${Object.keys(spec.sorts).join('|')}   help: agentmap ${name} --help`)
+    footer(`table: --all   sort: --sort ${Object.keys(spec.sorts).join('|')}   help: mamemop ${name} --help`)
     console.log(dim(`  filter: ${filters}`))
     return spec.hint ? console.log('  ' + spec.hint()) : undefined
   }
@@ -987,7 +987,7 @@ export const COMMANDS = {
       'r refreshes and asks Codex what it loads; Codex is never started otherwise.',
     ],
     run(args, opts) {
-      if (opts.json) fail('tui has no JSON output (use agentmap json)')
+      if (opts.json) fail('tui has no JSON output (use mamemop json)')
       if (!process.stdin.isTTY || !process.stdout.isTTY) fail('tui needs an interactive terminal (TTY)')
       runTui({ color: !opts['no-color'] && !process.env.NO_COLOR })
     },

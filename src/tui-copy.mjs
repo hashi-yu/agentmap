@@ -3,7 +3,7 @@
 // Layer 1 (explain): explain(kind, data) -> { means, matters, todo, hint? }.
 // Layer 2 (inspect): PREVIEW and fact labels.
 
-export const APP_NAME = 'agentmap'
+export const APP_NAME = 'mamemop'
 
 export const TOOL = { shared: 'Shared' } // everything else uses the tool's own name
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
@@ -38,7 +38,7 @@ export const LABEL = {
   allClear: 'Nothing needs your attention',
   related: 'Related',
   empty: 'Nothing here',
-  crashed: 'agentmap crashed (terminal restored):',
+  crashed: 'mamemop crashed (terminal restored):',
   notFound: 'This item is no longer here',
   codexUnchecked: 'Codex skills not checked. Press r to check.',
   codexFailed: 'Could not check Codex. Press r to try again.',
@@ -109,7 +109,7 @@ export const PREVIEW_CHANGE = {
   editedSince: file => `${file} was edited after this change (its content, type or permissions). Undoing loses that and brings back the older version.`,
 }
 export const RESULT = {
-  undoHint: 'Press u to undo this, now or any time until you quit. After that, the command "agentmap backup" can still do it.',
+  undoHint: 'Press u to undo this, now or any time until you quit. After that, the command "mamemop backup" can still do it.',
   undone: 'Undone. Everything is back as it was.',
   copyDeleted: 'The undo copy was deleted.',
   copyKept: path => `The undo copy could not be deleted. It is still in ${path}.`,
@@ -336,7 +336,7 @@ export const FINDINGS = {
       means: `The key ${d.key} is written as readable text in ${d.project ? 'a settings file of this project' : "Claude Code's settings file"}.`,
       matters: `Security risk. Anyone or any program that can read this file can use the key.${d.project ? ' That includes people you share the project with.' : ''}`,
       todo: `Press Enter to open ${d.file || 'settings.json'} with hidden values. Then move the key to a password manager.`,
-      hint: 'agentmap audit',
+      hint: 'mamemop audit',
     }),
   },
   codex: {
@@ -355,7 +355,7 @@ export const FINDINGS = {
       means: `${d.here ? 'This project has' : `${plural(d.n, 'project')} ${d.n === 1 ? 'has' : 'have'}`} unsaved edits, or commits not sent as of last contact with a server.`,
       matters: 'This work has no copy on GitHub or another online server. If this Mac fails or a folder is deleted, it may be gone. Not a security risk.',
       todo: 'Press Enter to see the folders. Commit the edits you want to keep, then send them to a server such as GitHub.',
-      hint: 'agentmap worktrees',
+      hint: 'mamemop worktrees',
     }),
   },
   claudeMissing: {
@@ -365,7 +365,7 @@ export const FINDINGS = {
       means: `${plural(d.n, 'skill')} ${d.n === 1 ? 'is' : 'are'} in your shared skills folder, but without a shortcut for Claude Code.`,
       matters: `Claude Code cannot use ${d.n === 1 ? 'it' : 'them'}, even when you ask by name. Other tools may still work. Not a security risk.`,
       todo: d.fix ? `Press f to preview adding the shortcuts. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see which ones.',
-      hint: 'agentmap fix --kind missing-link',
+      hint: 'mamemop fix --kind missing-link',
     }),
   },
   hook: {
@@ -375,7 +375,7 @@ export const FINDINGS = {
       means: `The ${d.app} app is not installed, but ${d.n === 1 ? 'a script it added is' : `${d.n} scripts it added are`} still on this Mac.`,
       matters: d.unused ? 'Harmless clutter. No hook setting uses it, and it is not a security risk by itself.' : 'Mostly clutter, but your AI tools may still try to run it. Not a security risk by itself.',
       todo: d.fix ? `Press Enter to see what is left, or f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see what is left. If you no longer use the app, you can delete the file.',
-      hint: 'agentmap hooks',
+      hint: 'mamemop hooks',
     }),
   },
   folders: {
@@ -385,7 +385,7 @@ export const FINDINGS = {
       means: `Codex remembers ${plural(d.total, 'project folder')}. ${d.n} of them no longer ${d.n === 1 ? 'exists' : 'exist'}.`,
       matters: 'Harmless clutter. It makes the file longer but does not fill up your chats or create a security risk.',
       todo: d.fix ? `Press Enter to see the folders, or f to preview removing them. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the folders. You can remove their entries from config.toml.',
-      hint: 'agentmap unused',
+      hint: 'mamemop unused',
     }),
   },
   plugins: {
@@ -395,7 +395,7 @@ export const FINDINGS = {
       means: `${plural(d.n, 'plugin')} ${d.n === 1 ? 'is' : 'are'} turned off but still in your settings.`,
       matters: 'Harmless clutter. A plugin that is off does not run, fill up your chats, or create a security risk.',
       todo: d.fix ? `Press Enter to see them, or f to preview removing the ones that are not installed. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see them. Uninstall the ones you will not turn on again.',
-      hint: 'agentmap plugins',
+      hint: 'mamemop plugins',
     }),
   },
   shortcut: {
@@ -405,7 +405,7 @@ export const FINDINGS = {
       means: `The shortcut ${d.name} points to a skill folder that no longer exists.`,
       matters: 'Harmless clutter. Your AI tools skip it. It is not a security risk.',
       todo: d.fix ? `Press f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the shortcut. You can delete it if you do not need the skill.',
-      hint: 'agentmap audit',
+      hint: 'mamemop audit',
     }),
   },
 }
@@ -421,25 +421,25 @@ export const EXPLAIN = {
     means: 'Your AI tools read these when a chat starts. Each item is counted once here, and a chat only gets those of its own tool.',
     matters: 'The more is read at the start, the less room is left for your work. That is a cost, not a security risk.',
     todo: 'Press Enter on the biggest items to see what they hold. Shorten long instructions, and turn off what you never use.',
-    hint: 'agentmap bloat',
+    hint: 'mamemop bloat',
   }),
   'memory:instruction': () => ({
     means: 'Standing instructions are files of notes for your AI tools. A tool reads its whole file when a chat starts.',
     matters: 'Long files leave less room for your work in every chat. That is a cost, not a security risk.',
     todo: 'Press Enter to see the files, then open one to read it. Shorten what the AI does not need every time.',
-    hint: 'agentmap bloat --kind instruction',
+    hint: 'mamemop bloat --kind instruction',
   }),
   'memory:skill': () => ({
     means: 'Only the name and description of a skill are read when a chat starts. The rest is read when the skill runs.',
     matters: 'One skill takes little room, but many of them add up in every chat. That is a cost, not a security risk.',
     todo: 'Press Enter to see the skills, longest description first. Turn off the ones you never use.',
-    hint: 'agentmap bloat --kind skill',
+    hint: 'mamemop bloat --kind skill',
   }),
   'memory:mcp': () => ({
     means: 'Each MCP server that is on can tell your AI tools what it offers when a chat starts. Its size is not known here.',
     matters: 'Measuring it would mean starting the server, and this app never does that. Some servers use a lot of room.',
     todo: 'Press Enter to see the servers. Turn off the ones you never use.',
-    hint: 'agentmap mcp',
+    hint: 'mamemop mcp',
   }),
   'cat:skills': () => ({
     means: 'A skill is a set of written instructions an AI tool can follow. Some start only when you ask.',
@@ -460,13 +460,13 @@ export const EXPLAIN = {
     means: 'A plugin adds features to one AI tool. This list includes plugins that are turned off.',
     matters: 'Plugins that are on may use chat memory or run programs. Plugins that are off are harmless clutter.',
     todo: 'Press Enter to see which are on or off.',
-    hint: 'agentmap plugins',
+    hint: 'mamemop plugins',
   }),
   'cat:mcp': () => ({
     means: 'An MCP server connects an AI tool to an outside program or website.',
     matters: 'A connected service can use chat memory and can receive data from chats. Keep only ones you trust.',
     todo: 'Press Enter to see where each one connects.',
-    hint: 'agentmap mcp',
+    hint: 'mamemop mcp',
   }),
   'cat:worktrees': () => ({
     means: 'A worktree is a working folder of a Git project. One project can have several.',
@@ -484,7 +484,7 @@ export const EXPLAIN = {
     matters: !d.checked ? 'Without a confirmed list, wasted chat memory cannot be measured. It does not mean something is wrong.'
       : d.manual ? 'Wasted chat memory. Manual-only skills take up room before you need them. Not a security risk.' : 'Nothing is wasted here, and this is not a security risk.',
     todo: d.codex && !d.checked ? 'Press r to check. This starts Codex briefly, and Codex may update its own cache.' : 'Press Enter to see its skills, hooks and settings files.',
-    hint: !d.checked && !d.codex && !d.inProject ? 'agentmap skills --ask' : null,
+    hint: !d.checked && !d.codex && !d.inProject ? 'mamemop skills --ask' : null,
   }),
   skill: d => ({
     means: `${d.manual ? 'This skill is meant to run only when you ask for it by name.' : 'You can ask for this skill, and the AI can also start it when it seems useful.'}${d.missing ? " Claude Code can't see it, because it has no shortcut to it." : d.off ? ' It is turned off in Claude Code settings.' : ''}`,
@@ -492,7 +492,7 @@ export const EXPLAIN = {
       : d.manual ? 'No known waste: no tool is recorded as loading it early. Not a security risk.'
         : 'Its description uses a little chat memory in every chat. That is normal, and not a security risk.',
     todo: d.fix ? `Press f to preview adding a shortcut. ${UNTIL_YOU_CONFIRM}` : 'Press Enter, then open SKILL.md to read its instructions.',
-    hint: d.missing ? 'agentmap fix --kind missing-link' : null,
+    hint: d.missing ? 'mamemop fix --kind missing-link' : null,
   }),
   hook: d => ({
     means: d.event === 'script' ? `This is a script file in the ${d.tool} folder.${d.unused ? ' No hook setting uses it.' : ''}` : `${d.tool} runs ${d.script} ${d.moment || 'at a set moment'}.`,
@@ -511,13 +511,13 @@ export const EXPLAIN = {
     means: `${d.name} is a plugin for ${d.tool}. It is turned ${d.enabled ? 'on' : 'off'}.`,
     matters: d.enabled ? 'It can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : 'Harmless clutter. It does not run, fill up your chats, or create a security risk.',
     todo: d.fix ? `Press f to preview removing it from settings. ${UNTIL_YOU_CONFIRM}` : d.enabled ? 'Press Enter to see the settings file that lists it.' : 'Press Enter to see where it is listed. Uninstall it if you do not need it.',
-    hint: 'agentmap plugins',
+    hint: 'mamemop plugins',
   }),
   mcp: d => ({
     means: `${d.name} lets ${d.tool} use ${d.web ? 'a service on the web' : 'a program on this Mac'}. It is turned ${d.enabled ? 'on' : 'off'}.`,
     matters: !d.enabled ? 'Harmless clutter. It is not used while it is off.' : d.web ? 'Chat data can be sent to this website, and its tools use some chat memory. Keep it only if you trust it.' : 'It runs with your permissions, and its tools use some chat memory. Keep it only if you trust it.',
     todo: 'Press Enter to see the settings file behind it.',
-    hint: 'agentmap mcp',
+    hint: 'mamemop mcp',
   }),
   worktree: d => ({
     means: `${d.isMain ? 'This is the main folder of a Git project.' : 'This is an extra working copy of a Git project.'}${d.commits ? d.hasRemote ? ` ${plural(d.commits, 'commit')} ${d.commits === 1 ? 'was' : 'were'} not sent as of last contact${d.other ? `, ${d.other === d.commits ? '' : `${d.other} of them `}on branches not open here` : ''}.` : ` It has ${plural(d.commits, 'commit')} and no online copy.` : ''}${d.changed ? ` ${plural(d.changed, 'file')} ${d.changed === 1 ? 'has' : 'have'} edits not yet committed.` : ''}`,
@@ -527,7 +527,7 @@ export const EXPLAIN = {
           : d.hasRemote ? 'Everything saved here had an online copy as of last contact. Not a security risk.' : 'Harmless. There is no saved work here yet.',
     todo: d.commits && d.changed ? 'Commit the edits you want to keep, then send your commits to a server such as GitHub.' : d.commits ? 'Send the commits you want to keep to a server such as GitHub.'
       : d.changed ? 'Look at the edits, then commit the ones you want to keep and send them to a server such as GitHub.' : d.unknown ? 'Open the folder and check it yourself before you delete anything.' : d.isMain ? 'Nothing to do.' : 'Remove this copy if you are done with it.',
-    hint: 'agentmap worktrees',
+    hint: 'mamemop worktrees',
   }),
   file: d => ({
     means: d.role,
@@ -566,7 +566,7 @@ export const EXPLAIN = {
     means: 'These skills are in your shared skills folder, but without a shortcut for Claude Code.',
     matters: 'Claude Code cannot use them, even when you ask by name. Not a security risk.',
     todo: 'Press Enter to see a skill and which tools can use it.',
-    hint: 'agentmap fix --kind missing-link',
+    hint: 'mamemop fix --kind missing-link',
   }),
   'list:hooks': d => ({
     means: `These programs run by themselves while you use ${d.tool}.`,

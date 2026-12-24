@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1084 550" width="1084" height="550" role="img" aria-labelledby="t d">
-<title id="t">agentmap tui</title>
-<desc id="d">The agentmap home screen: findings and categories on the left, a plain-English explanation of the selected finding on the right. Example data.</desc>
+<title id="t">mamemop tui</title>
+<desc id="d">The mamemop home screen: findings and categories on the left, a plain-English explanation of the selected finding on the right. Example data.</desc>
 <style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}</style>
 <rect x=".5" y=".5" width="1083" height="549" rx="12" fill="#12171f" stroke="#30363d"/>
 <circle cx="26" cy="24" r="5.5" fill="#3d444d"/>
 <circle cx="46" cy="24" r="5.5" fill="#3d444d"/>
 <circle cx="66" cy="24" r="5.5" fill="#3d444d"/>
-<text x="33.2" y="66" textLength="76.8" fill="#56d4dd">agentmap</text>
+<text x="33.2" y="66" textLength="67.2" fill="#56d4dd">mamemop</text>
 <text x="33.2" y="110" textLength="144" fill="#56d4dd" class="b">Needs attention</text>
 <text x="599.6" y="110" textLength="76.8" fill="#ff7b72" class="b">SECURITY</text>
 <rect x="143.4" y="116" width="389" height="22" rx="3" fill="#e6edf3"/>
@@ -50,7 +50,7 @@
 <text x="599.6" y="440" textLength="134.4" fill="#8d96a0">Terminal check</text>
 <text x="52.4" y="462" textLength="105.6" fill="#e6edf3">MCP Servers</text>
 <text x="196.4" y="462" textLength="9.6" fill="#8d96a0">3</text>
-<text x="599.6" y="462" textLength="134.4" fill="#e6edf3">agentmap audit</text>
+<text x="599.6" y="462" textLength="124.8" fill="#e6edf3">mamemop audit</text>
 <text x="52.4" y="484" textLength="86.4" fill="#e6edf3">Worktrees</text>
 <text x="196.4" y="484" textLength="9.6" fill="#8d96a0">3</text>
 <text x="33.2" y="528" textLength="67.2" fill="#8d96a0">↑↓ move</text>
