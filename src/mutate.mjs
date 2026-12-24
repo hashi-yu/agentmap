@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { REDACTED, redactInline, safeReadPreview } from './redact.mjs'
+import { isBlockedCredentialFile, REDACTED, redactInline, safeReadPreview } from './redact.mjs'
 
 export const CLEAN_KINDS = ['dead-project', 'broken-symlink', 'orphan-hook', 'disabled-plugin']
 export const FIX_KINDS = ['missing-link', 'duplicate-skill', 'sync-instructions']
@@ -901,8 +901,8 @@ export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.j
     try { st = fs.statSync(abs) } catch { return }
     if (!st.isFile()) return
     const preview = safeReadPreview(abs, { maxLines: Infinity })
-    if (preview.blocked) return
-    if (!preview.ok || preview.truncated) throw new Error(`cannot safely export ${relSource}`)
+    if (preview.blocked && isBlockedCredentialFile(fs.realpathSync(abs))) return
+    if (!preview.ok || preview.blocked || preview.truncated) throw new Error(`cannot safely export ${relSource}`)
     const text = preview.lines.join('\n')
     const content = kind === 'config' ? redactCodexConfig(text) : text
     files.push({
