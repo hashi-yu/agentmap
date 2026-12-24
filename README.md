@@ -54,7 +54,7 @@ ln -sf "$(pwd)/agentmap.mjs" ~/.local/bin/agentmap
 
 ## CLI commands
 
-All commands are read-only unless a maintain command is explicitly passed `--apply` (which writes an automatic rollback backup first).
+All commands are read-only until you confirm a change: maintain commands need `--apply` (which writes an automatic rollback backup first), and `tui` previews with `f` and writes only after you press `Enter` or `y` (undo with `u`).
 
 - **Inspect:** `status` (default), `tui`, `here`, `skills`, `skill <name>`, `hooks`, `apps`, `plugins`, `mcp`, `worktrees`
 - **Diagnose:** `bloat`, `audit`, `unused`, `diff`

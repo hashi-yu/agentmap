@@ -599,6 +599,20 @@ test('a folder with read-only parts is restored completely', () => {
   } finally { h.end() }
 })
 
+test('CLI help states the confirmed-change TUI behavior and fix/undo keys', () => {
+  const cli = fileURLToPath(new URL('../agentmap.mjs', import.meta.url))
+  const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const run = (...args) => execFileSync(process.execPath, [cli, ...args], { cwd: home, env, encoding: 'utf8', stdio: 'pipe' })
+  const tuiHelp = run('tui', '--help')
+  assert.match(tuiHelp, /Read-only until you confirm a change\./)
+  assert.match(tuiHelp, /\bf\b[^\n]*preview/i)
+  assert.match(tuiHelp, /Enter or y[^\n]*appl/i)
+  assert.match(tuiHelp, /\bu\b[^\n]*undo/i)
+  const topHelp = run('--help')
+  assert.match(topHelp, /Inspect\s+read-only except tui/)
+  assert.doesNotMatch(topHelp, /Inspect\s+read-only\s*\n/)
+})
+
 test('chat memory in the TUI has the sizes of collectBloat, starts no program and opens no credential file', async () => {
   const { execFileSync } = await import('node:child_process')
   const h = changeHome('memory')
