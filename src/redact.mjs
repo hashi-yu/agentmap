@@ -40,9 +40,9 @@ const QUOTED = `"(?:[^"\\\\]|\\\\.)*(?:"|$)|'(?:[^'\\\\]|\\\\.)*(?:'|$)|\`[^\`]*
 const VALUE = `(?:${QUOTED}|[^\\s"'\`]+)+` // a shell word may glue quoted and bare parts together
 // name = value, name: value, "name": value, x["name"] = value, name: Type = value. Names are bounded to stay linear.
 const ASSIGNMENT = new RegExp(`(?<![\\w.-])(["']?)([A-Za-z_][\\w.-]{0,120})\\1(\\]?\\s*(?::\\s*[A-Za-z_][\\w<>\\[\\]|. ]{0,60}?=(?![=>])|:=|={1,3}|:)\\s*)(${VALUE})`, 'g')
-const FLAG = /(?<![\w-])--?([A-Za-z][\w-]{0,80})(=|\s+)/g
+const FLAG = /(?<![\w-])(["']?)--?([A-Za-z][\w-]{0,80})\1(=|\s+)/g
 const FLAG_VALUE = new RegExp(VALUE, 'y')
-const FLAG_LITERAL = new RegExp(QUOTED, 'y')
+const FLAG_LITERAL = new RegExp(QUOTED, 'g')
 const FLAG_ITEM = /(["'])--?([A-Za-z][\w-]{0,80})\1(\s*,\s*)(["'])(?:\\.|(?!\4)[^\\])*(?:\4|$)/g // ["--token", "value"]
 const LONE_FLAG = /(["'])--?([A-Za-z][\w-]{0,80})\1\s*,?\s*$/ // its value is the next item, on the next line
 const INLINE_TABLE = new RegExp(`(?<![\\w-])(["']?(?:[A-Za-z0-9_-]{0,60}[_-])?${CONTAINER}["']?\\s*[:=]\\s*\\{)[^}]*`, 'gi')
@@ -64,25 +64,22 @@ const SHAPES = [
 function redactFlags(out, hide) {
   // Consume a value only for a secret flag. A switch like --verbose may precede --token.
   let start = 0, flags = ''
+  const literals = out.matchAll(FLAG_LITERAL)
+  let literal = literals.next().value
   for (const match of out.matchAll(FLAG)) {
-    if (match.index < start || !isSecretName(match[1])) continue
     const from = match.index + match[0].length
-    let end
-    if (match[2] === '=' && /["']/.test(out[match.index - 1])) {
-      // In ["--token=value", "keep"] the closing quote belongs to the argument.
-      FLAG_LITERAL.lastIndex = match.index - 1
-      const literal = FLAG_LITERAL.exec(out)?.[0]
-      if (literal?.endsWith(literal[0]) && /[\s,\]]/.test(out[FLAG_LITERAL.lastIndex] ?? ' ')) {
-        end = FLAG_LITERAL.lastIndex - 1
-      }
-    }
-    if (end === undefined) {
-      FLAG_VALUE.lastIndex = from
-      if (!FLAG_VALUE.test(out)) continue
-      end = FLAG_VALUE.lastIndex
+    if (from <= start || !isSecretName(match[2])) continue
+    FLAG_VALUE.lastIndex = from
+    if (!FLAG_VALUE.test(out)) continue
+    let end = FLAG_VALUE.lastIndex
+    // Keep the enclosing command or argument quote, unless the shell word continues.
+    while (literal && literal.index + literal[0].length <= match.index) literal = literals.next().value
+    if (literal && literal.index < match.index) {
+      const close = literal.index + literal[0].length - 1
+      if (close >= from && out[close] === out[literal.index] && /[\s,\]]/.test(out[close + 1] ?? ' ')) end = Math.min(end, close)
     }
     const value = out.slice(from, end)
-    if (value === REDACTED || /^-(?:-|[A-Za-z]$)/.test(value)) continue
+    if (value === REDACTED) continue
     flags += out.slice(start, from) + hide(REDACTED)
     start = end
   }
@@ -96,7 +93,13 @@ function scrub(text, { names = true } = {}) {
   let out = stripAnsiControls(text)
     .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, url => url.replace(/\/(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{24,}/g, () => hide('/', REDACTED))) // a private link: the address is the key
     .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
-    .replace(/([?&#;])([\w.-]{1,60})=([^&#;\s"'<>]+)/g, (m, sep, name) => isSecretName(name) || /^(?:sig|signature|code|password)$/i.test(name) ? hide(sep, name, '=', REDACTED) : m)
+    .replace(/[?&#;][\w.-]{1,60}=[^&#\s"'<>]+/g, param => {
+      // A semicolon may introduce a secret, but never ends a secret value.
+      for (const m of param.matchAll(/(?:^[?&#;]|;)([\w.-]{1,60})=/g)) {
+        if (isSecretName(m[1]) || /^(?:sig|signature|code|password)$/i.test(m[1])) return hide(param.slice(0, m.index + m[0].length), REDACTED)
+      }
+      return param
+    })
     .replace(/(\bAuthorization["']?\s*[:=]\s*["']?)([^\r\n"']+)/gi, (m, head, value) => done(value) ? m : hide(head, REDACTED))
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, (m, scheme) => hide(scheme, ' ', REDACTED))
     .replace(/((?:^|\s)(?:-H|--header)(?:\s+|=)["'][^:"']+:\s*)([^"']*)/g, (m, head, value) => done(value) ? m : hide(head, REDACTED))
@@ -167,13 +170,37 @@ const tomlPath = text => (text.match(/"[^"]*"|'[^']*'|[^.\s]+/g) || []).map(p =>
 const secretPath = parts => parts.some(p => CONTAINER_NAME.test(p) || isSecretName(p)) || /^shell_environment_policy\.set$/.test(parts.join('.'))
 const depth = text => { const bare = text.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '').replace(/#.*$/, ''); return (bare.match(/[[{]/g) || []).length - (bare.match(/[\]}]/g) || []).length }
 
+// Read array arguments before the line scrubber can split a multiline string.
+const TOML_STRING = /#[^\n]*|"""(?:[^"\\]|\\[\s\S]|"(?!""))*"{3,5}|'''[\s\S]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g
+
+function redactTomlStrings(text) {
+  let flagEnd = null, hits = 0
+  const clean = text.replace(TOML_STRING, (literal, offset) => {
+    if (literal.startsWith('#')) return literal
+    const quote = literal.startsWith(literal[0].repeat(3)) ? literal.slice(0, 3) : literal[0]
+    const value = literal.slice(quote.length, -quote.length)
+    const previous = flagEnd
+    const flag = /^--?([\w-]+)$/.exec(value)
+    flagEnd = flag && isSecretName(flag[1]) ? offset + literal.length : null
+    if (previous !== null && /^\s*,\s*$/.test(text.slice(previous, offset).replace(/#[^\n]*/g, ''))) {
+      hits++
+      return JSON.stringify(REDACTED)
+    }
+    const r = scrub(value)
+    hits += r.hits
+    return quote + r.text + quote
+  })
+  return { lines: clean.split('\n'), hits }
+}
+
 function redactToml(lines) {
-  let hits = 0, secretTable = false, until = null, open = 0 // until/open: still inside a hidden multi-line value
+  const strings = redactTomlStrings(lines.join('\n'))
+  let hits = strings.hits, secretTable = false, until = null, open = 0 // until/open: still inside a hidden multi-line value
   const out = []
   let plain = []
   const flush = () => { const r = redactText(plain); hits += r.hits; out.push(...r.lines); plain = [] }
   const hide = text => { flush(); hits++; out.push(text) }
-  for (const line of lines) {
+  for (const line of strings.lines) {
     if (until) { if (line.includes(until)) until = null; hide(`  # ${REDACTED}`); continue }
     if (open > 0) { open += depth(line); hide(`  # ${REDACTED}`); continue }
     const table = /^\s*\[{1,2}([^[\]=]+|.*"[^"]*".*)\]{1,2}\s*(?:#.*)?$/.exec(line)

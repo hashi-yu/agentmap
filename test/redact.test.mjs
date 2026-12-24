@@ -372,6 +372,8 @@ test('quoted secret flags and dash-prefixed values keep neighboring options', ()
       }
     }
   }
+  assert.equal(redactInline('run --token --password CANARY'), `run --token ${REDACTED} ${REDACTED}`)
+  assert.equal(redactInline('command = "run --verbose --token CANARY17"'), `command = "run --verbose --token ${REDACTED}"`)
   assert.equal(redactInline('run "--verbose" --output file'), 'run "--verbose" --output file')
 })
 

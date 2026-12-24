@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { isBlockedCredentialFile, REDACTED, redactInline, safeReadPreview } from './redact.mjs'
+import { isBlockedCredentialFile, redactInline, safeReadPreview } from './redact.mjs'
 
 export const CLEAN_KINDS = ['dead-project', 'broken-symlink', 'orphan-hook', 'disabled-plugin']
 export const FIX_KINDS = ['missing-link', 'duplicate-skill', 'sync-instructions']
@@ -844,23 +844,6 @@ export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(hom
 
 // ---- export backup (scrubbed) ----
 
-// A TOML assignment can hide a shell assignment inside a string, and adjacent
-// flags can overlap the flag/value pairs matched by the line scrubber.
-function redactCodexConfig(text) {
-  let flag = null
-  return text.replace(/#[^\n]*|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g, (literal, offset) => {
-    if (literal.startsWith('#')) return literal
-    const value = literal.slice(1, -1)
-    const previous = flag
-    flag = /^--?[\w-]+$/.test(value) ? { value, end: offset + literal.length } : null
-    if (previous && /^\s*,\s*$/.test(text.slice(previous.end, offset).replace(/#[^\n]*/g, ''))) {
-      const pair = previous.value + ' ' + literal
-      if (redactInline(pair) !== pair) return JSON.stringify(REDACTED)
-    }
-    return literal[0] + redactInline(value) + literal[0]
-  })
-}
-
 function skillInventory(homeDir) {
   const generatedAt = new Date().toISOString()
   const dirs = {}
@@ -904,14 +887,13 @@ export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.j
     const preview = safeReadPreview(abs, { maxLines: Infinity })
     if (preview.blocked && isBlockedCredentialFile(fs.realpathSync(abs))) return
     if (!preview.ok || preview.blocked || preview.truncated) throw new Error(`cannot safely export ${relSource}`)
-    const text = preview.lines.join('\n')
-    const content = kind === 'config' ? redactCodexConfig(text) : text
+    const content = preview.lines.join('\n')
     files.push({
       kind,
       source: abs,
       sourceLabel: tilde(abs, homeDir),
       backupName,
-      redacted: preview.redactedCount > 0 || content !== text,
+      redacted: preview.redactedCount > 0,
       content,
       generated: false,
     })
