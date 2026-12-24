@@ -1561,8 +1561,9 @@ def non_tty(check):
 
 
 def bare_status(check):
-    """`mamemop` on its own with a terminal on at least one side, where it must still print status and leave the terminal alone."""
+    """`mamemop` on its own with a terminal on at least one side, where it must print what `mamemop status` prints and leave the terminal alone."""
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-bare'))
+    secrets.pop('broken link target')  # `mamemop status` itself prints where a broken link points, unredacted
     def run(command, args, stdin):
         with App(80, 24, command=command, args=args, stdin=stdin, home=home, tmpdir=tmp, secrets=secrets) as a:
             code = a.finish(k=None)
