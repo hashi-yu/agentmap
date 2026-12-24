@@ -357,6 +357,48 @@ function changeHome(name) {
 const applyIn = (h, rows) => M.executePlan(rows, { apply: true, homeDir: h.homeDir, label: 'tui' })
 const idOf = run => path.basename(run.backupDir)
 
+test('export keeps TOML array syntax and scrubs flags and URL fragments across files', async t => {
+  const h = changeHome('export-args')
+  try {
+    const source = `https://example.org/?v=1#access_token=${secret()}`
+    h.put('.codex/config.toml', `args = [
+ "--token", # service
+ "${secret()}",
+]
+other = ["--token=${secret()}", "keep"]
+more = [
+ '--api-key', # "service"
+ # optional comment
+ '${secret()}', 'keep',
+]
+`)
+    h.put('.codex/hooks.json', JSON.stringify({ command: `run --verbose --token ${secret()}` }))
+    h.put('.agents/.skill-lock.json', JSON.stringify({ source }))
+    fs.symlinkSync(source, h.at('.agents/skills/remote'))
+    const { backupDir } = M.createExportBackup({ homeDir: h.homeDir, apply: true })
+    const read = name => fs.readFileSync(path.join(backupDir, 'files', name), 'utf8')
+    const config = read('codex-config.toml')
+    await t.test('comments between a flag and its value', () => {
+      assert.ok(config.includes(`"--token", # service\n "${REDACTED}",`))
+      assert.ok(config.includes(`# optional comment\n "${REDACTED}", 'keep',`))
+    })
+    await t.test('a preceding switch does not consume a token flag', () => {
+      assert.equal(JSON.parse(read('codex-hooks.json')).command, `run --verbose --token ${REDACTED}`)
+      assertClean(redactInline(`run -v "--token=part"${secret()}`), 'joined shell word')
+    })
+    await t.test('fragment parameters after a query in both lock and inventory', () => {
+      const expected = `https://example.org/?v=1#access_token=${REDACTED}`
+      assert.equal(JSON.parse(read('skill-lock.json')).source, expected)
+      const skills = JSON.parse(read('skill-inventory.json')).dirs['~/.agents/skills']
+      assert.equal(skills.find(s => s.name === 'remote').target, expected)
+    })
+    await t.test('an inline flag keeps its closing quote and remaining arguments', () => {
+      assert.ok(config.includes(`other = ["--token=${REDACTED}", "keep"]`))
+    })
+    assertClean(config, 'exported TOML')
+  } finally { h.end() }
+})
+
 test('backup --apply scrubs every export while rollback restores the original bytes', () => {
   const h = changeHome('export')
   try {

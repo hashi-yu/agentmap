@@ -848,11 +848,12 @@ export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(hom
 // flags can overlap the flag/value pairs matched by the line scrubber.
 function redactCodexConfig(text) {
   let flag = null
-  return text.replace(/"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g, (literal, offset) => {
+  return text.replace(/#[^\n]*|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g, (literal, offset) => {
+    if (literal.startsWith('#')) return literal
     const value = literal.slice(1, -1)
     const previous = flag
     flag = /^--?[\w-]+$/.test(value) ? { value, end: offset + literal.length } : null
-    if (previous && /^\s*,\s*$/.test(text.slice(previous.end, offset))) {
+    if (previous && /^\s*,\s*$/.test(text.slice(previous.end, offset).replace(/#[^\n]*/g, ''))) {
       const pair = previous.value + ' ' + literal
       if (redactInline(pair) !== pair) return JSON.stringify(REDACTED)
     }

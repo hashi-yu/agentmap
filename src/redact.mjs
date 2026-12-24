@@ -40,7 +40,9 @@ const QUOTED = `"(?:[^"\\\\]|\\\\.)*(?:"|$)|'(?:[^'\\\\]|\\\\.)*(?:'|$)|\`[^\`]*
 const VALUE = `(?:${QUOTED}|[^\\s"'\`]+)+` // a shell word may glue quoted and bare parts together
 // name = value, name: value, "name": value, x["name"] = value, name: Type = value. Names are bounded to stay linear.
 const ASSIGNMENT = new RegExp(`(?<![\\w.-])(["']?)([A-Za-z_][\\w.-]{0,120})\\1(\\]?\\s*(?::\\s*[A-Za-z_][\\w<>\\[\\]|. ]{0,60}?=(?![=>])|:=|={1,3}|:)\\s*)(${VALUE})`, 'g')
-const FLAG = new RegExp(`(?<![\\w-])(--?([A-Za-z][\\w-]{0,80}))(=|\\s+)(${VALUE})`, 'g')
+const FLAG = /(?<![\w-])--?([A-Za-z][\w-]{0,80})(=|\s+)/g
+const FLAG_VALUE = new RegExp(VALUE, 'y')
+const FLAG_LITERAL = new RegExp(QUOTED, 'y')
 const FLAG_ITEM = /(["'])--?([A-Za-z][\w-]{0,80})\1(\s*,\s*)(["'])(?:\\.|(?!\4)[^\\])*(?:\4|$)/g // ["--token", "value"]
 const LONE_FLAG = /(["'])--?([A-Za-z][\w-]{0,80})\1\s*,?\s*$/ // its value is the next item, on the next line
 const INLINE_TABLE = new RegExp(`(?<![\\w-])(["']?(?:[A-Za-z0-9_-]{0,60}[_-])?${CONTAINER}["']?\\s*[:=]\\s*\\{)[^}]*`, 'gi')
@@ -59,6 +61,34 @@ const SHAPES = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?/g,
 ]
 
+function redactFlags(out, hide) {
+  // Consume a value only for a secret flag. A switch like --verbose may precede --token.
+  let start = 0, flags = ''
+  for (const match of out.matchAll(FLAG)) {
+    if (match.index < start || !isSecretName(match[1])) continue
+    const from = match.index + match[0].length
+    let end
+    if (match[2] === '=' && /["']/.test(out[match.index - 1])) {
+      // In ["--token=value", "keep"] the closing quote belongs to the argument.
+      FLAG_LITERAL.lastIndex = match.index - 1
+      const literal = FLAG_LITERAL.exec(out)?.[0]
+      if (literal?.endsWith(literal[0]) && /[\s,\]]/.test(out[FLAG_LITERAL.lastIndex] ?? ' ')) {
+        end = FLAG_LITERAL.lastIndex - 1
+      }
+    }
+    if (end === undefined) {
+      FLAG_VALUE.lastIndex = from
+      if (!FLAG_VALUE.test(out)) continue
+      end = FLAG_VALUE.lastIndex
+    }
+    const value = out.slice(from, end)
+    if (value === REDACTED || /^-(?:-|[A-Za-z]$)/.test(value)) continue
+    flags += out.slice(start, from) + hide(REDACTED)
+    start = end
+  }
+  return flags + out.slice(start)
+}
+
 function scrub(text, { names = true } = {}) {
   let hits = 0
   const hide = (...keep) => { hits++; return keep.join('') }
@@ -66,7 +96,7 @@ function scrub(text, { names = true } = {}) {
   let out = stripAnsiControls(text)
     .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, url => url.replace(/\/(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{24,}/g, () => hide('/', REDACTED))) // a private link: the address is the key
     .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
-    .replace(/([?&#;])([\w.-]{1,60})=([^&\s"'<>]+)/g, (m, sep, name) => isSecretName(name) || /^(?:sig|signature|code|password)$/i.test(name) ? hide(sep, name, '=', REDACTED) : m)
+    .replace(/([?&#;])([\w.-]{1,60})=([^&#;\s"'<>]+)/g, (m, sep, name) => isSecretName(name) || /^(?:sig|signature|code|password)$/i.test(name) ? hide(sep, name, '=', REDACTED) : m)
     .replace(/(\bAuthorization["']?\s*[:=]\s*["']?)([^\r\n"']+)/gi, (m, head, value) => done(value) ? m : hide(head, REDACTED))
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, (m, scheme) => hide(scheme, ' ', REDACTED))
     .replace(/((?:^|\s)(?:-H|--header)(?:\s+|=)["'][^:"']+:\s*)([^"']*)/g, (m, head, value) => done(value) ? m : hide(head, REDACTED))
@@ -76,7 +106,7 @@ function scrub(text, { names = true } = {}) {
     out = out
       .replace(INLINE_TABLE, (m, head) => m.slice(head.length).trim() && !done(m) ? hide(head, ' ', REDACTED, ' ') : m)
       .replace(FLAG_ITEM, (m, q, name, sep) => isSecretName(name) && !done(m) ? hide(m.slice(0, m.indexOf(sep, name.length)), sep, `"${REDACTED}"`) : m)
-      .replace(FLAG, (m, flag, name, sep, value) => !isSecretName(name) || done(value) || /^-(?:-|[A-Za-z]$)/.test(value) ? m : hide(flag, sep, REDACTED))
+    out = redactFlags(out, hide)
       .replace(ASSIGNMENT, (m, q, name, sep, value) => {
         const last = /([\w.-]+)\s*=\s*$/.exec(sep)?.[1] || '' // "description: run with API_KEY=value" looks like a typed name
         if (!isSecretName(name) && !isSecretName(last)) return m
