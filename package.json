@@ -1,10 +1,10 @@
 {
   "name": "mamemop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "See and tidy every AI coding agent setup on your Mac — zero-dependency CLI and interactive TUI.",
   "type": "module",
   "bin": {
-    "mamemop": "./mamemop.mjs"
+    "mamemop": "mamemop.mjs"
   },
   "files": [
     "mamemop.mjs",
@@ -36,7 +36,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hashi-yu/mamemop.git"
+    "url": "git+https://github.com/hashi-yu/mamemop.git"
   },
   "homepage": "https://github.com/hashi-yu/mamemop#readme",
   "bugs": {
