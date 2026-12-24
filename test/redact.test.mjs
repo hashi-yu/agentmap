@@ -357,6 +357,48 @@ function changeHome(name) {
 const applyIn = (h, rows) => M.executePlan(rows, { apply: true, homeDir: h.homeDir, label: 'tui' })
 const idOf = run => path.basename(run.backupDir)
 
+test('secret query values include semicolons and stop before the next parameter or fragment', () => {
+  for (const tail of ['&v=1', '#view', '"', ' more', '']) {
+    assert.equal(redactInline('https://example.org/?token=abc;CANARY27' + tail), 'https://example.org/?token=' + REDACTED + tail)
+  }
+  assert.equal(redactInline('?v=1;sig=abc;CANARY27'), '?v=1;sig=' + REDACTED)
+})
+
+test('quoted secret flags and dash-prefixed values keep neighboring options', () => {
+  for (const flag of ['"--token"', "'--api-key'", '--token']) {
+    for (const sep of [' ', '=']) {
+      for (const value of ['CANARY14', '--CANARY18', '-x']) {
+        assert.equal(redactInline(`run --verbose ${flag}${sep}${value} --output file`), `run --verbose ${flag}${sep}${REDACTED} --output file`)
+      }
+    }
+  }
+  assert.equal(redactInline('run "--verbose" --output file'), 'run "--verbose" --output file')
+})
+
+test('export preserves command quotes and masks complete triple-quoted arguments', () => {
+  const h = changeHome('export-multiline')
+  try {
+    const source = `command = "run --verbose --token CANARY17"
+other = 'run --token CANARY17' # keep
+args = [
+ "--token", # service
+ """CANARY13""",
+ "--api-key",
+ '''CANARY13
+CANARY14''',
+ "keep",
+]
+more = ["--token", """CANARY13""", "keep"]
+extra = ["""--token""", '''CANARY13''', "keep"]
+`
+    h.put('.codex/config.toml', source)
+    const { backupDir } = M.createExportBackup({ homeDir: h.homeDir, apply: true })
+    const config = fs.readFileSync(path.join(backupDir, 'files', 'codex-config.toml'), 'utf8')
+    assert.equal(config, source.replace(/CANARY17/g, REDACTED).replace(/"""CANARY13"""|'''CANARY13(?:\nCANARY14)?'''/g, `"${REDACTED}"`))
+    assert.equal(h.read('.codex/config.toml'), source)
+  } finally { h.end() }
+})
+
 test('export keeps TOML array syntax and scrubs flags and URL fragments across files', async t => {
   const h = changeHome('export-args')
   try {
