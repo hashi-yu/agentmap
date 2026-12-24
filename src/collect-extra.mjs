@@ -1138,14 +1138,24 @@ function diffProjects(beforeCount, afterCount, rows) {
 }
 
 export function collectDiff({ save = false } = {}) {
-  const file = path.join(os.tmpdir(), 'agentmap-cache', 'snapshot.json')
+  const dir = path.join(os.tmpdir(), 'agentmap-cache')
+  const file = path.join(dir, 'snapshot.json')
   const currentAt = new Date().toISOString()
   const state = snapshotState()
 
-  let previous = null
-  if (exists(file)) {
-    const raw = readJson(file)
-    if (raw && raw.state && typeof raw.state === 'object') previous = raw
+  if (!lstatSafe(dir)?.isDirectory()) throw new Error('Invalid snapshot directory')
+  fs.chmodSync(dir, 0o700)
+  const stat = lstatSafe(file)
+  const raw = stat?.isFile() ? readJson(file) : null
+  const previous = raw?.state && typeof raw.state === 'object' ? raw : null
+  const migrate = previous && !previous.redactedHooks
+  if (migrate) {
+    // Old hook keys may end mid-credential. Keep directory baselines even if a hook now names the same app.
+    previous.state.hooks = state.hooks
+    previous.state.apps = Object.fromEntries([
+      ...Object.entries(state.apps).filter(([, app]) => !app.dirs.length),
+      ...Object.entries(previous.state.apps || {}).filter(([, app]) => app?.dirs?.length),
+    ])
   }
 
   const rows = []
@@ -1162,12 +1172,16 @@ export function collectDiff({ save = false } = {}) {
   }
 
   let saved = false
-  if (initialized || save) {
+  if (initialized || save || migrate || (stat.mode & 0o777) !== 0o600) {
+    const baseline = initialized || save ? { at: currentAt, state } : previous
+    const temp = file + '.' + crypto.randomUUID()
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.writeFileSync(file, JSON.stringify({ at: currentAt, state }, null, 1))
-      saved = true
-    } catch { saved = false }
+      fs.writeFileSync(temp, JSON.stringify({ ...baseline, redactedHooks: true }, null, 1), { flag: 'wx', mode: 0o600 })
+      fs.renameSync(temp, file)
+      saved = initialized || save
+    } catch {
+      fs.rmSync(temp, { force: true })
+    }
   }
 
   const totals = {

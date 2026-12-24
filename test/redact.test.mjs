@@ -1,11 +1,14 @@
 // The redaction gate against a mock HOME full of made-up secrets. Run: node --test test/redact.test.mjs
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { safeReadPreview, redactInline, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
 
+const modeOf = p => fs.lstatSync(p).mode & 0o777
 const MIN = 6 // a leak is any 6 characters of a secret in a row
 const secrets = []
 let seed = 7
@@ -157,6 +160,87 @@ test('redactInline covers commands, URLs and descriptions', () => {
   assert.equal(stripAnsiControls('\x1b[31mred\x1b[0m\x07 \u202eok'), 'red ok')
 })
 
+function hookCli() {
+  const root = fs.mkdtempSync(path.join(home, 'hooks-'))
+  const cli = fileURLToPath(new URL('../agentmap.mjs', import.meta.url))
+  const run = (...args) => {
+    const env = { HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+    const out = execFileSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: 'utf8', stdio: 'pipe' })
+    assertClean(out, args.join(' '))
+    return out
+  }
+  const cache = path.join(root, 'agentmap-cache')
+  return { root, run, cache, file: path.join(cache, 'snapshot.json') }
+}
+
+test('CLI hook commands are redacted before truncation, including app rows and diff snapshots', () => {
+  const { root, run, cache, file } = hookCli()
+  const put = (file, ...commands) => {
+    const hooks = commands.map(command => ({ type: 'command', command }))
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    fs.writeFileSync(path.join(root, file), JSON.stringify({ hooks: { Stop: [{ hooks }] } }))
+  }
+  put('.claude/settings.json', `curl -H "Authorization: Bearer ${secret()}"`, `/Applications/Acme Helper.app/run --token ${secret()}`)
+  put('.claude/settings.local.json', `run --api-key=${secret()}`, `ENV_TOKEN=${secret()} run`)
+  put('.codex/hooks.json', `curl https://long-username-here:${secret()}@example.org`)
+
+  const hooks = JSON.parse(run('hooks', '--json'))
+  assert.equal(hooks.length, 5)
+  assert.ok(hooks.every(h => h.what.includes(REDACTED) && h.what.length <= 60))
+  assert.ok(run('hooks', '--all').includes(REDACTED))
+  const app = JSON.parse(run('apps', '--json')).find(a => a.app === 'Acme Helper')
+  assert.equal(app.wrote[0].by, 'Acme Helper')
+  assert.equal(JSON.parse(run('json')).hooks.length, 5)
+
+  const checkSnapshot = () => {
+    const text = fs.readFileSync(file, 'utf8')
+    assertClean(text, 'snapshot')
+    assert.equal(JSON.parse(text).state.hooks.length, 5)
+    assert.equal(modeOf(cache), 0o700)
+    assert.equal(modeOf(file), 0o600)
+  }
+  run('diff')
+  checkSnapshot()
+  fs.chmodSync(cache, 0o755)
+  fs.chmodSync(file, 0o644)
+  const { at, state } = JSON.parse(fs.readFileSync(file, 'utf8'))
+  state.hooks = [`codex||~/.codex/hooks.json|Stop: curl https://long-username-here:${secret()}`]
+  state.plugins.removed = {}
+  fs.writeFileSync(file, JSON.stringify({ at, state }))
+  assert.ok(JSON.parse(run('diff', '--json')).rows.some(r => r.kind === 'plugin' && r.name === 'removed'))
+  checkSnapshot()
+  fs.chmodSync(file, 0o644)
+  run('diff', '--save')
+  checkSnapshot()
+})
+
+test('legacy hook migration keeps pending directory app removals until diff --save', () => {
+  const { root, run, cache, file } = hookCli()
+  const dir = path.join(root, '.paseo')
+  fs.mkdirSync(dir)
+  run('diff')
+  const { at, state } = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(state.apps.paseo.hooks, 0)
+  const token = secret()
+  state.hooks = [`codex|${token}|~/.codex/hooks.json|Stop: run --token ${token}`]
+  state.apps[token] = { state: 'missing', hooks: 1, dirs: [] }
+  state.apps.bb = { state: 'missing', hooks: 1, dirs: [] }
+  fs.writeFileSync(file, JSON.stringify({ at, state }))
+  fs.rmdirSync(dir)
+
+  for (let i = 0; i < 2; i++) {
+    const diff = JSON.parse(run('diff', '--json'))
+    assert.equal(diff.saved, false)
+    assert.equal(diff.baselineAt, at)
+    assert.deepEqual(diff.rows, [{ kind: 'app', change: 'removed', name: 'paseo', before: state.apps.paseo, after: null }])
+    assertClean(fs.readFileSync(file, 'utf8'), 'migrated snapshot')
+    assert.equal(modeOf(cache), 0o700)
+    assert.equal(modeOf(file), 0o600)
+  }
+  assert.equal(JSON.parse(run('diff', '--save', '--json')).saved, true)
+  assert.deepEqual(JSON.parse(run('diff', '--json')).rows, [])
+})
+
 test('service lists: private links, headers, arguments, and one part of a big file', () => {
   const mcpServers = {
     web: { type: 'http', url: `https://mcp.example.com/s/${secret('aB3')}/mcp`, headers: { 'X-Custom': secret() } },
@@ -257,7 +341,6 @@ test('sync-instructions: @file includes are synced, real divergence is still fla
 
 // ---- changes and their rollback backups ----
 const M = await import('../src/mutate.mjs')
-const modeOf = p => fs.lstatSync(p).mode & 0o777
 function changeHome(name) {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), `agentmap-change-${name}-`)), at = (...p) => path.join(homeDir, ...p)
   const put = (rel, text, mode = 0o644) => { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.writeFileSync(at(rel), text); fs.chmodSync(at(rel), mode) }
@@ -319,7 +402,6 @@ test('planImpact names files with private values, never the values, and changes 
 })
 
 test('a settings file that is a link into a Git folder: the link survives, and the folder is reported', async () => {
-  const { execFileSync } = await import('node:child_process')
   const h = changeHome('dotfiles')
   try {
     const git = (...a) => execFileSync('git', ['-C', h.at('dotfiles'), '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { stdio: 'pipe' })
