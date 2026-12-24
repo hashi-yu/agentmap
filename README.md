@@ -15,7 +15,7 @@
 
 mamemop is a fast, zero-dependency CLI and interactive TUI for macOS. It shows what is installed across Claude Code, Codex, Antigravity, pi, and OpenCode, and what needs your attention.
 
-The name is *mame* (豆, a tiny bean) plus *mop*.
+The name combines *mame* (豆, a tiny bean, and *まめ*, taking steady care of small details) with *mop*.
 
 <p align="center">
   <img src="assets/tui.svg" alt="mamemop tui home screen: findings and categories on the left, a plain-English explanation of an exposed API key on the right" width="100%">
