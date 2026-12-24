@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drives `node mamemop.mjs tui` in real pseudo-terminals. Run: python3 -B test/tui-pty.py   (exit 0 = all passed, macOS)
+"""Drives `node mamemop.mjs tui`, and `node mamemop.mjs` on its own, in real pseudo-terminals. Run: python3 -B test/tui-pty.py   (exit 0 = all passed, macOS)
 
 Two kinds of session, never mixed:
 - this Mac's own HOME, read under sandbox-exec with every write to HOME denied to the app and its children
@@ -226,7 +226,7 @@ SANDBOX = f'(version 1)(allow default)(deny file-write* (subpath "{HOME}"))'
 
 
 class App:
-    def __init__(self, cols, rows, args=(), env=None, home=None, tmpdir=None, secrets=None, cwd=None):
+    def __init__(self, cols, rows, args=(), env=None, home=None, tmpdir=None, secrets=None, cwd=None, command=('tui',), stdin=None):
         self.m, self.s = pty.openpty()
         self.winsize(cols, rows)
         self.base = termios.tcgetattr(self.s)
@@ -239,13 +239,13 @@ class App:
         self.bad, self.screens, self.summaries = {}, {}, {}
         self.secrets = secrets if secrets is not None else REAL
         e = dict(CLEAN_ENV, TERM='xterm-256color', PATH=SHIM + ':' + os.environ['PATH'], TMPDIR=tmpdir or REAL_TMP, MAMEMOP_TUI_STATE_FD=str(sw), **(env or {}))
-        cmd = ['node', CLI, 'tui', *args]
+        cmd = ['node', CLI, *command, *args]
         if home:
             e['HOME'] = home
         else:
             cmd = ['sandbox-exec', '-p', SANDBOX, *cmd]
         self.t0 = time.perf_counter()
-        self.p = subprocess.Popen(cmd, stdin=self.s, stdout=self.s, stderr=self.s, env=e, cwd=cwd or TMP, pass_fds=[sw], start_new_session=True)
+        self.p = subprocess.Popen(cmd, stdin=self.s if stdin is None else stdin, stdout=self.s, stderr=self.s, env=e, cwd=cwd or TMP, pass_fds=[sw], start_new_session=True)
         os.close(sw)
 
     def winsize(self, cols, rows):
@@ -747,15 +747,15 @@ def real_resize():
         return {'live resize 160x45 -> 80x24 -> 160x45 keeps the item and Explain, and returns to the same screen': mid and same, **a.verdicts('resize')}, a.screens, a.summaries
 
 
-def restore(how, want):
-    with App(80, 24, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
+def restore(how, want, command=('tui',)):
+    with App(80, 24, command=command, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
         a.wait()
         raw_mode = not termios.tcgetattr(a.s)[3] & (termios.ECHO | termios.ICANON)
         code = a.finish(k={'q': b'q', 'Ctrl+C': b'\x03'}.get(how), sig=getattr(signal, how, None) if how.startswith('SIG') else None)
         raw = bytes(a.raw)
         undone = all(raw.rfind(on) > raw.rfind(off) >= 0 for on, off in ((b'\x1b[?1049l', b'\x1b[?1049h'), (b'\x1b[?25h', b'\x1b[?25l'), (b'\x1b[?7h', b'\x1b[?7l')))
         told = how != 'crash' or b'simulated crash' in raw[raw.rfind(b'\x1b[?1049l'):]
-        return {f'terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
+        return {f'{" ".join(("mamemop", *command))}: terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
 
 
 def colorless(cols, rows):
@@ -1560,6 +1560,25 @@ def non_tty(check):
     os.close(m); os.close(s)
 
 
+def bare_status(check):
+    """`mamemop` on its own with a terminal on at least one side, where it must print what `mamemop status` prints and leave the terminal alone."""
+    home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-bare'))
+    secrets.pop('broken link target')  # `mamemop status` itself prints where a broken link points, unredacted
+    def run(command, args, stdin):
+        with App(80, 24, command=command, args=args, stdin=stdin, home=home, tmpdir=tmp, secrets=secrets) as a:
+            code = a.finish(k=None)
+            same_tty = termios.tcgetattr(a.s) == a.base
+            return code, bytes(a.raw), same_tty and not a.st and not re.search(rb'\x1b\[\?', a.raw) and not leaked(secrets, a.raw)
+    run(('status',), [], None)  # the first run ever also says that it is counting transcripts
+    for name, args, stdin in (('--json', ['--json'], None), ('--all', ['--all'], None), ('stdin is not a terminal', [], subprocess.DEVNULL)):
+        code, raw, clean = run((), args, stdin)
+        check(f'mamemop on its own, {name}: status, exit {code}, no terminal modes touched', code == 0 and raw and clean and raw == run(('status',), args, stdin)[1], raw[:300])
+    m, s = pty.openpty()
+    r = subprocess.run(['node', CLI], stdin=s, capture_output=True, env=dict(CLEAN_ENV, HOME=home, TMPDIR=tmp, PATH=SHIM + ':' + os.environ['PATH']), cwd=TMP, timeout=20)
+    os.close(m); os.close(s)
+    check(f'mamemop on its own, piped from a terminal: status, exit {r.returncode}, no escapes', r.returncode == 0 and r.stdout and b'\x1b' not in r.stdout + r.stderr, r.stderr[:300])
+
+
 def codex_only_on_r(check):
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-codex'))
     cache = os.path.join(tmp, 'mamemop-cache/codex-native.json')
@@ -1623,12 +1642,12 @@ def main():
 
     files0 = sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs)
     print('== startup on this Mac, 5 runs per size ==', flush=True)
-    for cols, rows in SIZES:
+    for command, (cols, rows) in [(c, size) for c in (('tui',), ()) for size in SIZES]:
         ms = []
         for _ in range(5):
-            with App(cols, rows) as a:
+            with App(cols, rows, command=command) as a:
                 a.wait(); ms.append(a.first_ms); a.finish()
-        check(f'first frame {cols}x{rows}: median {statistics.median(ms):.0f} ms, range {min(ms):.0f}-{max(ms):.0f} ms (under 500)', statistics.median(ms) < 500)
+        check(f'{" ".join(("mamemop", *command))}: first frame {cols}x{rows}: median {statistics.median(ms):.0f} ms, range {min(ms):.0f}-{max(ms):.0f} ms (under 500)', statistics.median(ms) < 500)
 
     go = lambda fn, *a: (fn, a)
     groups = [
@@ -1638,7 +1657,7 @@ def main():
         ('chat memory', [go(chat_memory, c, r) for c, r in SIZES]),
         ('fix, preview and undo', [go(changes, c, r) for c, r in SIZES]),
         ('other sizes and live resize', [go(real_sizes, c, r) for c, r in [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]] + [go(real_resize)]),
-        ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))]),
+        ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))] + [go(restore, 'q', 0, ())]),
         ('colour', [go(colorless, c, r) for c, r in SIZES]),
     ]
     screens, summaries, mocks = {}, {}, []
@@ -1663,6 +1682,7 @@ def main():
     screen_checks(check, screens, summaries)
     print('== no terminal, Codex, repository ==', flush=True)
     non_tty(check)
+    bare_status(check)
     codex_only_on_r(check)
     check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
 

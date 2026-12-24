@@ -611,6 +611,31 @@ test('CLI help states the confirmed-change TUI behavior and fix/undo keys', () =
   const topHelp = run('--help')
   assert.match(topHelp, /Inspect\s+read-only except tui/)
   assert.doesNotMatch(topHelp, /Inspect\s+read-only\s*\n/)
+  assert.match(topHelp, /in a terminal: [^\n]*same as mamemop tui/)
+  assert.match(topHelp, /piped[^\n]*--json: [^\n]*same as mamemop status/)
+})
+
+test('without a terminal, mamemop on its own prints status', () => {
+  const h = changeHome('bare')
+  try {
+    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+    const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin' }
+    const run = (...args) => {
+      const r = spawnSync(process.execPath, [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8' })
+      return { code: r.status, out: r.stdout, err: r.stderr }
+    }
+    run('status') // the first run ever also says that it is counting transcripts
+    for (const flags of [[], ['--json'], ['--no-color'], ['--all']]) {
+      const bare = run(...flags)
+      assert.equal(bare.code, 0, bare.err)
+      assert.ok(bare.out.trim())
+      assert.doesNotMatch(bare.out + bare.err, /\x1b/)
+      assert.deepEqual(bare, run('status', ...flags))
+    }
+    JSON.parse(run('--json').out)
+    assert.deepEqual(run('--nope'), { code: 1, out: '', err: 'mamemop: unknown option --nope (see mamemop --help)\n' })
+    assert.deepEqual(run('tui'), { code: 1, out: '', err: 'mamemop: tui needs an interactive terminal (TTY)\n' })
+  } finally { h.end() }
 })
 
 test('chat memory in the TUI has the sizes of collectBloat, starts no program and opens no credential file', async () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // mamemop: where AI coding agents' config lives on this machine, who installed it, and which agent loads it.
 // Read-only unless a maintain command is given --apply. Entry point: parses argv, picks a command from the table, reports errors.
-import { COMMANDS, GROUPS, DEFAULT_COMMAND, LIST_FLAGS, CliError, fail } from './src/commands.mjs'
+import { COMMANDS, GROUPS, LIST_FLAGS, CliError, fail } from './src/commands.mjs'
 import { setColor, bold, dim, pad } from './src/render.mjs'
 
 const GLOBAL_FLAGS = {
@@ -38,15 +38,23 @@ function parse(argv) {
 // A flag too wide for the column puts its help on the next line.
 const flagLine = ([name, f]) => { const flag = `--${name}${f.arg ? ' ' + f.arg : ''}`; return flag.length > 26 ? `  ${flag}\n  ${pad('', 26)} ${f.help}` : `  ${pad(flag, 26)} ${f.help}` }
 
+// With no command: the TUI for a person at a terminal, status for scripts, pipes, --json and status's own flags.
+const DEFAULT_NOTES = { tui: 'default in a terminal', status: 'default otherwise' }
+const defaultCommand = opts => {
+  const interactive = process.stdin.isTTY && process.stdout.isTTY && !opts.json
+  return interactive && Object.keys(opts).every(flag => flag in flagsOf(COMMANDS.tui)) ? 'tui' : 'status'
+}
+
 const usageOf = name => [name, ...(COMMANDS[name]?.args || []).map(a => `<${a}>`)].join(' ')
 const HELP_SUMMARY = 'this text; mamemop <command> --help lists that command\'s filters'
 
 function help() {
-  const commandLine = name => `  ${pad(usageOf(name), 14)} ${name === 'help' ? HELP_SUMMARY : COMMANDS[name].summary}${name === DEFAULT_COMMAND ? dim('  (default)') : ''}`
+  const commandLine = name => `  ${pad(usageOf(name), 14)} ${name === 'help' ? HELP_SUMMARY : COMMANDS[name].summary}${DEFAULT_NOTES[name] ? dim(`  (${DEFAULT_NOTES[name]})`) : ''}`
   console.log(`${bold('mamemop')} — where AI coding agents' config lives, who installed it, and which agent loads it.
 
 ${bold('Usage')}
-  mamemop                      health check of this Mac (same as mamemop ${DEFAULT_COMMAND})
+  mamemop                      in a terminal: browse interactively (same as mamemop tui)
+                               piped, no terminal, or --json: health check (same as mamemop status)
   mamemop <command> [options]
 
 ${GROUPS.map(group => `${bold(group.title)}${group.note ? dim('  ' + group.note) : ''}\n${group.commands.map(commandLine).join('\n')}`).join('\n\n')}
@@ -59,8 +67,9 @@ ${flagLine(['apply', { help: 'clean, fix, backup: execute instead of previewing'
   With any of them, or --all, it prints a table. --json prints data.
 
 ${bold('Examples')}
-  mamemop                               is anything wrong on this Mac?
-  mamemop tui                           browse it all interactively
+  mamemop                               browse it all interactively
+  mamemop status                        is anything wrong on this Mac?
+  mamemop | cat                         the same health check, because the output is piped
   mamemop here                          what agents read in this project
   mamemop skills --sort uses --limit 8  the eight most used skills
   mamemop skill bro                     everything about one skill
@@ -96,7 +105,7 @@ function main(argv) {
     return help()
   }
   const bare = !name
-  name ||= DEFAULT_COMMAND
+  name ||= defaultCommand(opts)
   const cmd = COMMANDS[name] || fail(`unknown command "${name}" (see mamemop --help)`)
   const allowed = flagsOf(cmd)
   for (const flag of Object.keys(opts)) if (!(flag in allowed)) fail(bare ? `unknown option --${flag} (see mamemop --help)` : `unknown option --${flag} for "${name}" (see mamemop ${name} --help)`)
