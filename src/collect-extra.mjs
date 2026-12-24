@@ -682,10 +682,16 @@ function addMcpRows(agent, scope, defs, file, rows) {
 
 export function collectMcp({ cwd = process.cwd() } = {}) {
   const rows = []
+  const invalid = []
+  // Strict MCP configs: a parse failure is reported by path only, never with the parser message.
+  const readStrictJson = file => {
+    if (!isFile(file)) return null
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { invalid.push(tilde(file)); return null }
+  }
 
   // Claude Code: ~/.claude.json global and project-scoped servers.
   const claudeFile = home('.claude.json')
-  const claude = readJson(claudeFile)
+  const claude = readStrictJson(claudeFile)
   if (claude && typeof claude === 'object') {
     addMcpRows('claude-code', 'global', claude.mcpServers, claudeFile, rows)
     if (claude.projects && typeof claude.projects === 'object') {
@@ -699,7 +705,7 @@ export function collectMcp({ cwd = process.cwd() } = {}) {
   // Project .mcp.json at the repo root (or cwd).
   const { abs, repoRoot } = projectRoot(cwd)
   const projectMcpFile = path.join(repoRoot || abs, '.mcp.json')
-  const projectMcp = readJson(projectMcpFile)
+  const projectMcp = readStrictJson(projectMcpFile)
   if (projectMcp && typeof projectMcp === 'object') {
     const defs = projectMcp.mcpServers && typeof projectMcp.mcpServers === 'object' ? projectMcp.mcpServers : projectMcp
     addMcpRows('claude-code', 'project', defs, projectMcpFile, rows)
@@ -746,12 +752,12 @@ export function collectMcp({ cwd = process.cwd() } = {}) {
     if (json && typeof json === 'object') addMcpRows('antigravity', 'global', json.mcpServers, file, rows)
   }
   const cursorFile = home('.cursor/mcp.json')
-  const cursor = readJson(cursorFile)
+  const cursor = readStrictJson(cursorFile)
   if (cursor && typeof cursor === 'object') addMcpRows('cursor', 'global', cursor.mcpServers, cursorFile, rows)
 
   const byAgent = {}
   for (const row of rows) byAgent[row.agent] = (byAgent[row.agent] || 0) + 1
-  return { rows, totals: { total: rows.length, byAgent } }
+  return { rows, invalid, totals: { total: rows.length, byAgent } }
 }
 
 // ---- bloat ----
@@ -873,9 +879,11 @@ const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 const JSON_CONFIG_FILES = [
   '~/.claude/settings.json',
   '~/.claude/settings.local.json',
+  '~/.claude.json',
   '~/.codex/hooks.json',
   '~/.agents/.skill-lock.json',
   '~/.claude/plugins/installed_plugins.json',
+  '~/.cursor/mcp.json',
 ]
 const RISK_PATTERNS = [
   { label: 'curl piped to sh/bash', re: /\bcurl\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/i },
@@ -967,9 +975,16 @@ function auditDuplicates(rows) {
   }
 }
 
-function auditConfigs(rows) {
-  for (const spec of JSON_CONFIG_FILES) {
-    const file = fromTilde(spec)
+function auditConfigs(rows, root) {
+  const projectFile = path.join(root, '.mcp.json')
+  const configs = [
+    ...JSON_CONFIG_FILES.map(spec => ({ spec, file: fromTilde(spec) })),
+    { spec: tilde(projectFile), file: projectFile },
+  ]
+  const seen = new Set()
+  for (const { spec, file } of configs) {
+    if (seen.has(file)) continue
+    seen.add(file)
     if (!isFile(file)) continue
     let valid = true
     try { JSON.parse(fs.readFileSync(file, 'utf8')) } catch { valid = false }
@@ -1051,7 +1066,7 @@ export function collectAudit({ cwd = process.cwd(), skills: sharedSkills = null,
   auditSecrets(repoRoot || abs, rows)
   const skills = sharedSkills || collectSkills()
   auditLeaks(skills, rows)
-  auditConfigs(rows)
+  auditConfigs(rows, repoRoot || abs)
   auditSymlinks(rows)
   auditDuplicates(rows)
   auditOrphans(sharedHooks || collectHooks(), rows)

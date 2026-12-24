@@ -7,7 +7,7 @@
     "agentmap": "./agentmap.mjs"
   },
   "scripts": {
-    "test": "node --test test/redact.test.mjs",
+    "test": "node --test test/redact.test.mjs test/mcp-config.test.mjs",
     "test:pty": "python3 -B test/tui-pty.py"
   },
   "engines": {
