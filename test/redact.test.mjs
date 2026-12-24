@@ -357,6 +357,59 @@ function changeHome(name) {
 const applyIn = (h, rows) => M.executePlan(rows, { apply: true, homeDir: h.homeDir, label: 'tui' })
 const idOf = run => path.basename(run.backupDir)
 
+test('backup --apply scrubs every export while rollback restores the original bytes', () => {
+  const h = changeHome('export')
+  try {
+    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+    const run = (...args) => execFileSync(process.execPath, [cli, 'backup', ...args, '--apply'], {
+      cwd: h.homeDir, env: { HOME: h.homeDir, TMPDIR: h.homeDir }, encoding: 'utf8',
+    })
+    const instructions = [
+      ['.claude/CLAUDE.md', 'claude-CLAUDE.md'], ['.codex/AGENTS.md', 'codex-AGENTS.md'],
+      ['.gemini/GEMINI.md', 'gemini-GEMINI.md'], ['.config/opencode/AGENTS.md', 'opencode-AGENTS.md'],
+    ]
+    for (const [file] of instructions) {
+      h.put(file, `notes: ${secret('sk-ant-')}\n-----BEGIN PRIVATE KEY-----\n${secret()}\n-----END PRIVATE KEY-----\n${'ok\n'.repeat(410)}keep this\n`)
+    }
+    const original = `[mcp_servers.a]
+command = "node"
+args = ["--token", "${secret()}", "client.js"]
+api_key = "${secret()}"
+${h.read('.codex/config.toml')}`
+    h.put('.codex/config.toml', original)
+    h.put('.claude/settings.json', JSON.stringify({
+      env: { OTHER: secret() }, theme: 'dark', nested: { password: secret() }, command: `curl --token ${secret()}`,
+    }))
+    h.put('.codex/hooks.json', JSON.stringify({ hooks: { PreToolUse: [
+      { command: `export API_TOKEN=${secret()}` }, { command: `curl -H 'Authorization: Bearer ${secret()}'` },
+      { command: `run --token ${secret()}` }, { command: 'echo ok' },
+    ] } }))
+    const source = `https://user:${secret()}@example.org/repo?token=${secret()}&v=1#eyJ${secret()}.${secret()}.${secret()}`
+    h.put('.agents/.skill-lock.json', JSON.stringify({ skills: { demo: { source } } }))
+    fs.symlinkSync(source, h.at('.agents/skills/remote'))
+    h.put('.codex/auth.json', JSON.stringify({ value: secret() }))
+
+    assert.match(run(), /EXPORTED/)
+    const root = h.at('.mamemop-backups', fs.readdirSync(h.at('.mamemop-backups')).find(id => id.endsWith('-export')))
+    for (const rel of fs.readdirSync(root, { recursive: true })) {
+      const file = path.join(root, rel)
+      if (fs.statSync(file).isFile()) assertClean(fs.readFileSync(file, 'utf8'), rel)
+    }
+    const read = name => fs.readFileSync(path.join(root, 'files', name), 'utf8')
+    for (const [, name] of instructions) assert.match(read(name), /keep this/)
+    assert.ok(read('codex-config.toml').includes(`args = ["--token", "${REDACTED}", "client.js"]`))
+    assert.equal(JSON.parse(read('claude-settings.json')).theme, 'dark')
+    assert.equal(JSON.parse(read('codex-hooks.json')).hooks.PreToolUse[3].command, 'echo ok')
+    assert.match(JSON.parse(read('skill-lock.json')).skills.demo.source, /example\.org\/repo/)
+    assert.ok(JSON.parse(read('skill-inventory.json')).dirs)
+    assert.equal(h.read('.codex/config.toml'), original)
+    const rollback = applyIn(h, h.clean('dead-project'))
+    assert.notEqual(h.read('.codex/config.toml'), original)
+    run('--restore', idOf(rollback))
+    assert.equal(h.read('.codex/config.toml'), original)
+  } finally { h.end() }
+})
+
 test('every change can be undone exactly, and discard leaves no copy behind', () => {
   const h = changeHome('undo')
   try {
