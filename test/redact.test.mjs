@@ -370,6 +370,7 @@ test('query values include embedded apostrophes and retain enclosing quotes', ()
     assert.equal(redactInline(url + "abc'CANARY28" + tail), url + REDACTED + tail)
   }
   assert.equal(redactInline(`curl '${url}abc' --verbose`), `curl '${url}${REDACTED}' --verbose`)
+  assert.equal(redactInline(`curl '${url}abc'; echo ok`), `curl '${url}${REDACTED}'; echo ok`)
   assert.equal(preview('url.toml', `url = '${url}abc'`).text, `url = '${url}${REDACTED}'`)
   assert.equal(preview('url.toml', `url = "${url}abc'CANARY28"`).text, `url = "${url}${REDACTED}"`)
   assert.equal(JSON.parse(preview('url.json', JSON.stringify({ url: url + "abc'CANARY28" })).text).url, url + REDACTED)

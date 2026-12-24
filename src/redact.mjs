@@ -95,7 +95,8 @@ function scrub(text, { names = true } = {}) {
   let out = stripAnsiControls(text)
     .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, url => url.replace(/\/(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{24,}/g, () => hide('/', REDACTED))) // a private link: the address is the key
     .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
-    .replace(/[?&#;][\w.-]{1,60}=[^&#\s"'<>]+/g, param => {
+    // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
+    .replace(/[?&#;][\w.-]{1,60}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
       // A semicolon may introduce a secret, but never ends a secret value.
       for (const m of param.matchAll(/(?:^[?&#;]|;)([\w.-]{1,60})=/g)) {
         if (isSecretName(m[1]) || /^(?:sig|signature|code|password)$/i.test(m[1])) return hide(param.slice(0, m.index + m[0].length), REDACTED)
@@ -182,7 +183,9 @@ function redactTomlStrings(text) {
     const quote = literal.startsWith(literal[0].repeat(3)) ? literal.slice(0, 3) : literal[0]
     const value = literal.slice(quote.length, -quote.length)
     const previous = flagEnd
-    const flag = /^--?([\w-]+)$/.exec(value)
+    // TOML drops one newline immediately after a multiline opening delimiter.
+    const argument = quote.length === 3 ? value.replace(/^\r?\n/, '') : value
+    const flag = /^--?([\w-]+)$/.exec(argument)
     flagEnd = flag && isSecretName(flag[1]) ? offset + literal.length : null
     if (previous !== null && /^\s*,\s*$/.test(text.slice(previous, offset).replace(/#[^\n]*/g, ''))) {
       hits++
