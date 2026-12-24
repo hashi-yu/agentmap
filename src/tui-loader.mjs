@@ -422,9 +422,10 @@ function applyCodex(state, names, checkedAt) {
 }
 
 /**
- * What chats start with, per scope, biggest first: [{ kind: 'skill'|'instruction', path, name, scope, bytes, confirmed }].
+ * What chats start with, per scope, biggest first: [{ kind: 'skill'|'instruction', path, name, scope, bytes, confirmed, tools }].
  * Sizes are those of `mamemop bloat`, but an item counts once here, however many tools load it. A skill is confirmed when
  * a tool said it loads it. One that is only linked counts too, unless it is manual-only, since a tool may well load it.
+ * `tools` holds the same answer for each tool that reads the item: { [tool id]: confirmed }.
  * MCP servers have no known size, so they are not in here.
  */
 export function measureMemory(state) {
@@ -436,10 +437,14 @@ export function measureMemory(state) {
       mcp: { totals: { byAgent: {} } },
       skills: { agents: state.agents.map(a => ({ id: a.id, skills: [] })), rows: skills.map(k => ({ ...k, loaded: Object.fromEntries(state.agents.map(a => [a.id, mayLoad(k, a.id)])) })) },
     })
-    const answered = new Set(skills.filter(k => Object.values(k.loaded).includes(true)).map(k => k.path)), found = new Map()
-    for (const { kind, path, name, bytes } of rows) {
-      const scope = kind === 'skill' ? skills.find(k => k.path === path).scope : state.configFiles.find(f => f.path === path)?.scope
-      if (bytes > 0 && !found.has(path) && (whole || kind === 'skill' || scope === 'repo')) found.set(path, { kind, path, name, scope, bytes, confirmed: kind === 'instruction' || answered.has(path) })
+    const byPath = new Map(skills.map(k => [k.path, k])), found = new Map()
+    for (const { kind, agent, path, name, bytes } of rows) {
+      const skill = kind === 'skill' ? byPath.get(path) : null, scope = skill ? skill.scope : state.configFiles.find(f => f.path === path)?.scope
+      if (!(bytes > 0) || !(whole || skill || scope === 'repo')) continue
+      if (!found.has(path)) found.set(path, { kind, path, name, scope, bytes, confirmed: false, tools: {} })
+      const item = found.get(path)
+      item.tools[agent] = !skill || skill.loaded[agent] === true
+      item.confirmed ||= item.tools[agent]
     }
     return [...found.values()].sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
   }

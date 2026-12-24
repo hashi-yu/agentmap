@@ -1200,16 +1200,68 @@ def chat_memory(cols, rows):
             got.append((last, re.sub(r'\s+', ' ', next(l for l in a.list_rows() if l.startswith('  > '))).strip()[2:])); a.key(DOWN)
         return got
 
+    # what each tool reads, by the heading it belongs under: paths named here from the fixtures, sizes from the command
+    names = {'claude-code': 'Claude Code', 'codex': 'Codex', 'pi': 'pi', 'opencode': 'opencode', 'antigravity': 'Antigravity'}
+    by_tool = {t: {r['path']: r['bytes'] for r in rows_ if r['agent'] == t and r['bytes']} for t in names}
+    G, own = '~/.agents/skills/', '~/projects/app/.claude/skills/app-skill'
+    sections = {False: {t: {'Biggest first': set(by_tool[t]), 'Linked, not confirmed to load': set(), 'Size not measured': set()} for t in names}, True: {}}
+    sections[False]['claude-code']['Linked, not confirmed to load'] = {own}
+    sections[False]['pi']['Linked, not confirmed to load'] = {G + n for n in ('auto-one', 'big', 'small')}
+    sections[False]['opencode']['Linked, not confirmed to load'] = {G + n for n in ('auto-one', 'big', 'small')} | {'~/tools/pack/skills/from-package', '~/tools/checkout/skills/from-git', '~/tools/loose/from-nowhere', own}
+    sections[False]['claude-code']['Size not measured'] = {'~/.claude.json#home-web', '~/.claude.json#home-tool', '~/.claude/settings.json#m', '~/projects/app/.mcp.json#repo-web', '~/projects/app/.claude/settings.json#repo-settings'}
+    sections[False]['codex']['Size not measured'] = {'~/.codex/config.toml#local', '~/.codex/config.toml#remote', '~/projects/app/.codex/config.toml#repo-codex'}
+    for t in ('claude-code', 'codex', 'opencode'):
+        sections[True][t] = {h: {p for p in ps if p.startswith('~/projects/app/')} for h, ps in sections[False][t].items()}
+    ok('the command tells the tools apart', set(by_tool['claude-code']) == {'~/.claude/CLAUDE.md', '~/projects/app/CLAUDE.md', G + 'auto-one'} and set(by_tool['codex']) == {'~/.codex/AGENTS.md', '~/projects/app/AGENTS.md', *(G + n for n in ('auto-one', 'big', 'demo', 'manual-0', 'manual-1'))} and set(by_tool['antigravity']) == {'~/.gemini/GEMINI.md'}, by_tool)
+
+    def weigh(l):  # the bytes a row shows, to within 50 when it is in KB
+        n, unit = re.search(r'([\d.]+) (KB|bytes?) ━', l).groups()
+        return float(n) * (1000 if unit == 'KB' else 1)
+
+    def tool_pages(a, color, text, project):
+        """Every tool under By tool: what its page lists, and that AI Tools leads to the same page."""
+        where = f'{color}, {"this project" if project else "all"}'
+        seen = {}
+        for t, want in sections[project].items():
+            a.goto('memory:tool/' + t, UP).key(SPACE); why = a.pane()
+            ok(f'{where}: Explain for {names[t]} says whose memory it is', a.explained() and f'This is what {names[t]} reads when a chat starts. Other tools are not counted.' in why and ('only what belongs to this project' in why) == project and ('Some skills may not load' in why) == bool(want['Linked, not confirmed to load']) and ('MCP servers add more' in why) == bool(want['Size not measured']), why)
+            a.keys(SPACE, ENTER); snapshot(a, f'memory-tool-{t}-{where.replace(", ", "-")}')
+            page, lines, order = a.st['page'], listing(), [(i.split(':', 1)[1], x) for i, x in walk_rows()]
+            texts, got, at_ = dict(order), {}, 0
+            ok(f'{where}: no row of {names[t]} is cut off', not any('…' in l for l in [*lines, *texts.values(), text['memory:tool/' + t]]), lines)
+            for h in want:  # the page has its groups in this order
+                got[h] = {p for p, _ in order[at_:at_ + len(want[h])]}; at_ += len(want[h])
+            sure = [p for p, _ in order[:len(want['Biggest first'])]]
+            ok(f'{where}: {names[t]} lists its own items and nothing else', page == 'memory:tool/' + t and got == want and len(order) == at_ and [l for l in lines if l in want] == [h for h in want if want[h]], (texts, want))
+            ok(f'{where}: {names[t]} is ranked, with bars and the sizes of the command', [by_tool[t][p] for p in sure] == sorted((by_tool[t][p] for p in sure), reverse=True) and all(f' {size(by_tool[t][p])} ━' in texts[p] for p in sure) and all(('━' in x) == (p not in want['Size not measured']) for p, x in texts.items()), texts)
+            total = re.sub(r'\s*━+$', '', text['memory:tool/' + t]).removeprefix(names[t]).strip()
+            rows_sum, sum_ = [weigh(x) for x in texts.values() if '━' in x], weigh(text['memory:tool/' + t])
+            ok(f'{where}: the size of {names[t]} is the sum of its rows', abs(sum_ - sum(rows_sum)) <= 50 * (len(rows_sum) + 1) and total.startswith('up to ') == bool(want['Linked, not confirmed to load']), (total, rows_sum))
+            a.key(ENTER); ok(f'{where}: a row of {names[t]} opens', a.st['page'] != page); a.key(LEFT)
+            a.key(LEFT); ok(f'{where}: and Left comes back to {names[t]}', a.st['page'] == 'cat:memory' and a.st['sel'] == 'memory:tool/' + t)
+            seen[t] = (lines, total)
+        a.key(LEFT).goto('cat:agents').key(ENTER)
+        for t, name in names.items():
+            if project and t not in sections[True]:
+                continue
+            a.goto('agent:' + t, UP).key(ENTER); snapshot(a, f'agent-{t}-{where.replace(", ", "-")}')
+            flat = re.sub(r'\s+', ' ', a.text())
+            ok(f'{where}: AI Tools gives the same size for {name}', f'Chat memory {seen[t][1]} ' in flat, flat)
+            a.goto('memory:tool/' + t, UP); ok(f'{where}: Explain works there for {name}', a.roundtrip(SPACE)); a.key(ENTER)
+            ok(f'{where}: AI Tools leads to the same page of {name}', a.st['page'] == 'memory:tool/' + t and listing() == seen[t][0], a.text())
+            a.keys(LEFT, LEFT)
+        a.key(LEFT).goto('cat:memory').key(ENTER)
+
     for color, env in (('colour', None), ('NO_COLOR', {'NO_COLOR': '1'})):
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env) as a:
             a.ready().goto('cat:memory')
             ok(f'{color}: the first screen gives the total', re.search(r'Chat Memory +up to \d+\.\d KB', a.text()), a.text())
             a.key(ENTER); snapshot(a, f'memory-{color}'); first = listing()
-            heads = [h for h in ('By kind', 'Biggest first', 'Linked, not confirmed to load', 'Size not measured') if any(l.startswith(h) for l in first)]
-            ok(f'{color}: kinds first, then the biggest', heads[:2] == ['By kind', 'Biggest first'], first)
+            heads = [h for h in ('By tool', 'By kind, all tools together', 'Biggest first', 'Linked, not confirmed to load', 'Size not measured') if any(l.startswith(h) for l in first)]
+            ok(f'{color}: tools first, then kinds, then the biggest', heads[:3] == ['By tool', 'By kind, all tools together', 'Biggest first'], first)
             got = walk_rows(); ids = [i for i, _ in got]; text = dict(got)
             ok(f'{color}: every row is listed once', len(ids) == len(set(ids)), ids)
-            kinds, items = [i for i in ids if i.startswith('memory:')], [i for i in ids if not i.startswith('memory:')]
+            tools, kinds, items = [i for i in ids if i.startswith('memory:tool/')], [i for i in ids if i.startswith('memory:') and '/' not in i], [i for i in ids if not i.startswith('memory:')]
             ok(f'{color}: the 3 kinds', sorted(kinds) == ['memory:instruction', 'memory:mcp', 'memory:skill'] and 'not measured' in text['memory:mcp'] and not bar(text['memory:mcp']), kinds)
             shown = {i.split(':', 1)[1]: t for i, t in got if i in items and not i.startswith('mcp:')}
             ok(f'{color}: each size is the one of "mamemop bloat"', set(told) <= set(shown) and all(f' {size(b)} ━' in shown[p] for p, b in told.items()), (told, shown))
@@ -1219,6 +1271,8 @@ def chat_memory(cols, rows):
             ok(f'{color}: skills no tool has confirmed come after those, and manual-only ones are left out', items.index(rest[0]) == len(sure) and rest[0] == 'skill:~/.agents/skills/small' and not any(n in ' '.join(rest) for n in ('manual-2', 'locked')), rest)
             ok(f'{color}: MCP servers come last, without a bar, and only those that are on', all(i.startswith('mcp:') for i in items[len(sure) + len(rest):]) and any(i.endswith('#home-web') for i in items) and not any(i.endswith('.mcp.json#home-tool') for i in items) and not any(bar(text[i]) for i in items if i.startswith('mcp:')), items)
 
+            ok(f'{color}: every tool that reads something, biggest first', ids[:5] == tools and set(tools) == {f'memory:tool/{t}' for t in names} and [bar(text[t]) for t in tools] == sorted((bar(text[t]) for t in tools), reverse=True) and bar(text[tools[0]]) > 1, [text[t] for t in tools])
+            tool_pages(a, color, text, False)
             a.goto('memory:', UP).goto('memory:instruction', UP)
             for kind, words, below in (('instruction', 'files of notes for your AI tools', 'file:~/.claude/CLAUDE.md'), ('skill', 'Only the name and description', 'skill:~/.agents/skills/big'), ('mcp', 'what it offers', 'mcp:~/.claude.json#home-web')):
                 a.goto('memory:' + kind, UP).key(SPACE); t = a.pane()
@@ -1232,8 +1286,10 @@ def chat_memory(cols, rows):
             a.type('/big').key(ENTER); ok(f'{color}: the list can be searched', a.st['sel'] == 'skill:~/.agents/skills/big' and a.st['items'] == 1, a.text()); a.keys(ESC, ESC)
 
             a.key(TAB).goto('cat:memory').key(SPACE); ok(f'{color}: Explain for the page', a.explained() and 'counted once' in a.pane(), a.pane()); a.keys(SPACE, ENTER)
-            mine = [i for i, _ in walk_rows()]
-            ok(f'{color}: This project holds only what is its own', mine == ['memory:instruction', 'memory:skill', 'memory:mcp', 'file:~/projects/app/AGENTS.md', 'file:~/projects/app/CLAUDE.md', 'skill:~/projects/app/.claude/skills/app-skill', *[i for i in mine if i.startswith('mcp:~/projects/app/')]] and len(mine) == 9, mine)
+            here = dict(walk_rows()); mine = list(here)
+            ok(f'{color}: This project holds only what is its own', mine[3:] == ['memory:instruction', 'memory:skill', 'memory:mcp', 'file:~/projects/app/AGENTS.md', 'file:~/projects/app/CLAUDE.md', 'skill:~/projects/app/.claude/skills/app-skill', *[i for i in mine if i.startswith('mcp:~/projects/app/')]] and len(mine) == 12, mine)
+            ok(f'{color}: This project lists only the tools it has something for', sorted(mine[:3]) == ['memory:tool/claude-code', 'memory:tool/codex', 'memory:tool/opencode'], mine)
+            tool_pages(a, color, here, True)
             code = a.finish(); n = len(COLOR_SGR.findall(bytes(a.raw)))
             ok(f'{color}: exits 0, and colour is used only when allowed', code == 0 and (n > 0) == (env is None))
             words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
@@ -1242,8 +1298,22 @@ def chat_memory(cols, rows):
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets) as a:
         a.ready().key(TAB).goto('cat:memory'); ok('a folder without anything of its own says so', re.search('Chat Memory +Uses global settings only', a.text()), a.text())
         a.key(ENTER); ok('and so does its page', a.st['items'] == 0 and 'Nothing here belongs to this project alone' in a.text(), a.text()); a.finish()
+    notes = os.path.join(TMP, f'only-notes-{cols}'); write(os.path.join(notes, 'AGENTS.md'), 'Read the notes.\n')
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=notes) as a:
+        a.ready().key(TAB).goto('cat:memory').key(ENTER)
+        ok('a folder with nothing but AGENTS.md has Codex under By tool', [i for i, _ in walk_rows() if i.startswith('memory:tool/')] == ['memory:tool/codex'], a.text())
+        a.goto('memory:tool/codex', UP).key(ENTER); ok('and its page holds that file', a.st['page'] == 'memory:tool/codex' and a.st['items'] == 1 and a.st['sel'].endswith('/AGENTS.md'), a.text()); a.finish()
+    os.rename(at('.gemini/GEMINI.md'), os.path.join(tmp, 'GEMINI.md'))
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets) as a:
+        a.ready().goto('cat:memory').key(ENTER)
+        ok('a tool that reads nothing is not under By tool', [i for i, _ in walk_rows() if i == 'memory:tool/antigravity'] == [], a.text())
+        a.key(LEFT).goto('cat:agents').key(ENTER).goto('agent:antigravity').key(ENTER)
+        ok('its own page says none, and offers no empty list', re.search(r'Chat memory +none', a.text()) and 'breakdown' not in a.text(), a.text())
+        a.finish(); out.update(a.verdicts(f'{tag}, nothing read'))
+    os.rename(os.path.join(tmp, 'GEMINI.md'), at('.gemini/GEMINI.md'))
     ok('codex was not started', codex_calls() == calls)
-    ok('0 changes under HOME', fingerprint(home) == before)
+    after = fingerprint(home); moved = {at('.gemini'), at('.gemini/GEMINI.md')}  # by this test, just above
+    ok('0 changes under HOME', {p: v for p, v in after.items() if p not in moved} == {p: v for p, v in before.items() if p not in moved})
     return out, {}, {}
 
 
