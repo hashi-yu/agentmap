@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { safeReadPreview } from './redact.mjs'
+import { REDACTED, redactInline, safeReadPreview } from './redact.mjs'
 
 export const CLEAN_KINDS = ['dead-project', 'broken-symlink', 'orphan-hook', 'disabled-plugin']
 export const FIX_KINDS = ['missing-link', 'duplicate-skill', 'sync-instructions']
@@ -20,7 +20,6 @@ export const SKILL_DIRS = [
   '.gemini/config/skills',
 ]
 const LINK_TARGET_DIRS = ['.claude/skills', '.gemini/config/skills']
-const EXPORT_REDACTED = '<REDACTED>'
 const HOOK_APPS = { orca: 'Orca', herdr: 'herdr', t3: 'T3 Code', bb: 'bb', paseo: 'paseo', takt: 'takt' }
 function hookAppOf(name) {
   const low = String(name || '').toLowerCase()
@@ -845,41 +844,20 @@ export function listBackups({ homeDir = os.homedir(), backupRoot = path.join(hom
 
 // ---- export backup (scrubbed) ----
 
-function redactSettingsJson(text) {
-  const obj = JSON.parse(text)
-  if (obj && typeof obj === 'object' && !Array.isArray(obj) && 'env' in obj) {
-    if (obj.env && typeof obj.env === 'object' && !Array.isArray(obj.env)) {
-      for (const key of Object.keys(obj.env)) obj.env[key] = EXPORT_REDACTED
-    } else if (obj.env !== null && obj.env !== undefined) {
-      obj.env = EXPORT_REDACTED
-    }
-  }
-  const indent = detectIndent(text)
-  const trailing = text.endsWith('\n') ? '\n' : ''
-  return JSON.stringify(obj, null, indent) + trailing
-}
-
+// A TOML assignment can hide a shell assignment inside a string, and adjacent
+// flags can overlap the flag/value pairs matched by the line scrubber.
 function redactCodexConfig(text) {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n'
-  const hasTrailing = text.endsWith(eol)
-  const body = hasTrailing ? text.slice(0, -eol.length) : text
-  const lines = body === '' ? [] : body.split(eol)
-  let inSecretTable = false
-  const out = lines.map(line => {
-    if (/^\s*\[/.test(line) && /\]\s*(?:#.*)?$/.test(line)) {
-      inSecretTable = /^\s*\[mcp_servers\.[^\]]+\.(?:env|headers)\]\s*(?:#.*)?$/.test(line)
-      return line
+  let flag = null
+  return text.replace(/"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g, (literal, offset) => {
+    const value = literal.slice(1, -1)
+    const previous = flag
+    flag = /^--?[\w-]+$/.test(value) ? { value, end: offset + literal.length } : null
+    if (previous && /^\s*,\s*$/.test(text.slice(previous.end, offset))) {
+      const pair = previous.value + ' ' + literal
+      if (redactInline(pair) !== pair) return JSON.stringify(REDACTED)
     }
-    if (!inSecretTable) return line
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith('#')) return line
-    const eq = line.indexOf('=')
-    if (eq <= 0) return line
-    return `${line.slice(0, eq)}= ${JSON.stringify(EXPORT_REDACTED)}`
+    return literal[0] + redactInline(value) + literal[0]
   })
-  let result = out.join(eol)
-  if (hasTrailing) result += eol
-  return result
 }
 
 function skillInventory(homeDir) {
@@ -917,41 +895,49 @@ function skillInventory(homeDir) {
 export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.join(homeDir, '.mamemop-backups'), apply = false, cwd = process.cwd() } = {}) {
   void cwd
   const files = []
-  const addConfigFile = (kind, relSource, backupName, redacted) => {
+  const addConfigFile = (kind, relSource, backupName) => {
     const abs = path.join(homeDir, relSource)
     let st = null
     try { st = fs.statSync(abs) } catch { return }
     if (!st.isFile()) return
-    let content = fs.readFileSync(abs, 'utf8')
-    if (redacted === 'settings') content = redactSettingsJson(content)
-    else if (redacted === 'config') content = redactCodexConfig(content)
+    const preview = safeReadPreview(abs, { maxLines: Infinity })
+    if (preview.blocked) return
+    if (!preview.ok || preview.truncated) throw new Error(`cannot safely export ${relSource}`)
+    const text = preview.lines.join('\n')
+    const content = kind === 'config' ? redactCodexConfig(text) : text
     files.push({
       kind,
       source: abs,
       sourceLabel: tilde(abs, homeDir),
       backupName,
-      redacted: !!redacted,
+      redacted: preview.redactedCount > 0 || content !== text,
       content,
       generated: false,
     })
   }
 
-  addConfigFile('instructions', '.claude/CLAUDE.md', 'claude-CLAUDE.md', false)
-  addConfigFile('instructions', '.codex/AGENTS.md', 'codex-AGENTS.md', false)
-  addConfigFile('instructions', '.gemini/GEMINI.md', 'gemini-GEMINI.md', false)
-  addConfigFile('instructions', '.config/opencode/AGENTS.md', 'opencode-AGENTS.md', false)
-  addConfigFile('settings', '.claude/settings.json', 'claude-settings.json', 'settings')
-  addConfigFile('config', '.codex/config.toml', 'codex-config.toml', 'config')
-  addConfigFile('hooks', '.codex/hooks.json', 'codex-hooks.json', false)
-  addConfigFile('skill-lock', '.agents/.skill-lock.json', 'skill-lock.json', false)
+  addConfigFile('instructions', '.claude/CLAUDE.md', 'claude-CLAUDE.md')
+  addConfigFile('instructions', '.codex/AGENTS.md', 'codex-AGENTS.md')
+  addConfigFile('instructions', '.gemini/GEMINI.md', 'gemini-GEMINI.md')
+  addConfigFile('instructions', '.config/opencode/AGENTS.md', 'opencode-AGENTS.md')
+  addConfigFile('settings', '.claude/settings.json', 'claude-settings.json')
+  addConfigFile('config', '.codex/config.toml', 'codex-config.toml')
+  addConfigFile('hooks', '.codex/hooks.json', 'codex-hooks.json')
+  addConfigFile('skill-lock', '.agents/.skill-lock.json', 'skill-lock.json')
 
-  const inventoryText = JSON.stringify(skillInventory(homeDir), null, 2) + '\n'
+  let inventoryRedacted = false
+  const inventoryText = JSON.stringify(skillInventory(homeDir), (key, value) => {
+    if (key !== 'name' && key !== 'target') return value
+    const clean = redactInline(value)
+    if (clean !== value) inventoryRedacted = true
+    return clean
+  }, 2) + '\n'
   files.push({
     kind: 'skill-inventory',
     source: null,
     sourceLabel: 'skill inventory',
     backupName: 'skill-inventory.json',
-    redacted: false,
+    redacted: inventoryRedacted,
     content: inventoryText,
     generated: true,
   })

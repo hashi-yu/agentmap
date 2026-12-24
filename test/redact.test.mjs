@@ -372,8 +372,8 @@ test('backup --apply scrubs every export while rollback restores the original by
       h.put(file, `notes: ${secret('sk-ant-')}\n-----BEGIN PRIVATE KEY-----\n${secret()}\n-----END PRIVATE KEY-----\n${'ok\n'.repeat(410)}keep this\n`)
     }
     const original = `[mcp_servers.a]
-command = "node"
-args = ["--token", "${secret()}", "client.js"]
+command = "export API_TOKEN=${secret()}"
+args = ["--verbose", "--token", "${secret()}", "client.js"]
 api_key = "${secret()}"
 ${h.read('.codex/config.toml')}`
     h.put('.codex/config.toml', original)
@@ -397,7 +397,7 @@ ${h.read('.codex/config.toml')}`
     }
     const read = name => fs.readFileSync(path.join(root, 'files', name), 'utf8')
     for (const [, name] of instructions) assert.match(read(name), /keep this/)
-    assert.ok(read('codex-config.toml').includes(`args = ["--token", "${REDACTED}", "client.js"]`))
+    assert.ok(read('codex-config.toml').includes(`args = ["--verbose", "--token", "${REDACTED}", "client.js"]`))
     assert.equal(JSON.parse(read('claude-settings.json')).theme, 'dark')
     assert.equal(JSON.parse(read('codex-hooks.json')).hooks.PreToolUse[3].command, 'echo ok')
     assert.match(JSON.parse(read('skill-lock.json')).skills.demo.source, /example\.org\/repo/)
@@ -744,4 +744,17 @@ test('mcp, audit and status identify malformed MCP files without exposing their 
   const out = run(subdir, 'mcp')
   for (const name of ['demo0', 'demo1', 'demo2']) assert.ok(out.includes(name))
   assert.doesNotMatch(out, /malformed JSON/)
+})
+
+test('export skips credential links and refuses to write a partial preview', () => {
+  const h = changeHome('export-limit')
+  try {
+    h.put('.codex/auth.json', JSON.stringify({ value: secret() }))
+    fs.symlinkSync('auth.json', h.at('.codex/hooks.json'))
+    const rows = M.createExportBackup({ homeDir: h.homeDir }).rows
+    assert.ok(!rows.some(row => row.kind === 'hooks'))
+    h.put('.codex/AGENTS.md', 'x'.repeat(300 * 1024) + '\n' + secret('sk-ant-'))
+    assert.throws(() => M.createExportBackup({ homeDir: h.homeDir, apply: true }), /cannot safely export/)
+    assert.ok(!fs.existsSync(h.at('.mamemop-backups')))
+  } finally { h.end() }
 })
