@@ -357,6 +357,174 @@ function changeHome(name) {
 const applyIn = (h, rows) => M.executePlan(rows, { apply: true, homeDir: h.homeDir, label: 'tui' })
 const idOf = run => path.basename(run.backupDir)
 
+test('secret query values include semicolons and stop before the next parameter or fragment', () => {
+  for (const tail of ['&v=1', '#view', '"', ' more', '']) {
+    assert.equal(redactInline('https://example.org/?token=abc;CANARY27' + tail), 'https://example.org/?token=' + REDACTED + tail)
+  }
+  assert.equal(redactInline('?v=1;sig=abc;CANARY27'), '?v=1;sig=' + REDACTED)
+})
+
+test('query values include embedded apostrophes and retain enclosing quotes', () => {
+  const url = 'https://example.org/?token='
+  for (const tail of ['&v=1', '#view', '']) {
+    assert.equal(redactInline(url + "abc'CANARY28" + tail), url + REDACTED + tail)
+  }
+  assert.equal(redactInline(`curl '${url}abc' --verbose`), `curl '${url}${REDACTED}' --verbose`)
+  assert.equal(redactInline(`curl '${url}abc'; echo ok`), `curl '${url}${REDACTED}'; echo ok`)
+  assert.equal(preview('url.toml', `url = '${url}abc'`).text, `url = '${url}${REDACTED}'`)
+  assert.equal(preview('url.toml', `url = "${url}abc'CANARY28"`).text, `url = "${url}${REDACTED}"`)
+  assert.equal(JSON.parse(preview('url.json', JSON.stringify({ url: url + "abc'CANARY28" })).text).url, url + REDACTED)
+})
+
+test('export recognizes a TOML flag after the opening newline of a multiline string', () => {
+  const h = changeHome('export-newline')
+  try {
+    const source = [`"""`, `'''`].flatMap((quote, i) => ['\n', '\r\n'].map((newline, j) =>
+      `args${i}${j} = [${quote}${newline}--token${quote}, "CANARY29", "keep"]`)).join('\n')
+    h.put('.codex/config.toml', source)
+    const { backupDir } = M.createExportBackup({ homeDir: h.homeDir, apply: true })
+    const config = fs.readFileSync(path.join(backupDir, 'files', 'codex-config.toml'), 'utf8')
+    assert.equal(config, source.replaceAll('\r\n', '\n').replaceAll('CANARY29', REDACTED))
+    const parsed = execFileSync('python3', ['-B', '-c', 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())))'], { input: config })
+    assert.deepEqual(Object.values(JSON.parse(parsed)), Array(4).fill(['--token', REDACTED, 'keep']))
+  } finally { h.end() }
+})
+
+test('quoted secret flags and dash-prefixed values keep neighboring options', () => {
+  for (const flag of ['"--token"', "'--api-key'", '--token']) {
+    for (const sep of [' ', '=']) {
+      for (const value of ['CANARY14', '--CANARY18', '-x']) {
+        assert.equal(redactInline(`run --verbose ${flag}${sep}${value} --output file`), `run --verbose ${flag}${sep}${REDACTED} --output file`)
+      }
+    }
+  }
+  assert.equal(redactInline('run --token --password CANARY'), `run --token ${REDACTED} ${REDACTED}`)
+  assert.equal(redactInline('command = "run --verbose --token CANARY17"'), `command = "run --verbose --token ${REDACTED}"`)
+  assert.equal(redactInline('run "--verbose" --output file'), 'run "--verbose" --output file')
+})
+
+test('export preserves command quotes and masks complete triple-quoted arguments', () => {
+  const h = changeHome('export-multiline')
+  try {
+    const source = `command = "run --verbose --token CANARY17"
+other = 'run --token CANARY17' # keep
+args = [
+ "--token", # service
+ """CANARY13""",
+ "--api-key",
+ '''CANARY13
+CANARY14''',
+ "keep",
+]
+more = ["--token", """CANARY13""", "keep"]
+spaced = ["--token" , """CANARY13""", "--verbose"]
+split = ["--token",
+ """CANARY13""", "--verbose"]
+extra = ["""--token""", '''CANARY13''', "keep"]
+`
+    h.put('.codex/config.toml', source)
+    const { backupDir } = M.createExportBackup({ homeDir: h.homeDir, apply: true })
+    const config = fs.readFileSync(path.join(backupDir, 'files', 'codex-config.toml'), 'utf8')
+    assert.equal(config, source.replace(/CANARY17/g, REDACTED).replace(/"""CANARY13"""|'''CANARY13(?:\nCANARY14)?'''/g, `"${REDACTED}"`))
+    assert.equal(h.read('.codex/config.toml'), source)
+  } finally { h.end() }
+})
+
+test('export keeps TOML array syntax and scrubs flags and URL fragments across files', async t => {
+  const h = changeHome('export-args')
+  try {
+    const source = `https://example.org/?v=1#access_token=${secret()}`
+    h.put('.codex/config.toml', `args = [
+ "--token", # service
+ "${secret()}",
+]
+other = ["--token=${secret()}", "keep"]
+more = [
+ '--api-key', # "service"
+ # optional comment
+ '${secret()}', 'keep',
+]
+`)
+    h.put('.codex/hooks.json', JSON.stringify({ command: `run --verbose --token ${secret()}` }))
+    h.put('.agents/.skill-lock.json', JSON.stringify({ source }))
+    fs.symlinkSync(source, h.at('.agents/skills/remote'))
+    const { backupDir } = M.createExportBackup({ homeDir: h.homeDir, apply: true })
+    const read = name => fs.readFileSync(path.join(backupDir, 'files', name), 'utf8')
+    const config = read('codex-config.toml')
+    await t.test('comments between a flag and its value', () => {
+      assert.ok(config.includes(`"--token", # service\n "${REDACTED}",`))
+      assert.ok(config.includes(`# optional comment\n "${REDACTED}", 'keep',`))
+    })
+    await t.test('a preceding switch does not consume a token flag', () => {
+      assert.equal(JSON.parse(read('codex-hooks.json')).command, `run --verbose --token ${REDACTED}`)
+      assertClean(redactInline(`run -v "--token=part"${secret()}`), 'joined shell word')
+    })
+    await t.test('fragment parameters after a query in both lock and inventory', () => {
+      const expected = `https://example.org/?v=1#access_token=${REDACTED}`
+      assert.equal(JSON.parse(read('skill-lock.json')).source, expected)
+      const skills = JSON.parse(read('skill-inventory.json')).dirs['~/.agents/skills']
+      assert.equal(skills.find(s => s.name === 'remote').target, expected)
+    })
+    await t.test('an inline flag keeps its closing quote and remaining arguments', () => {
+      assert.ok(config.includes(`other = ["--token=${REDACTED}", "keep"]`))
+    })
+    assertClean(config, 'exported TOML')
+  } finally { h.end() }
+})
+
+test('backup --apply scrubs every export while rollback restores the original bytes', () => {
+  const h = changeHome('export')
+  try {
+    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+    const run = (...args) => execFileSync(process.execPath, [cli, 'backup', ...args, '--apply'], {
+      cwd: h.homeDir, env: { HOME: h.homeDir, TMPDIR: h.homeDir }, encoding: 'utf8',
+    })
+    const instructions = [
+      ['.claude/CLAUDE.md', 'claude-CLAUDE.md'], ['.codex/AGENTS.md', 'codex-AGENTS.md'],
+      ['.gemini/GEMINI.md', 'gemini-GEMINI.md'], ['.config/opencode/AGENTS.md', 'opencode-AGENTS.md'],
+    ]
+    for (const [file] of instructions) {
+      h.put(file, `notes: ${secret('sk-ant-')}\n-----BEGIN PRIVATE KEY-----\n${secret()}\n-----END PRIVATE KEY-----\n${'ok\n'.repeat(410)}keep this\n`)
+    }
+    const original = `[mcp_servers.a]
+command = "export API_TOKEN=${secret()}"
+args = ["--verbose", "--token", "${secret()}", "client.js"]
+api_key = "${secret()}"
+${h.read('.codex/config.toml')}`
+    h.put('.codex/config.toml', original)
+    h.put('.claude/settings.json', JSON.stringify({
+      env: { OTHER: secret() }, theme: 'dark', nested: { password: secret() }, command: `curl --token ${secret()}`,
+    }))
+    h.put('.codex/hooks.json', JSON.stringify({ hooks: { PreToolUse: [
+      { command: `export API_TOKEN=${secret()}` }, { command: `curl -H 'Authorization: Bearer ${secret()}'` },
+      { command: `run --token ${secret()}` }, { command: 'echo ok' },
+    ] } }))
+    const source = `https://user:${secret()}@example.org/repo?token=${secret()}&v=1#eyJ${secret()}.${secret()}.${secret()}`
+    h.put('.agents/.skill-lock.json', JSON.stringify({ skills: { demo: { source } } }))
+    fs.symlinkSync(source, h.at('.agents/skills/remote'))
+    h.put('.codex/auth.json', JSON.stringify({ value: secret() }))
+
+    assert.match(run(), /EXPORTED/)
+    const root = h.at('.mamemop-backups', fs.readdirSync(h.at('.mamemop-backups')).find(id => id.endsWith('-export')))
+    for (const rel of fs.readdirSync(root, { recursive: true })) {
+      const file = path.join(root, rel)
+      if (fs.statSync(file).isFile()) assertClean(fs.readFileSync(file, 'utf8'), rel)
+    }
+    const read = name => fs.readFileSync(path.join(root, 'files', name), 'utf8')
+    for (const [, name] of instructions) assert.match(read(name), /keep this/)
+    assert.ok(read('codex-config.toml').includes(`args = ["--verbose", "--token", "${REDACTED}", "client.js"]`))
+    assert.equal(JSON.parse(read('claude-settings.json')).theme, 'dark')
+    assert.equal(JSON.parse(read('codex-hooks.json')).hooks.PreToolUse[3].command, 'echo ok')
+    assert.match(JSON.parse(read('skill-lock.json')).skills.demo.source, /example\.org\/repo/)
+    assert.ok(JSON.parse(read('skill-inventory.json')).dirs)
+    assert.equal(h.read('.codex/config.toml'), original)
+    const rollback = applyIn(h, h.clean('dead-project'))
+    assert.notEqual(h.read('.codex/config.toml'), original)
+    run('--restore', idOf(rollback))
+    assert.equal(h.read('.codex/config.toml'), original)
+  } finally { h.end() }
+})
+
 test('every change can be undone exactly, and discard leaves no copy behind', () => {
   const h = changeHome('undo')
   try {
@@ -729,4 +897,17 @@ test('mcp, audit and status identify malformed MCP files without exposing their 
   const out = run(subdir, 'mcp')
   for (const name of ['demo0', 'demo1', 'demo2']) assert.ok(out.includes(name))
   assert.doesNotMatch(out, /malformed JSON/)
+})
+
+test('export skips credential links and refuses to write a partial preview', () => {
+  const h = changeHome('export-limit')
+  try {
+    h.put('.codex/auth.json', JSON.stringify({ value: secret() }))
+    fs.symlinkSync('auth.json', h.at('.codex/hooks.json'))
+    const rows = M.createExportBackup({ homeDir: h.homeDir }).rows
+    assert.ok(!rows.some(row => row.kind === 'hooks'))
+    h.put('.codex/AGENTS.md', 'x'.repeat(300 * 1024) + '\n' + secret('sk-ant-'))
+    assert.throws(() => M.createExportBackup({ homeDir: h.homeDir, apply: true }), /cannot safely export/)
+    assert.ok(!fs.existsSync(h.at('.mamemop-backups')))
+  } finally { h.end() }
 })
