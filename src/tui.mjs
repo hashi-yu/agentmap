@@ -197,13 +197,14 @@ export function runTui({ color = true } = {}) {
     return count(state.plugins, x => x.agent === p.agent && x.name === p.name) > 1 && p.marketplace ? T.TAG.from(p.marketplace) : ''
   }
   // What fills a chat at its start, in the active scope: what was measured, then the servers, whose size nobody knows.
-  function memory(part) {
-    const measured = (state.memory?.[scope] || []).filter(m => m.kind !== 'skill' || state.skills.some(k => k.path === m.path)) // after a reload, until it is measured again
-    return { measured, servers: part.mcp.filter(m => m.enabled), upTo: measured.some(m => !m.confirmed) }
+  // With a tool, only what that tool reads, and confirmed means confirmed for that tool.
+  function memory(part, tool = null) {
+    const all = (state.memory?.[scope] || []).filter(m => m.kind !== 'skill' || state.skills.some(k => k.path === m.path)) // after a reload, until it is measured again
+    const measured = tool ? all.filter(m => tool in m.tools).map(m => ({ ...m, confirmed: m.tools[tool] })) : all
+    return { measured, servers: part.mcp.filter(m => m.enabled && (!tool || m.agent === tool)), upTo: measured.some(m => !m.confirmed) }
   }
   const bytesOf = list => list.reduce((sum, m) => sum + m.bytes, 0)
-  function memoryTag(part) {
-    const { measured, servers, upTo } = memory(part)
+  function memoryTag({ measured, servers, upTo }) {
     if (measured.length) return T.MEMORY.size(bytesOf(measured), upTo)
     if (!state.memory) return state.loading.memory ? T.VALUE.counting : T.MEMORY.notMeasured
     return servers.length ? T.MEMORY.notMeasured : scope === 'repo' ? T.SCOPE.globalOnly : T.VALUE.none
@@ -259,7 +260,10 @@ export function runTui({ color = true } = {}) {
     memory: s => {
       const all = memory(s), kinds = ['instruction', 'skill'].map(kind => [kind, all.measured.filter(m => m.kind === kind)]).filter(([, list]) => list.length).sort((a, b) => bytesOf(b[1]) - bytesOf(a[1]))
       const most = kinds.length ? bytesOf(kinds[0][1]) : 1
-      return [...memoryNote(), ...grouped([[T.MEMORY.byKind, [
+      const tools = state.agents.map(a => ({ id: a.id, own: memory(s, a.id) })).filter(({ own }) => own.measured.length || own.servers.length)
+        .map(({ id, own }) => ({ id, own, bytes: bytesOf(own.measured) })).sort((a, b) => b.bytes - a.bytes)
+      const toolRow = ({ id, own, bytes }) => ({ ...row('memory:tool/' + id, agentName(id), memoryTag(own)), bar: bytes / (tools[0].bytes || 1) })
+      return [...memoryNote(), ...grouped([[T.MEMORY.byTool, tools.map(toolRow)], [T.MEMORY.byKind, [
         ...kinds.map(([kind, list]) => ({ ...row('memory:' + kind, T.MEMORY.kind[kind], T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed))), bar: bytesOf(list) / most })),
         ...(all.servers.length ? [row('memory:mcp', T.MEMORY.kind.mcp, T.MEMORY.notMeasured)] : []),
       ]], ...memoryGroups(all)])]
@@ -334,7 +338,7 @@ export function runTui({ color = true } = {}) {
           else if (!s.agents.find(a => a.id === 'codex').checked && !s.loading.codex) out.push(NOTE(T.LABEL.codexUnchecked))
           return [...out, GAP, H(T.LABEL.browse), ...Object.keys(T.CATEGORY).map(c => {
             const n = itemsOf(CATS[c](part)).length
-            return row('cat:' + c, T.CATEGORY[c].name, c === 'memory' ? memoryTag(part) : c === 'worktrees' && s.loading.worktrees && !s.worktrees.length ? V.counting : here && !n ? (c === 'worktrees' ? T.SCOPE.noFolders : T.SCOPE.globalOnly) : String(n))
+            return row('cat:' + c, T.CATEGORY[c].name, c === 'memory' ? memoryTag(memory(part)) : c === 'worktrees' && s.loading.worktrees && !s.worktrees.length ? V.counting : here && !n ? (c === 'worktrees' ? T.SCOPE.noFolders : T.SCOPE.globalOnly) : String(n))
           })]
         } }
       }
@@ -344,6 +348,14 @@ export function runTui({ color = true } = {}) {
       }
       case 'cat': return { kind, title: T.CATEGORY[key].name, line: T.CATEGORY[key].line, facts: [], rows: () => { const rows = CATS[key](scoped()); return rows.length || scope === 'global' ? rows : [NOTE(T.SCOPE.emptyPage)] }, explain: () => T.explain(id) }
       case 'memory': {
+        const tool = key.startsWith('tool/') && s.agents.find(a => a.id === key.slice(5))
+        if (tool) {
+          const own = memory(scoped(), tool.id), of = kind => own.measured.filter(m => m.kind === kind)
+          return { kind: 'list', title: T.MEMORY.ofTool(tool.name), facts: [[F.memory, memoryTag(own)],
+            ...['instruction', 'skill'].filter(k => of(k).length).map(k => [T.MEMORY.kind[k], T.MEMORY.size(bytesOf(of(k)), of(k).some(m => !m.confirmed))]),
+            ...(own.servers.length ? [[T.MEMORY.kind.mcp, T.MEMORY.servers(own.servers.length)]] : [])],
+            explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own))] }
+        }
         const { measured, servers } = memory(scoped()), list = measured.filter(m => m.kind === key), on = key === 'mcp' ? servers : list
         return { kind: 'list', title: T.MEMORY.kind[key], facts: [[F.memory, list.length ? T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed)) : key === 'mcp' ? T.MEMORY.notMeasured : V.none], [F.count, String(on.length)]],
           explain: () => T.explain(id), rows: () => grouped(memoryGroups({ measured: list, servers: key === 'mcp' ? servers : [] })) }
@@ -352,14 +364,15 @@ export function runTui({ color = true } = {}) {
         const a = s.agents.find(x => x.id === key)
         if (!a) return none
         const codex = key === 'codex', part = scoped(), hooks = count(part.hooks, h => h.agent === key)
+        const atStart = memory(part, key), startItems = atStart.measured.length + atStart.servers.length
         const { mode, codexRefresh, linked, off, loaded, manual } = agentSkillState(a, part, scope), confirmed = mode === 'confirmed'
         const skillsFact = confirmed ? V.skillsLoaded(a.total, a.manualLoaded) : (codexRefresh ? V.skillsLinkedCodex : V.skillsLinked)(linked.length, off.length)
         const listRow = (which, title, list) => row(`list:${key}/${which}`, title, String(list.length))
         const skillRows = confirmed ? [...(manual.length ? [listRow('manual', T.LISTS.toolManual, manual)] : []), listRow('skills', T.LISTS.toolSkills, loaded)]
           : [...(linked.length ? [listRow('linked', T.LISTS.toolLinked, linked)] : []), ...(off.length ? [listRow('off', T.LISTS.toolOff, off)] : [])]
-        return { kind, title: a.name, facts: [[F.skills, skillsFact], [F.hooks, String(hooks || V.none)], ...(codex && confirmed && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
+        return { kind, title: a.name, facts: [[F.memory, memoryTag(atStart)], [F.skills, skillsFact], [F.hooks, String(hooks || V.none)], ...(codex && confirmed && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
           explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length, inProject: scope === 'repo' }),
-          rows: () => [...skillRows,
+          rows: () => [...(startItems ? [row('memory:tool/' + key, T.LISTS.toolMemory, String(startItems))] : []), ...skillRows,
             ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length))] : []),
             ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length))] : []), ...part.configFiles.filter(f => f.agent === key).map(f => fileRow(f.path))] }
       }

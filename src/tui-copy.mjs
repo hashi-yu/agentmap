@@ -170,7 +170,10 @@ export const MEMORY = {
   size: (bytes, upTo) => `${upTo ? 'up to ' : ''}${diskSize(bytes)}`,
   atStart: (bytes, confirmed) => `${diskSize(bytes)} when a chat starts${confirmed ? '' : ', if it loads'}`,
   notMeasured: 'not measured',
-  byKind: 'By kind',
+  servers: n => `${n}, not measured`,
+  ofTool: name => `${name} chat memory`,
+  byTool: 'By tool',
+  byKind: 'By kind, all tools together',
   ranked: 'Biggest first',
   maybe: 'Linked, not confirmed to load',
   unknownSize: 'Size not measured',
@@ -201,6 +204,7 @@ export const LISTS = {
   toolLinked: 'Linked skills (not confirmed)',
   toolOff: 'Linked skills turned off',
   toolHooks: 'Hooks',
+  toolMemory: 'Chat memory breakdown',
   claudeMissing: 'Skills Claude Code can\'t see',
   deletedFolders: 'Deleted folders',
 }
@@ -418,9 +422,15 @@ export const EXPLAIN = {
     todo: 'Press Enter to pick a tool and see what it loads.',
   }),
   'cat:memory': () => ({
-    means: 'Your AI tools read these when a chat starts. Each item is counted once here, and a chat only gets those of its own tool.',
+    means: 'Your AI tools read these when a chat starts. A chat only gets those of its own tool, as shown under By tool. In the other lists each item is counted once for all tools.',
     matters: 'The more is read at the start, the less room is left for your work. That is a cost, not a security risk.',
-    todo: 'Press Enter on the biggest items to see what they hold. Shorten long instructions, and turn off what you never use.',
+    todo: 'Press Enter to pick a tool or one of the biggest items. Shorten long instructions, and turn off what you never use.',
+    hint: 'mamemop bloat',
+  }),
+  'memory:tool': d => ({
+    means: `This is what ${d.name} reads when a chat starts. Other tools are not counted.${d.inProject ? ' It covers only what belongs to this project. Your global settings add to it.' : ''}`,
+    matters: `The more it reads, the less room is left for your work.${d.upTo ? ' Some skills may not load, so the real size can be smaller.' : ''}${d.servers ? ' MCP servers add more, but their size is not known here.' : ''} That is a cost, not a security risk.`,
+    todo: 'Press Enter to see what it reads, biggest first. Shorten long instructions, and turn off what you never use.',
     hint: 'mamemop bloat',
   }),
   'memory:instruction': () => ({
