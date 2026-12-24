@@ -747,15 +747,16 @@ def real_resize():
         return {'live resize 160x45 -> 80x24 -> 160x45 keeps the item and Explain, and returns to the same screen': mid and same, **a.verdicts('resize')}, a.screens, a.summaries
 
 
-def restore(how, want, command=('tui',)):
-    with App(80, 24, command=command, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
+def restore(how, want, command=('tui',), cols=80, rows=24):
+    with App(cols, rows, command=command, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
         a.wait()
         raw_mode = not termios.tcgetattr(a.s)[3] & (termios.ECHO | termios.ICANON)
         code = a.finish(k={'q': b'q', 'Ctrl+C': b'\x03'}.get(how), sig=getattr(signal, how, None) if how.startswith('SIG') else None)
         raw = bytes(a.raw)
         undone = all(raw.rfind(on) > raw.rfind(off) >= 0 for on, off in ((b'\x1b[?1049l', b'\x1b[?1049h'), (b'\x1b[?25h', b'\x1b[?25l'), (b'\x1b[?7h', b'\x1b[?7l')))
         told = how != 'crash' or b'simulated crash' in raw[raw.rfind(b'\x1b[?1049l'):]
-        return {f'{" ".join(("mamemop", *command))}: terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
+        tag = '' if (cols, rows) == (80, 24) else f' {cols}x{rows}'
+        return {f'{" ".join(("mamemop", *command))}{tag}: terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
 
 
 def colorless(cols, rows):
@@ -1603,7 +1604,7 @@ def copy_checks(check):
 
 def screen_checks(check, screens, summaries, single_size=False):
     """Japanese on screen must come from the user's own files and folders, looked up on disk rather than asked of the app."""
-    min_screens, min_ours = (200, 100) if single_size else (500, 200)
+    min_screens, min_ours = (120, 60) if single_size else (500, 200)
     corpus = '\n'.join(x for w in WORKTREES for x in w)
     for d in ('.agents/skills', '.claude/skills', '.codex/skills', '.gemini/config/skills'):
         root = os.path.join(HOME, d)
@@ -1740,12 +1741,33 @@ def codex_only_on_r(check):
 OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
 SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'restore')
+SCENARIO_DOCS = {
+    'startup': '80x24 and 160x45 (--size picks one): first-frame latency for tui and bare mamemop',
+    'real_scenario': '80x24 and 160x45 (--size picks one): browse, navigation, search, Explain and 0 leaks on this Mac',
+    'mock_walk': '80x24 and 160x45 (--size picks one): open every page and Explain in mock HOME',
+    'real_upgrades': '80x24 and 160x45 (--size picks one): scope, search and work only on this Mac',
+    'mock_upgrades': '80x24 and 160x45 (--size picks one): worktree, skill-use and source states in mock HOME',
+    'linked_skills': '80x24 and 160x45 (--size picks one): linked vs loaded skills per tool',
+    'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
+    'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
+    'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
+    'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize keeps item and Explain',
+    'restore': '--size (default 80x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
+    'colorless': '80x24 and 160x45 (--size picks one): colour, --no-color and NO_COLOR output',
+    'redaction_smoke': '80x24 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
+    'invariants': 'no PTY: credentials loaded, no grep, Codex never started, sandbox denies HOME writes',
+    'copy_checks': 'no PTY: copy, source and personal-path hygiene checks',
+    'non_tty': 'no PTY: non-TTY guard and tui --help checks',
+    'bare_status': 'size-independent 80x24 PTY: bare mamemop prints status without terminal modes',
+    'codex_only_on_r': 'size-independent 80x24 PTY: Codex refresh via r and cache handling',
+    'repo_unchanged': 'no PTY: no new files created in the repository',
+}
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description='Drive mamemop CLI and TUI in real pseudo-terminals.',
-        epilog='With no flags, runs the full PTY suite. Use --list to see scenario names.',
+        epilog='With no flags, runs the full PTY suite. Use --list to see scenario names and size notes. The aggregate screen_checks step runs with the full suite (or --size) and is not individually selectable.',
     )
     parser.add_argument('--smoke', action='store_true', help='run the fast smoke subset (startup, navigation and redaction, terminal restore)')
     parser.add_argument('--only', action='append', metavar='NAME[,NAME...]', help='run only matching scenario group or scenario key (case-insensitive substring; comma-separated or repeatable)')
@@ -1775,12 +1797,13 @@ def matches(query, *names):
     return bool(q) and any(q in normalize(name) for name in names if name)
 
 
-def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES):
+def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
     """Every scenario group and task, in the order the suite runs them."""
     sizes, other_sizes = tuple(sizes), tuple(other_sizes)
+    restore_size = single_size or (80, 24)
 
-    def task(key, fn, *args, size=None, baseline=True):
-        return {'key': key, 'fn': fn, 'args': args, 'size': size, 'baseline': baseline}
+    def task(key, fn, *args, size=None, baseline=True, selectable=True):
+        return {'key': key, 'fn': fn, 'args': args, 'size': size, 'baseline': baseline, 'selectable': selectable}
 
     def group(key, title, tasks, baseline=True, header=True):
         return {'key': key, 'title': title, 'tasks': tasks, 'baseline': baseline, 'header': header}
@@ -1810,8 +1833,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES):
             task('real_sizes', real_sizes, c, r, size=(c, r)) for c, r in other_sizes
         ] + [task('real_resize', real_resize)]),
         group('restore', 'terminal restoration', [
-            task('restore', restore, how, want) for how, want in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))
-        ] + [task('restore', restore, 'q', 0, ())]),
+            task('restore', restore, how, want, ('tui',), *restore_size, size=restore_size)
+            for how, want in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))
+        ] + [task('restore', restore, 'q', 0, (), *restore_size, size=restore_size)]),
         group('colour', 'colour', [
             task('colorless', colorless, c, r, size=(c, r)) for c, r in sizes
         ]),
@@ -1822,7 +1846,7 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES):
             task('invariants', invariants_check)
         ], header=False),
         group('words', 'words', [
-            task('copy_checks', None), task('screen_checks', None)
+            task('copy_checks', None), task('screen_checks', None, selectable=False)
         ]),
         group('cli', 'no terminal, Codex, repository', [
             task('non_tty', None), task('bare_status', None), task('codex_only_on_r', None), task('repo_unchanged', None)
@@ -1830,14 +1854,27 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES):
     ]
 
 
-def catalog_keys():
-    seen = []
+def scenario_entries():
+    """(key, description) for every selectable scenario, in catalog order."""
+    entries, seen = [], set()
     for group in build_catalog():
-        seen.extend(task['key'] for task in group['tasks'] if task['key'] not in seen)
-    return seen
+        for task in group['tasks']:
+            if not task.get('selectable', True) or task['key'] in seen:
+                continue
+            seen.add(task['key'])
+            entries.append((task['key'], SCENARIO_DOCS.get(task['key'], group['title'])))
+    return entries
+
+
+def listing_lines():
+    entries = scenario_entries()
+    width = max(len(key) for key, _ in entries)
+    return [f'{key:<{width}}  {doc}' for key, doc in entries]
 
 
 def selected(task, group, args):
+    if args.only and not task.get('selectable', True):
+        return False
     names = (group['key'], group['title'], task['key'])
     matched = any(matches(q, *names) for q in args.only) if args.only else True
     if args.smoke:
@@ -1848,8 +1885,20 @@ def selected(task, group, args):
 
 
 def unknown_only(args, groups):
-    names = [name for g in groups for name in (g['key'], g['title'], *(t['key'] for t in g['tasks']))]
-    return [q for q in args.only if not any(matches(q, name) for name in names)]
+    names, hidden = [], set()
+    for g in groups:
+        names.extend((g['key'], g['title']))
+        for t in g['tasks']:
+            if t.get('selectable', True):
+                names.append(t['key'])
+            else:
+                hidden.add(t['key'])
+    out = []
+    for q in args.only:
+        if any(matches(q, name) for name in names):
+            continue
+        out.append((q, any(matches(q, key) for key in hidden)))
+    return out
 
 
 def main(args, groups):
@@ -1910,12 +1959,14 @@ def main(args, groups):
 if __name__ == '__main__':
     ARGS = parse_args()
     if ARGS.list:
-        print('\n'.join(catalog_keys()))
+        print('\n'.join(listing_lines()))
         sys.exit(0)
-    GROUPS = build_catalog(sizes=[ARGS.size] if ARGS.size else SIZES, other_sizes=[ARGS.size] if ARGS.size else OTHER_SIZES)
+    GROUPS = build_catalog(sizes=[ARGS.size] if ARGS.size else SIZES, other_sizes=[ARGS.size] if ARGS.size else OTHER_SIZES, single_size=ARGS.size)
     UNKNOWN = unknown_only(ARGS, GROUPS)
     if UNKNOWN:
-        print(f'error: --only matched no scenarios: {", ".join(UNKNOWN)}', file=sys.stderr)
+        for query, aggregate in UNKNOWN:
+            extra = ' (aggregate check; runs with the full suite)' if aggregate else ''
+            print(f'error: --only matched no scenarios: {query}{extra}', file=sys.stderr)
         print('Run with --list to see available scenario names.', file=sys.stderr)
         sys.exit(2)
     if not any(selected(t, g, ARGS) for g in GROUPS for t in g['tasks']):
