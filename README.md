@@ -1,51 +1,67 @@
-# agentmap
+<div align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="agentmap" width="300">
+  </picture>
+  <br><br>
+  <p><b>See and tidy every AI coding agent setup on your Mac.</b></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-57606a" alt="MIT License"></a>
+    <img src="https://img.shields.io/badge/node-%E2%89%A5%2020-57606a" alt="Node.js 20 or newer">
+    <img src="https://img.shields.io/badge/dependencies-0-57606a" alt="Zero dependencies">
+  </p>
+</div>
 
-**agentmap** is a fast, zero-dependency CLI and interactive TUI for inspecting and tidying AI coding agent setups on macOS. It works across Claude Code, Codex, Antigravity, pi, and OpenCode.
+agentmap is a fast, zero-dependency CLI and interactive TUI for macOS. It shows what is installed across Claude Code, Codex, Antigravity, pi, and OpenCode, and what needs your attention.
 
-See what is installed, what slows chats down, and what needs attention — all in one screen.
-
-```bash
-git clone https://github.com/hashi-yu/agentmap.git
-node agentmap/agentmap.mjs tui
-```
+<p align="center">
+  <img src="assets/tui.svg" alt="agentmap tui home screen: findings and categories on the left, a plain-English explanation of an exposed API key on the right" width="100%">
+</p>
 
 ## Features
 
-- **Cross-tool visibility** — Inspect skills, hooks, plugins, MCP servers, config files, and Git worktrees in one place.
-- **Plain-English TUI** — Clean overview first, press `Space` for a plain-English explanation, `Tab` to switch between Mac-wide and current project, and `/` to search everything.
-- **Catch leaks, bloat, and unsent work** — Flags exposed secret keys, ranks what fills chat memory at startup, and highlights local commits or branches not pushed to any remote.
-- **Safe cleanup with 1-key undo** — Preview changes with `f`, apply only after confirmation, and roll back with `u` via automatic backups in `~/.agentmap-backups`.
-- **Fast and zero-dependency** — Pure Node.js 20+, under 200 ms first frame, mandatory secret redaction, and read-only until you confirm.
+- **Everything in one place:** Skills, hooks, plugins, MCP servers, config files, and Git worktrees.
+- **Plain English:** Press `Space` on anything to see what it means, why it matters, and what you can do.
+- **Catches what you miss:** Exposed keys, bloated chat memory, and Git work you never pushed.
+- **Safe cleanup:** Preview with `f`, confirm to apply, undo with `u`. Nothing changes until you confirm.
+- **Fast and tiny:** Plain Node.js. No install step, and secrets are hidden in everything it shows.
+
+<p align="center">
+  <img src="assets/memory.svg" alt="agentmap Chat Memory screen: instructions and skills ranked by size, with bars" width="80%">
+  <br>
+  <sub>What fills a chat before you type anything.</sub>
+</p>
 
 ## Quick Start
 
-Requires macOS and Node.js 20+. No `npm install` needed.
+You need macOS and Node.js 20 or newer.
 
 ```bash
 git clone https://github.com/hashi-yu/agentmap.git
 cd agentmap
 
-# Interactive TUI
-node agentmap.mjs tui
-
-# Quick health-check summary in the terminal
-node agentmap.mjs
+node agentmap.mjs tui   # browse interactively
+node agentmap.mjs       # quick health check
 ```
 
-To run `agentmap` from any directory:
+Optionally, run `agentmap` from anywhere (with `~/.local/bin` on your `PATH`):
 
 ```bash
-chmod +x agentmap.mjs
-ln -sf "$(pwd)/agentmap.mjs" ~/.local/bin/agentmap
+mkdir -p ~/.local/bin
+ln -sf "$PWD/agentmap.mjs" ~/.local/bin/agentmap
 ```
 
-## Usage & More
+## More
 
-- **TUI keys:** `↑`/`↓` move, `Enter` open, `←` back, `Space` explain, `Tab` switch scope, `/` search, `f` preview fix, `u` undo, `r` refresh (also checks Codex), `q` quit.
-- **CLI commands:** `status` (default), `tui`, `here`, `skills`, `hooks`, `apps`, `plugins`, `mcp`, `worktrees`, `bloat`, `audit`, `unused`, `diff`, `clean`, `fix`, `backup`, `json`. Run `agentmap --help` for options and `--json` support.
-- **Custom repo roots:** Set `AGENTMAP_REPO_ROOTS="$HOME/clients:/path/to/repos"` if your repositories live outside standard project folders.
-- **Tests:** `npm test` (redaction & rollback unit tests) and `npm run test:pty` (end-to-end TUI suite).
+**Keys:** `↑` `↓` move, `Enter` open, `←` back, `Space` explain, `/` search, `Tab` this project or all Mac, `f` preview fix, `u` undo, `r` refresh, `q` quit.
+
+**Commands:** inspect with `status`, `skills`, `mcp`, or `worktrees`. Diagnose with `audit` or `bloat`. Tidy with `clean` or `fix`, which only preview unless you add `--apply`. See them all with `agentmap --help`.
+
+**Repos in other folders:** set `AGENTMAP_REPO_ROOTS="$HOME/clients:/path/to/repos"`.
+
+**Tests:** `npm test` and `npm run test:pty`.
 
 ## License
 
-MIT
+[MIT](LICENSE)

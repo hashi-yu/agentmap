@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 872.8 440" width="872.8" height="440" role="img" aria-labelledby="t d">
+<title id="t">agentmap tui: Chat Memory</title>
+<desc id="d">Instructions, skills and MCP servers ranked by how much they add to a chat when it starts. Example data.</desc>
+<style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}</style>
+<rect x=".5" y=".5" width="871.8" height="439" rx="12" fill="#12171f" stroke="#30363d"/>
+<circle cx="26" cy="24" r="5.5" fill="#3d444d"/>
+<circle cx="46" cy="24" r="5.5" fill="#3d444d"/>
+<circle cx="66" cy="24" r="5.5" fill="#3d444d"/>
+<text x="33.2" y="66" textLength="211.2" fill="#56d4dd">agentmap &gt; Chat Memory</text>
+<text x="772.4" y="66" textLength="67.2" fill="#8d96a0">1 of 16</text>
+<text x="33.2" y="110" textLength="67.2" fill="#56d4dd" class="b">By kind</text>
+<rect x="47.4" y="116" width="792.2" height="22" rx="3" fill="#e6edf3"/>
+<text x="33.2" y="132" textLength="9.6" fill="#56d4dd" class="b">&gt;</text>
+<text x="52.4" y="132" textLength="115.2" fill="#12171f">Instructions</text>
+<text x="254" y="132" textLength="57.6" fill="#12171f">8.0 KB</text>
+<rect x="359.6" y="124" width="240" height="6" rx="3" fill="#12171f"/>
+<text x="52.4" y="154" textLength="57.6" fill="#e6edf3">Skills</text>
+<text x="254" y="154" textLength="57.6" fill="#8d96a0">2.6 KB</text>
+<rect x="359.6" y="146" width="76.8" height="6" rx="3" fill="#e6edf3"/>
+<text x="52.4" y="176" textLength="105.6" fill="#e6edf3">MCP servers</text>
+<text x="254" y="176" textLength="115.2" fill="#8d96a0">not measured</text>
+<text x="33.2" y="220" textLength="124.8" fill="#56d4dd" class="b">Biggest first</text>
+<text x="52.4" y="242" textLength="172.8" fill="#e6edf3">~/.codex/AGENTS.md</text>
+<text x="254" y="242" textLength="57.6" fill="#8d96a0">6.2 KB</text>
+<rect x="359.6" y="234" width="240" height="6" rx="3" fill="#e6edf3"/>
+<text x="52.4" y="264" textLength="182.4" fill="#e6edf3">~/.gemini/GEMINI.md</text>
+<text x="254" y="264" textLength="57.6" fill="#8d96a0">1.8 KB</text>
+<rect x="359.6" y="256" width="67.2" height="6" rx="3" fill="#e6edf3"/>
+<text x="52.4" y="286" textLength="124.8" fill="#e6edf3">design-system</text>
+<text x="254" y="286" textLength="86.4" fill="#8d96a0">538 bytes</text>
+<rect x="359.6" y="278" width="19.2" height="6" rx="3" fill="#e6edf3"/>
+<text x="52.4" y="308" textLength="124.8" fill="#e6edf3">accessibility</text>
+<text x="254" y="308" textLength="86.4" fill="#8d96a0">458 bytes</text>
+<rect x="359.6" y="300" width="19.2" height="6" rx="3" fill="#e6edf3"/>
+<text x="52.4" y="330" textLength="105.6" fill="#e6edf3">code-review</text>
+<text x="254" y="330" textLength="86.4" fill="#8d96a0">398 bytes</text>
+<rect x="359.6" y="322" width="19.2" height="6" rx="3" fill="#e6edf3"/>
+<text x="52.4" y="352" textLength="96" fill="#e6edf3">db-migrate</text>
+<text x="254" y="352" textLength="86.4" fill="#8d96a0">328 bytes</text>
+<rect x="359.6" y="344" width="9.6" height="6" rx="3" fill="#e6edf3"/>
+<text x="52.4" y="374" textLength="105.6" fill="#e6edf3">write-tests</text>
+<text x="254" y="374" textLength="86.4" fill="#8d96a0">288 bytes</text>
+<rect x="359.6" y="366" width="9.6" height="6" rx="3" fill="#e6edf3"/>
+<text x="33.2" y="418" textLength="67.2" fill="#8d96a0">↑↓ move</text>
+<text x="119.6" y="418" textLength="96" fill="#8d96a0">Enter open</text>
+<text x="234.8" y="418" textLength="57.6" fill="#8d96a0">← back</text>
+<text x="311.6" y="418" textLength="124.8" fill="#8d96a0">Space explain</text>
+<text x="455.6" y="418" textLength="76.8" fill="#8d96a0">/ search</text>
+<text x="551.6" y="418" textLength="86.4" fill="#8d96a0">r refresh</text>
+<text x="657.2" y="418" textLength="57.6" fill="#8d96a0">q quit</text>
+</svg>

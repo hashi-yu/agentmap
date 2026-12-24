@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1084 550" width="1084" height="550" role="img" aria-labelledby="t d">
+<title id="t">agentmap tui</title>
+<desc id="d">The agentmap home screen: findings and categories on the left, a plain-English explanation of the selected finding on the right. Example data.</desc>
+<style>text{font:16px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}.b{font-weight:700}</style>
+<rect x=".5" y=".5" width="1083" height="549" rx="12" fill="#12171f" stroke="#30363d"/>
+<circle cx="26" cy="24" r="5.5" fill="#3d444d"/>
+<circle cx="46" cy="24" r="5.5" fill="#3d444d"/>
+<circle cx="66" cy="24" r="5.5" fill="#3d444d"/>
+<text x="33.2" y="66" textLength="76.8" fill="#56d4dd">agentmap</text>
+<text x="33.2" y="110" textLength="144" fill="#56d4dd" class="b">Needs attention</text>
+<text x="599.6" y="110" textLength="76.8" fill="#ff7b72" class="b">SECURITY</text>
+<rect x="143.4" y="116" width="389" height="22" rx="3" fill="#e6edf3"/>
+<text x="33.2" y="132" textLength="9.6" fill="#56d4dd" class="b">&gt;</text>
+<text x="52.4" y="132" textLength="76.8" fill="#ff7b72" class="b">SECURITY</text>
+<text x="148.4" y="132" textLength="326.4" fill="#12171f">Plaintext API key in settings.json</text>
+<text x="599.6" y="132" textLength="326.4" fill="#e6edf3" class="b">Plaintext API key in settings.json</text>
+<text x="52.4" y="176" textLength="48" fill="#e3b341">WASTE</text>
+<text x="148.4" y="176" textLength="307.2" fill="#e6edf3">Codex loads 3 manual-only skills</text>
+<text x="599.6" y="176" textLength="144" fill="#e6edf3" class="b">What this means</text>
+<text x="52.4" y="198" textLength="67.2" fill="#e3b341">CHANGES</text>
+<text x="148.4" y="198" textLength="336" fill="#e6edf3">Work in 2 projects exists only here</text>
+<text x="599.6" y="198" textLength="412.8" fill="#e6edf3">The key DEMO_API_KEY is written as readable</text>
+<text x="52.4" y="220" textLength="67.2" fill="#56d4dd">CLEANUP</text>
+<text x="148.4" y="220" textLength="288" fill="#e6edf3">Claude Code can&#x27;t see 2 skills</text>
+<text x="599.6" y="220" textLength="345.6" fill="#e6edf3">text in Claude Code&#x27;s settings file.</text>
+<text x="52.4" y="242" textLength="67.2" fill="#56d4dd">CLEANUP</text>
+<text x="148.4" y="242" textLength="316.8" fill="#e6edf3">2 deleted folders in Codex config</text>
+<text x="52.4" y="264" textLength="67.2" fill="#56d4dd">CLEANUP</text>
+<text x="148.4" y="264" textLength="288" fill="#e6edf3">1 disabled plugin still listed</text>
+<text x="599.6" y="264" textLength="134.4" fill="#e6edf3" class="b">Why it matters</text>
+<text x="599.6" y="286" textLength="432" fill="#e6edf3">Security risk. Anyone or any program that can</text>
+<text x="33.2" y="308" textLength="57.6" fill="#56d4dd" class="b">Browse</text>
+<text x="599.6" y="308" textLength="297.6" fill="#e6edf3">read this file can use the key.</text>
+<text x="52.4" y="330" textLength="76.8" fill="#e6edf3">AI Tools</text>
+<text x="196.4" y="330" textLength="9.6" fill="#8d96a0">5</text>
+<text x="52.4" y="352" textLength="105.6" fill="#e6edf3">Chat Memory</text>
+<text x="196.4" y="352" textLength="67.2" fill="#8d96a0">10.6 KB</text>
+<text x="599.6" y="352" textLength="144" fill="#e6edf3" class="b">What you can do</text>
+<text x="52.4" y="374" textLength="57.6" fill="#e6edf3">Skills</text>
+<text x="196.4" y="374" textLength="9.6" fill="#8d96a0">8</text>
+<text x="599.6" y="374" textLength="432" fill="#e6edf3">Press Enter to open settings.json with hidden</text>
+<text x="52.4" y="396" textLength="48" fill="#e6edf3">Hooks</text>
+<text x="196.4" y="396" textLength="9.6" fill="#8d96a0">2</text>
+<text x="599.6" y="396" textLength="374.4" fill="#e6edf3">values. Then move the key to a password</text>
+<text x="52.4" y="418" textLength="38.4" fill="#e6edf3">Apps</text>
+<text x="196.4" y="418" textLength="9.6" fill="#8d96a0">0</text>
+<text x="599.6" y="418" textLength="76.8" fill="#e6edf3">manager.</text>
+<text x="52.4" y="440" textLength="67.2" fill="#e6edf3">Plugins</text>
+<text x="196.4" y="440" textLength="9.6" fill="#8d96a0">2</text>
+<text x="599.6" y="440" textLength="134.4" fill="#8d96a0">Terminal check</text>
+<text x="52.4" y="462" textLength="105.6" fill="#e6edf3">MCP Servers</text>
+<text x="196.4" y="462" textLength="9.6" fill="#8d96a0">3</text>
+<text x="599.6" y="462" textLength="134.4" fill="#e6edf3">agentmap audit</text>
+<text x="52.4" y="484" textLength="86.4" fill="#e6edf3">Worktrees</text>
+<text x="196.4" y="484" textLength="9.6" fill="#8d96a0">3</text>
+<text x="33.2" y="528" textLength="67.2" fill="#8d96a0">↑↓ move</text>
+<text x="138.8" y="528" textLength="144" fill="#8d96a0">Enter or → open</text>
+<text x="321.2" y="528" textLength="172.8" fill="#8d96a0">Space or Esc close</text>
+<text x="532.4" y="528" textLength="76.8" fill="#8d96a0">/ search</text>
+<text x="647.6" y="528" textLength="153.6" fill="#8d96a0">Tab this project</text>
+<text x="839.6" y="528" textLength="86.4" fill="#8d96a0">r refresh</text>
+<text x="964.4" y="528" textLength="57.6" fill="#8d96a0">q quit</text>
+<path d="M566 94V490" stroke="#30363d"/>
+</svg>
