@@ -9,7 +9,7 @@ A fake `codex` that only logs its calls is first on PATH in every session, and e
 so the real Codex never starts and the real cache is never touched. Nothing is written next to this file.
 """
 import sys; sys.dont_write_bytecode = True
-import atexit, codecs, datetime, fcntl, glob, hashlib, json, os, pty, random, re, select, shutil, signal, statistics, string, struct, subprocess, tempfile, termios, time, unicodedata
+import argparse, atexit, codecs, datetime, fcntl, glob, hashlib, json, os, pty, random, re, select, shutil, signal, statistics, string, struct, subprocess, tempfile, termios, time, unicodedata
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(REPO, 'mamemop.mjs')
@@ -1533,6 +1533,26 @@ def changes(cols, rows):
     return out, {}, {}
 
 
+def redaction_smoke(cols, rows):
+    """Fast smoke check: secrets in an isolated HOME stay off the terminal while moving around."""
+    tag, out = f'redaction smoke {cols}x{rows}', {}
+    ok = lambda name, v: out.__setitem__(f'{tag}: {name}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-smoke-{cols}'))
+    before = fingerprint(home)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app')) as a:
+        a.ready().goto('cat:files').key(ENTER).goto('file:~/.codex/config.toml').key(ENTER)
+        ok('a file holding secrets opens with values redacted', 'api_token = "<REDACTED>"' in a.text() and 'values hidden for safety' in a.text())
+        a.keys(ESC, ESC)
+        a.type('/codex').key(ENTER)
+        ok('search works without leaking a secret', a.st['items'] > 0 and not leaked(secrets, a.raw))
+        a.key(ESC)
+        code = a.finish()
+        ok('q exits 0', code == 0)
+        out.update(a.verdicts(tag))
+    ok('0 changes under HOME, including .git', fingerprint(home) == before)
+    return out, a.screens, a.summaries
+
+
 # ───────────────────────── words ─────────────────────────
 DUMP = '''
 const T = await import(process.argv[1])
@@ -1581,18 +1601,19 @@ def copy_checks(check):
     check(f'0 traces of one person\'s setup in {len(sources)} source files', len(sources) > 5 and not traces, traces[:5])
 
 
-def screen_checks(check, screens, summaries):
+def screen_checks(check, screens, summaries, single_size=False):
     """Japanese on screen must come from the user's own files and folders, looked up on disk rather than asked of the app."""
+    min_screens, min_ours = (200, 100) if single_size else (500, 200)
     corpus = '\n'.join(x for w in WORKTREES for x in w)
     for d in ('.agents/skills', '.claude/skills', '.codex/skills', '.gemini/config/skills'):
         root = os.path.join(HOME, d)
         corpus += ''.join(read(os.path.join(root, n, 'SKILL.md')) for n in (os.listdir(root) if os.path.isdir(root) else []))
     corpus += ''.join(read(os.path.join(HOME, p)) for p in ('.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md', '.codex/config.toml', '.claude/settings.json'))
     foreign = [(p, run) for t, (p, _) in screens.items() for run in JP_RUN.findall(t) if run not in corpus]
-    check(f'screens: 0 Japanese outside the user\'s own data ({len(screens)} different screens)', len(screens) > 500 and not foreign, foreign[:3])
+    check(f'screens: 0 Japanese outside the user\'s own data ({len(screens)} different screens)', len(screens) > min_screens and not foreign, foreign[:3])
     ours = {t: p for t, (p, s) in screens.items() if not re.match(r'file:|skill:|cat:skills|cat:memory|memory:|list:', p) and not s.startswith('skill:')}  # screens without other people's prose
     hits = [(p, b.pattern) for t, p in ours.items() for b in BANNED if b.search(t)]
-    check(f'screens: 0 banned words ({len(ours)} screens without file or skill text)', len(ours) > 200 and not hits, hits[:3])
+    check(f'screens: 0 banned words ({len(ours)} screens without file or skill text)', len(ours) > min_ours and not hits, hits[:3])
     touch = [l for t, (p, _) in screens.items() if not p.startswith('file:') for l in t.split('\n') if re.search(r'[^ ]│|[^ ] │', l)]
     check('screens: 0 rows closer than 2 blanks to the divider', not touch, touch[:3])
     cuts = []
@@ -1609,6 +1630,25 @@ def screen_checks(check, screens, summaries):
 
 
 # ───────────────────────── run ─────────────────────────
+def startup_latency(command, cols, rows, runs=5):
+    ms = []
+    for _ in range(runs):
+        with App(cols, rows, command=command) as a:
+            a.wait(); ms.append(a.first_ms); a.finish()
+    name = f'{" ".join(("mamemop", *command))}: first frame {cols}x{rows}: median {statistics.median(ms):.0f} ms, range {min(ms):.0f}-{max(ms):.0f} ms (under 500)'
+    return {name: statistics.median(ms) < 500}, {}, {}
+
+
+def invariants_check():
+    out = {}
+    out[f'{len(REAL)} real credential values were loaded for comparison'] = len(REAL) > 0
+    out['nothing ever searched files with grep'] = not read(GREP_LOG)
+    out[f'codex was never started by any launch or walk ({codex_calls()} calls)'] = codex_calls() == 0
+    probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.mamemop-write-probe')], capture_output=True)
+    out['the sandbox around every session on this Mac really denies writes to HOME'] = probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.mamemop-write-probe'))
+    return out, {}, {}
+
+
 def isolated(fn, *args):
     try:
         return fn(*args)
@@ -1697,7 +1737,122 @@ def codex_only_on_r(check):
         a.finish()
 
 
-def main():
+OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
+SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
+SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'restore')
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description='Drive mamemop CLI and TUI in real pseudo-terminals.',
+        epilog='With no flags, runs the full PTY suite. Use --list to see scenario names.',
+    )
+    parser.add_argument('--smoke', action='store_true', help='run the fast smoke subset (startup, navigation and redaction, terminal restore)')
+    parser.add_argument('--only', action='append', metavar='NAME[,NAME...]', help='run only matching scenario group or scenario key (case-insensitive substring; comma-separated or repeatable)')
+    parser.add_argument('--size', metavar='COLSxROWS', help='restrict scenarios to one terminal size (80x24 or 160x45)')
+    parser.add_argument('--list', action='store_true', help='print available scenario names and exit')
+    args = parser.parse_args(argv)
+    if args.size is not None:
+        key = args.size.strip().lower()
+        if key not in SIZE_OPTIONS:
+            parser.error(f'--size must be one of {", ".join(SIZE_OPTIONS)}, got {args.size!r}')
+        args.size = SIZE_OPTIONS[key]
+    filters = []
+    for chunk in args.only or []:
+        filters.extend(q.strip() for q in chunk.split(',') if q.strip())
+    if args.only is not None and not filters:
+        parser.error('--only requires at least one non-empty scenario name')
+    args.only = filters
+    return args
+
+
+def normalize(text):
+    return re.sub(r'[\s_-]+', ' ', text.lower()).strip()
+
+
+def matches(query, *names):
+    q = normalize(query)
+    return bool(q) and any(q in normalize(name) for name in names if name)
+
+
+def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES):
+    """Every scenario group and task, in the order the suite runs them."""
+    sizes, other_sizes = tuple(sizes), tuple(other_sizes)
+
+    def task(key, fn, *args, size=None, baseline=True):
+        return {'key': key, 'fn': fn, 'args': args, 'size': size, 'baseline': baseline}
+
+    def group(key, title, tasks, baseline=True, header=True):
+        return {'key': key, 'title': title, 'tasks': tasks, 'baseline': baseline, 'header': header}
+
+    return [
+        group('startup', 'startup on this Mac, 5 runs per size', [
+            task('startup', startup_latency, command, c, r, size=(c, r))
+            for command in (('tui',), ()) for c, r in sizes
+        ]),
+        group('real_scenario', 'this Mac, every category', [
+            task('real_scenario', real_scenario, c, r, size=(c, r)) for c, r in reversed(sizes)
+        ]),
+        group('mock_walk', 'mock HOME, every screen', [
+            task('mock_walk', mock_walk, c, r, size=(c, r)) for c, r in reversed(sizes)
+        ]),
+        group('scope_search', 'scope, search, work only on this Mac, tools per skill', [
+            task(fn.__name__, fn, c, r, size=(c, r))
+            for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in sizes
+        ]),
+        group('chat_memory', 'chat memory', [
+            task('chat_memory', chat_memory, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('changes', 'fix, preview and undo', [
+            task('changes', changes, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('other_sizes', 'other sizes and live resize', [
+            task('real_sizes', real_sizes, c, r, size=(c, r)) for c, r in other_sizes
+        ] + [task('real_resize', real_resize)]),
+        group('restore', 'terminal restoration', [
+            task('restore', restore, how, want) for how, want in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))
+        ] + [task('restore', restore, 'q', 0, ())]),
+        group('colour', 'colour', [
+            task('colorless', colorless, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('redaction_smoke', 'redaction smoke', [
+            task('redaction_smoke', redaction_smoke, c, r, size=(c, r)) for c, r in sizes
+        ], baseline=False),
+        group('invariants', 'invariants', [
+            task('invariants', invariants_check)
+        ], header=False),
+        group('words', 'words', [
+            task('copy_checks', None), task('screen_checks', None)
+        ]),
+        group('cli', 'no terminal, Codex, repository', [
+            task('non_tty', None), task('bare_status', None), task('codex_only_on_r', None), task('repo_unchanged', None)
+        ]),
+    ]
+
+
+def catalog_keys():
+    seen = []
+    for group in build_catalog():
+        seen.extend(task['key'] for task in group['tasks'] if task['key'] not in seen)
+    return seen
+
+
+def selected(task, group, args):
+    names = (group['key'], group['title'], task['key'])
+    matched = any(matches(q, *names) for q in args.only) if args.only else True
+    if args.smoke:
+        matched = matched and (task['key'] in SMOKE_KEYS or group['key'] in SMOKE_KEYS)
+    if not args.only and not args.smoke:
+        matched = matched and task.get('baseline', True) and group.get('baseline', True)
+    return matched
+
+
+def unknown_only(args, groups):
+    names = [name for g in groups for name in (g['key'], g['title'], *(t['key'] for t in g['tasks']))]
+    return [q for q in args.only if not any(matches(q, name) for name in names)]
+
+
+def main(args, groups):
     fails, n = [], 0
 
     def check(name, ok, detail=''):
@@ -1711,50 +1866,39 @@ def main():
             fails.append(name)
 
     files0 = sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs)
-    print('== startup on this Mac, 5 runs per size ==', flush=True)
-    for command, (cols, rows) in [(c, size) for c in (('tui',), ()) for size in SIZES]:
-        ms = []
-        for _ in range(5):
-            with App(cols, rows, command=command) as a:
-                a.wait(); ms.append(a.first_ms); a.finish()
-        check(f'{" ".join(("mamemop", *command))}: first frame {cols}x{rows}: median {statistics.median(ms):.0f} ms, range {min(ms):.0f}-{max(ms):.0f} ms (under 500)', statistics.median(ms) < 500)
-
-    go = lambda fn, *a: (fn, a)
-    groups = [
-        ('this Mac, every category', [go(real_scenario, c, r) for c, r in reversed(SIZES)]),
-        ('mock HOME, every screen', [go(mock_walk, c, r) for c, r in reversed(SIZES)]),
-        ('scope, search, work only on this Mac, tools per skill', [go(fn, c, r) for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in SIZES]),
-        ('chat memory', [go(chat_memory, c, r) for c, r in SIZES]),
-        ('fix, preview and undo', [go(changes, c, r) for c, r in SIZES]),
-        ('other sizes and live resize', [go(real_sizes, c, r) for c, r in [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]] + [go(real_resize)]),
-        ('terminal restoration', [go(restore, h, w) for h, w in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))] + [go(restore, 'q', 0, ())]),
-        ('colour', [go(colorless, c, r) for c, r in SIZES]),
-    ]
     screens, summaries, mocks = {}, {}, []
-    for title, tasks in groups:
-        print(f'== {title} ==', flush=True)
-        for fn, args in tasks:
-            res = isolated(fn, *args)
-            if fn is mock_walk:
+    for group in groups:
+        tasks = [t for t in group['tasks'] if selected(t, group, args)]
+        if not tasks:
+            continue
+        if group['header']:
+            print(f'== {group["title"]} ==', flush=True)
+        if group['key'] == 'words':
+            for t in tasks:
+                if t['key'] == 'copy_checks':
+                    copy_checks(check)
+                elif t['key'] == 'screen_checks':
+                    screen_checks(check, screens, summaries, single_size=bool(args.size))
+            continue
+        if group['key'] == 'cli':
+            for t in tasks:
+                if t['key'] == 'non_tty':
+                    non_tty(check)
+                elif t['key'] == 'bare_status':
+                    bare_status(check)
+                elif t['key'] == 'codex_only_on_r':
+                    codex_only_on_r(check)
+                elif t['key'] == 'repo_unchanged':
+                    check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
+            continue
+        for t in tasks:
+            res = isolated(t['fn'], *t['args'])
+            if t['key'] == 'mock_walk':
                 mocks.append(res)
             results, scr, sums, *_ = res
             for k, ok in results.items():
                 check(k, ok)
             screens.update(scr); summaries.update(sums)
-    check(f'{len(REAL)} real credential values were loaded for comparison', len(REAL) > 0)
-    check('nothing ever searched files with grep', not read(GREP_LOG))
-    check(f'codex was never started by any launch or walk ({codex_calls()} calls)', codex_calls() == 0)
-    probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.mamemop-write-probe')], capture_output=True)
-    check('the sandbox around every session on this Mac really denies writes to HOME', probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.mamemop-write-probe')))
-
-    print('== words ==', flush=True)
-    copy_checks(check)
-    screen_checks(check, screens, summaries)
-    print('== no terminal, Codex, repository ==', flush=True)
-    non_tty(check)
-    bare_status(check)
-    codex_only_on_r(check)
-    check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
 
     totals = [r[3] for r in mocks if len(r) > 3]
     if totals:
@@ -1764,6 +1908,19 @@ def main():
 
 
 if __name__ == '__main__':
+    ARGS = parse_args()
+    if ARGS.list:
+        print('\n'.join(catalog_keys()))
+        sys.exit(0)
+    GROUPS = build_catalog(sizes=[ARGS.size] if ARGS.size else SIZES, other_sizes=[ARGS.size] if ARGS.size else OTHER_SIZES)
+    UNKNOWN = unknown_only(ARGS, GROUPS)
+    if UNKNOWN:
+        print(f'error: --only matched no scenarios: {", ".join(UNKNOWN)}', file=sys.stderr)
+        print('Run with --list to see available scenario names.', file=sys.stderr)
+        sys.exit(2)
+    if not any(selected(t, g, ARGS) for g in GROUPS for t in g['tasks']):
+        print('error: no scenarios selected by the given filters', file=sys.stderr)
+        sys.exit(2)
     write(os.path.join(SHIM, 'codex'), f'#!/bin/sh\necho "$@" >> "{CODEX_LOG}"\n' + "echo '- manual-0: x (file: r0/a) '\necho '- manual-1: x (file: r0/b) '\n", 0o755)
     write(os.path.join(SHIM, 'grep'), f'#!/bin/sh\necho "$@" >> "{GREP_LOG}"\nexec /usr/bin/grep "$@"\n', 0o755)
     REAL = real_secrets()
@@ -1774,4 +1931,4 @@ if __name__ == '__main__':
     write(os.path.join(REAL_TMP, 'mamemop-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': sorted(auto | manual)}))
     WORKTREES = real_worktrees()
     WORKTREE_JP = next(((p.replace(HOME, '~', 1), os.path.basename(p)) for p, _ in WORKTREES if JP.search(os.path.basename(p)) and os.path.isdir(p)), None)
-    sys.exit(main())
+    sys.exit(main(ARGS, GROUPS))
