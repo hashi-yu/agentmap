@@ -983,7 +983,8 @@ export const COMMANDS = {
     summary: 'browse everything interactively, with plain-English explanations',
     notes: [
       '↑ ↓ move, Enter or → opens, ← goes back, Space explains the selected item, Tab switches scope, / searches, q quits.',
-      'Read-only. r refreshes and asks Codex what it loads; Codex is never started otherwise.',
+      'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
+      'r refreshes and asks Codex what it loads; Codex is never started otherwise.',
     ],
     run(args, opts) {
       if (opts.json) fail('tui has no JSON output (use agentmap json)')
@@ -1020,7 +1021,7 @@ export const COMMANDS = {
 export const DEFAULT_COMMAND = 'status'
 // Help layout. `help` is not in COMMANDS: the entry point answers it.
 export const GROUPS = [
-  { title: 'Inspect', note: 'read-only', commands: ['status', 'tui', 'here', 'skills', 'skill', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees'] },
+  { title: 'Inspect', note: 'read-only except tui (changes only after you confirm)', commands: ['status', 'tui', 'here', 'skills', 'skill', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees'] },
   { title: 'Diagnose', note: 'read-only', commands: ['bloat', 'audit', 'unused', 'diff'] },
   { title: 'Maintain', note: 'dry-run by default; --apply executes, after an automatic rollback backup', commands: ['clean', 'fix', 'backup'] },
   { title: 'Export', note: '', commands: ['json', 'help'] },
