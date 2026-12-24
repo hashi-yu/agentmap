@@ -69,6 +69,8 @@ function redactFlags(out, hide) {
   for (const match of out.matchAll(FLAG)) {
     const from = match.index + match[0].length
     if (from <= start || !isSecretName(match[2])) continue
+    // A quoted array item can have whitespace before its separator.
+    if (match[1] && match[3] !== '=' && /^[,\]](?:\s|$|["'])/.test(out.slice(from, from + 2))) continue
     FLAG_VALUE.lastIndex = from
     if (!FLAG_VALUE.test(out)) continue
     let end = FLAG_VALUE.lastIndex
@@ -198,7 +200,7 @@ function redactToml(lines) {
   let hits = strings.hits, secretTable = false, until = null, open = 0 // until/open: still inside a hidden multi-line value
   const out = []
   let plain = []
-  const flush = () => { const r = redactText(plain); hits += r.hits; out.push(...r.lines); plain = [] }
+  const flush = () => { const r = redactText(plain, { structuredArgs: true }); hits += r.hits; out.push(...r.lines); plain = [] }
   const hide = text => { flush(); hits++; out.push(text) }
   for (const line of strings.lines) {
     if (until) { if (line.includes(until)) until = null; hide(`  # ${REDACTED}`); continue }
@@ -217,7 +219,7 @@ function redactToml(lines) {
   return { lines: out, hits }
 }
 
-function redactText(lines) {
+function redactText(lines, { structuredArgs = false } = {}) {
   let hits = 0, afterFlag = false, inTable = false
   const literal = new RegExp(QUOTED, 'g')
   const out = lines.map(line => {
@@ -225,7 +227,7 @@ function redactText(lines) {
     if (afterFlag) text = text.replace(literal, () => { hits++; return `"${REDACTED}"` })
     else if (inTable) text = text.replace(/([:=]\s*)(.*\S)/, (m, sep) => { hits++; return `${sep}"${REDACTED}"` })
     if (inTable && line.includes('}')) inTable = false
-    const flag = LONE_FLAG.exec(line)
+    const flag = !structuredArgs && LONE_FLAG.exec(line)
     afterFlag = !!flag && isSecretName(flag[2])
     if (/[:=]\s*\{\s*$/.test(line)) { const name = /([\w-]+)["']?\s*[:=]\s*\{\s*$/.exec(line); if (name && CONTAINER_NAME.test(name[1])) inTable = true }
     const r = scrub(text)
