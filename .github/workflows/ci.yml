@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit and redaction tests
+        run: npm test
+
+  public-hygiene:
+    name: public-hygiene
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Public hygiene check
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 .github/scripts/check-hygiene.py
+
+  pty:
+    name: pty-macos
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Mark checkout commit as already on a remote
+        run: git update-ref "refs/remotes/origin/ci-checkout-${GITHUB_SHA}" HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Seed isolated HOME and run PTY tests
+        shell: bash
+        run: |
+          ROOT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/agentmap-pty.XXXXXX")"
+          python3 .github/scripts/seed-pty-home.py "$ROOT" > "$ROOT/env"
+          set -a
+          . "$ROOT/env"
+          set +a
+          npm run test:pty
