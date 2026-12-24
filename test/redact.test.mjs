@@ -364,6 +364,31 @@ test('secret query values include semicolons and stop before the next parameter 
   assert.equal(redactInline('?v=1;sig=abc;CANARY27'), '?v=1;sig=' + REDACTED)
 })
 
+test('query values include embedded apostrophes and retain enclosing quotes', () => {
+  const url = 'https://example.org/?token='
+  for (const tail of ['&v=1', '#view', '']) {
+    assert.equal(redactInline(url + "abc'CANARY28" + tail), url + REDACTED + tail)
+  }
+  assert.equal(redactInline(`curl '${url}abc' --verbose`), `curl '${url}${REDACTED}' --verbose`)
+  assert.equal(preview('url.toml', `url = '${url}abc'`).text, `url = '${url}${REDACTED}'`)
+  assert.equal(preview('url.toml', `url = "${url}abc'CANARY28"`).text, `url = "${url}${REDACTED}"`)
+  assert.equal(JSON.parse(preview('url.json', JSON.stringify({ url: url + "abc'CANARY28" })).text).url, url + REDACTED)
+})
+
+test('export recognizes a TOML flag after the opening newline of a multiline string', () => {
+  const h = changeHome('export-newline')
+  try {
+    const source = [`"""`, `'''`].flatMap((quote, i) => ['\n', '\r\n'].map((newline, j) =>
+      `args${i}${j} = [${quote}${newline}--token${quote}, "CANARY29", "keep"]`)).join('\n')
+    h.put('.codex/config.toml', source)
+    const { backupDir } = M.createExportBackup({ homeDir: h.homeDir, apply: true })
+    const config = fs.readFileSync(path.join(backupDir, 'files', 'codex-config.toml'), 'utf8')
+    assert.equal(config, source.replaceAll('\r\n', '\n').replaceAll('CANARY29', REDACTED))
+    const parsed = execFileSync('python3', ['-B', '-c', 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())))'], { input: config })
+    assert.deepEqual(Object.values(JSON.parse(parsed)), Array(4).fill(['--token', REDACTED, 'keep']))
+  } finally { h.end() }
+})
+
 test('quoted secret flags and dash-prefixed values keep neighboring options', () => {
   for (const flag of ['"--token"', "'--api-key'", '--token']) {
     for (const sep of [' ', '=']) {
