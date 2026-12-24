@@ -391,6 +391,9 @@ CANARY14''',
  "keep",
 ]
 more = ["--token", """CANARY13""", "keep"]
+spaced = ["--token" , """CANARY13""", "--verbose"]
+split = ["--token",
+ """CANARY13""", "--verbose"]
 extra = ["""--token""", '''CANARY13''', "keep"]
 `
     h.put('.codex/config.toml', source)
