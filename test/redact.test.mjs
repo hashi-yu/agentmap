@@ -174,8 +174,17 @@ test('bare and suffixed pass flags and assignments hide the whole value', () => 
   preview('pass.sh', `sh -c 'run --pass ${secret()}'`)
 })
 
+const passVariables = ['DBPASS', 'SMTP_PASS_1', 'REDIS_PASS_HOST']
+const publicVariables = ['COMPASS', 'BYPASS', 'PASSPORT', 'PASSAGE', 'PASSED', 'PASS_THROUGH', 'PASSTHROUGH']
+
+test('uppercase pass variables stay hidden even with a prefix or trailing fields', () => {
+  for (const name of [...passVariables, 'DBPASS2', 'BYPASS_DBPASS']) {
+    assert.equal(redactInline(`${name}=${secret()}`), `${name}=${REDACTED}`)
+  }
+})
+
 test('ordinary words containing pass remain visible', () => {
-  for (const name of ['bypass', 'bypass-cache', 'compass', 'passport', 'passage', 'passed', 'pass-through', 'passthrough', 'COMPASS', 'PASS_THROUGH']) {
+  for (const name of ['bypass', 'bypass-cache', 'compass', 'passport', 'passage', 'passed', 'pass-through', 'passthrough', 'BYPASS_CACHE', ...publicVariables]) {
     const command = `run --${name} foo ${name}=north --${name}=true`
     assert.equal(redactInline(command), command)
   }
@@ -257,6 +266,29 @@ test('MCP targets hide path credentials in listings, previews and both sides of 
   assert.ok(diff.some(r => r.after === `${host}/api/${REDACTED}/mcp`))
   run('diff', '--save')
   assertClean(fs.readFileSync(file, 'utf8'), 'MCP snapshot')
+})
+
+test('hooks, JSON, diff and exports distinguish pass variables from ordinary words', () => {
+  const { root, run, file } = isolatedCli()
+  const commands = [...passVariables.map(name => `${name}=${secret()}`), ...publicVariables.map(name => `${name}=north`)]
+  const hooks = commands.map(command => ({ type: 'command', command }))
+  const check = text => {
+    assertClean(text, 'uppercase hook commands')
+    for (const name of passVariables) assert.ok(text.includes(`${name}=${REDACTED}`), name)
+    for (const name of publicVariables) assert.ok(text.includes(`${name}=north`), name)
+  }
+  fs.mkdirSync(path.join(root, '.codex'))
+  run('diff')
+  fs.writeFileSync(path.join(root, '.codex', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks }] } }))
+  check(run('hooks', '--all'))
+  check(run('hooks', '--json'))
+  check(run('json'))
+  check(run('diff', '--save', '--json'))
+  check(fs.readFileSync(file, 'utf8'))
+  run('backup', '--apply')
+  const backups = path.join(root, '.mamemop-backups')
+  const bundle = fs.readdirSync(backups).find(id => id.endsWith('-export'))
+  check(fs.readFileSync(path.join(backups, bundle, 'files', 'codex-hooks.json'), 'utf8'))
 })
 
 test('CLI hook commands are redacted before truncation, including app rows and diff snapshots', () => {
