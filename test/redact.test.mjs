@@ -1163,17 +1163,17 @@ test('chat memory holds the instructions of pi and OpenCode, and says when OpenC
 })
 
 test('skills that [[skills.config]] turns off are off in Codex, by path or by name, and the last entry wins', t => {
-  const names = ['by-file', 'by-folder', 'by-name', 'back-on', 'untouched', 'both', 'no-answer']
+  const names = ['by-file', 'by-tilde', 'by-folder', 'by-name', 'back-on', 'untouched', 'both', 'no-answer']
   const h = homeWith(t, 'skills-config', Object.fromEntries(names.map(n => [`.agents/skills/${n}/SKILL.md`, SKILL(n)])))
   h.put('.agents/skills/folder-name/SKILL.md', SKILL('real-name'))
   h.put('.claude/skills/claude-only/SKILL.md', SKILL('claude-only'))
   h.put('app/.agents/skills/own/SKILL.md', SKILL('own')); h.put('app/.git/HEAD', '')
   const entry = (key, value, enabled = false) => `[[skills.config]]\n${key} = ${JSON.stringify(value)}\n${enabled == null ? '' : `enabled = ${enabled}\n`}`
-  h.put('.codex/config.toml', [entry('path', h.at('.agents/skills/by-file/SKILL.md')), entry('path', '~/.agents/skills/by-folder'), entry('name', 'by-name'), entry('name', 'back-on'), entry('path', h.at('.agents/skills/back-on/SKILL.md'), true),
+  h.put('.codex/config.toml', [entry('path', h.at('.agents/skills/by-file/SKILL.md')), entry('path', '~/.agents/skills/by-tilde/SKILL.md'), entry('path', h.at('.agents/skills/by-folder')), entry('name', 'by-name'), entry('name', 'back-on'), entry('path', h.at('.agents/skills/back-on/SKILL.md'), true),
     entry('name', 'real-name'), entry('name', 'claude-only'), entry('name', 'own'), entry('name', 'no-answer', null), '[[skills.config]] # both is not allowed\nname = "both"\npath = "/x"\nenabled = false\n'].join('\n'))
   h.put('tmp/mamemop-cache/codex-native.json', JSON.stringify({ skills: ['by-name', 'untouched'] })) // answered before by-name was turned off
   const { skills, agents, memory } = stateOf(h, h.at('app'))
-  assert.deepEqual(skills.filter(s => s.disabledIn.codex).map(s => s.name).sort(), ['by-file', 'by-folder', 'by-name', 'folder-name', 'own'])
+  assert.deepEqual(skills.filter(s => s.disabledIn.codex).map(s => s.name).sort(), ['by-file', 'by-name', 'by-tilde', 'folder-name', 'own'])
   assert.equal(skills.find(s => s.name === 'own').inProject.disabledIn.codex, true)
   assert.deepEqual(skills.filter(s => s.loaded.codex).map(s => s.name), ['untouched'])
   assert.equal(agents.find(a => a.id === 'codex').total, 1)

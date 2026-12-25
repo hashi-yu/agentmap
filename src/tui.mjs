@@ -475,11 +475,11 @@ export function runTui({ color = true } = {}) {
     const folders = list => fix('dead-project', list, () => true, p => p)
     const scripts = list => fix('orphan-hook', list, h => h.unused && (!h.by || gone(h.by)), h => h.file)
     // Taking an installed plugin off this list could turn it back on, so only leftovers count.
-    const plugins = list => fix('disabled-plugin', list, p => p.agent === 'claude-code' && !p.enabled && !p.installed && p.scope === 'global', p => p.marketplace ? `${p.name}@${p.marketplace}` : p.name)
+    const plugins = list => fix('disabled-plugin', list, p => p.agent === 'claude-code' && p.enabled === false && !p.installed && p.scope === 'global', p => p.marketplace ? `${p.name}@${p.marketplace}` : p.name)
     switch (group) {
       case 'find': { const f = findings().find(x => x.id === id); return f ? fixFor(f.target) : null }
       case 'list': return key === 'claude-code/missing' ? links(scoped().missingClaudeSkills) : key === 'codex/folders' ? folders(scoped().deadProjects) : null
-      case 'cat': return key === 'plugins' ? plugins(scoped().plugins.filter(p => !p.enabled)) : null
+      case 'cat': return key === 'plugins' ? plugins(scoped().plugins.filter(p => p.enabled === false)) : null
       case 'skill': return links(s.missingClaudeSkills.filter(k => k.path === key))
       case 'folder': return folders(s.deadProjects.filter(p => p === key))
       case 'app': return scripts(scoped().apps.find(a => a.app === key)?.wrote || [])

@@ -81,7 +81,7 @@ function withIds(list, idOf) {
 
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 
-/** What [[skills.config]] in Codex's own settings says: [{ path | name, enabled }]. Like Codex, skips an entry with both or neither. */
+/** What [[skills.config]] in Codex's own settings says: [{ path | name, enabled }]. `path` is a SKILL.md. Like Codex, skips an entry with both or neither. */
 function codexSkillRules(sections) {
   return sections.filter(s => s.name === 'skills.config').flatMap(({ lines }) => {
     const file = tomlGet(lines, 'path'), name = String(tomlGet(lines, 'name') ?? '').trim(), enabled = tomlBool(lines, 'enabled')
@@ -177,8 +177,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const globalOff = claudeSettings.skillOverrides || {}, repoOff = Object.assign({}, globalOff, ...repoClaude.map(c => c.doc.skillOverrides))
   const codexRules = codexSkillRules(codexSections)
   for (const s of skills) {
-    const real = realOf(fromTilde(s.path)), files = [real, realOf(path.join(real, 'SKILL.md'))]
-    const offInCodex = codexRules.findLast(r => (r.name ? r.name === ownNames.get(real) : files.includes(r.path)))?.enabled === false
+    const real = realOf(fromTilde(s.path)), file = realOf(path.join(real, 'SKILL.md'))
+    const offInCodex = codexRules.findLast(r => (r.name ? r.name === ownNames.get(real) : r.path === file))?.enabled === false
     for (const [place, off] of [[s, globalOff], [s.inProject, repoOff]]) {
       if (!place) continue
       for (const a of AGENTS) place.linked[a.id] ||= false
