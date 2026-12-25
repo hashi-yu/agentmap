@@ -9,7 +9,7 @@ import { tilde } from './collect.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown, outline, rankOf } from './tui-preview.mjs'
-import { createTheme, renderMascot, isUtf8, uncolored, REV, BOLD, DIM, PLAIN, RESET } from './tui-theme.mjs'
+import { createTheme, renderMascot, nextTheme, saveTheme, startTheme, isUtf8, uncolored, REV, BOLD, DIM, PLAIN, RESET } from './tui-theme.mjs'
 import * as T from './tui-copy.mjs'
 
 const AMB = 2 // budget every East Asian Ambiguous character at its widest; safe in every terminal
@@ -132,7 +132,7 @@ function clean(s) {
  * For the tests only: MAMEMOP_TUI_STATE_FD=<n> writes one JSON line per frame to that file descriptor,
  * MAMEMOP_TUI_SIMULATE_CRASH=1 throws after the first frame.
  */
-export function runTui({ color = true } = {}) {
+export function runTui({ color = true, theme: wanted } = {}) {
   const stateFd = Number(process.env.MAMEMOP_TUI_STATE_FD) || 0
 
   // ---- data -> pages ----
@@ -370,7 +370,7 @@ export function runTui({ color = true } = {}) {
   const measuredItem = (kind, path) => state.memory?.[scope].find(x => x.kind === kind && x.path === path)
   function memoryFact(kind, path) {
     const m = measuredItem(kind, path)
-    return m ? [[T.FACT.memory, T.MEMORY.atStart(m.bytes, m.confirmed), shareOf(m.bytes, state.memory[scope].map(x => x.bytes)), m.bytes >= HEAVY]] : []
+    return m ? [[T.FACT.memory, T.MEMORY.atStart(m.bytes, m.confirmed), shareOf(m.bytes, state.memory[scope].map(x => x.bytes)), { heavy: m.bytes >= HEAVY, dot: m.confirmed ? 'on' : 'linked' }]] : []
   }
   const shareOf = (n, all) => n / Math.max(1, ...all) // of the biggest one, as the bars in Chat Memory show it
   function otherSetup({ id, differs }) { // one more place a server is set up in, and below it what is not the same there
@@ -393,7 +393,7 @@ export function runTui({ color = true } = {}) {
   /**
    * Everything the UI knows about one id. rows() = what opening it lists; go = where Enter leads when not to itself.
    * What the inspector shows of it: status [dot, words], users: the tools it belongs to,
-   * facts [[name, value, share of a bar, heavy]] in the order: what it does, where, how much, where from; path: its place on disk.
+   * facts [[name, value, share of a bar, how the bar looks]] in the order: what it does, where, how much, where from; path: its place on disk.
    */
   function node(id) {
     const i = id.indexOf(':')
@@ -425,7 +425,7 @@ export function runTui({ color = true } = {}) {
           const own = memory(scoped(), tool.id), of = kind => own.measured.filter(m => m.kind === kind)
           const all = bytesOf(own.measured)
           return { kind: 'list', title: T.MEMORY.ofTool(tool.name), status: memoryStatus(own.measured), measured: own.measured, facts: [[F.memory, memoryTag(own)],
-            ...['instruction', 'skill'].filter(k => of(k).length).map(k => [T.MEMORY.kind[k], T.MEMORY.size(bytesOf(of(k)), of(k).some(m => !m.confirmed)), bytesOf(of(k)) / all]),
+            ...['instruction', 'skill'].filter(k => of(k).length).map(k => [T.MEMORY.kind[k], T.MEMORY.size(bytesOf(of(k)), of(k).some(m => !m.confirmed)), bytesOf(of(k)) / all, { dot: of(k).some(m => !m.confirmed) ? 'linked' : 'on' }]),
             ...(own.servers.length ? [[T.MEMORY.kind.mcp, T.MEMORY.servers(own.servers.length)]] : [])],
             explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, shared: own.measured.some(m => m.shared), inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own, { oneTool: true }))] }
         }
@@ -740,8 +740,16 @@ export function runTui({ color = true } = {}) {
 
   // ---- rendering ----
   const utf8 = isUtf8(process.env), depth = color ? process.stdout.getColorDepth?.() ?? 8 : 1
-  const theme = createTheme({ color, depth, utf8, measure: sw }), { green: GREEN, gold: GOLD, wood: WOOD, coral: CORAL, none: NO_INK } = theme.ink
-  const NOTE_INK = { on: GREEN, leftover: WOOD, secret: CORAL }, HEAVY = 10000 // bytes from which one item stands out in Chat Memory
+  const HEAVY = 10000 // bytes from which one item stands out in Chat Memory
+  let themeName, theme, GREEN, GOLD, WOOD, CORAL, NO_INK, NOTE_INK
+  function wear(name) {
+    themeName = name
+    theme = createTheme({ name, color, depth, utf8, measure: sw })
+    ;({ green: GREEN, gold: GOLD, wood: WOOD, coral: CORAL, none: NO_INK } = theme.ink)
+    NOTE_INK = { on: GREEN, leftover: WOOD, secret: CORAL }
+  }
+  wear(startTheme(wanted))
+  let themeChanged = false // until the next key, the header names the theme that t just picked
   let ambiguous = 2 // cells the terminal gives to a character like "─": 2 is safe until it has answered WIDTH_PROBE
   const dotW = r => !r.dot ? 0 : utf8 ? ambiguous + 1 : 2 // the dot and the blank after it
   const size = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
@@ -758,9 +766,9 @@ export function runTui({ color = true } = {}) {
   }
   function factLines(facts, w) {
     const col = Math.max(...facts.map(f => sw(f[0])), 0) + 3
-    return facts.flatMap(([k, v, share = null, heavy = false]) => {
+    return facts.flatMap(([k, v, share = null, bar = {}]) => {
       const lines = wrap(clean(v), Math.max(10, w - col)), room = Math.min(20, w - col - sw(lines.at(-1)) - 2)
-      return lines.map((l, i) => line(theme.pair(i ? '' : k, tint(l, v), col, !/^[~/]/.test(v)) + (share != null && room >= 8 && i === lines.length - 1 ? '  ' + theme.bar(share, room, { heavy }) : '')))
+      return lines.map((l, i) => line(theme.pair(i ? '' : k, tint(l, v), col, !/^[~/]/.test(v)) + (share != null && room >= 8 && i === lines.length - 1 ? '  ' + theme.bar(share, room, bar) : '')))
     })
   }
   // A title sits in the frame around its page. Only when it is too long for that, it is the first thing inside.
@@ -820,7 +828,7 @@ export function runTui({ color = true } = {}) {
   function biggestLines(measured, w, room) {
     const shown = [...measured].sort((a, b) => b.bytes - a.bytes).slice(0, Math.min(8, room - 1)), names = shown.map(m => clean(m.name)), sizes = shown.map(m => T.MEMORY.size(m.bytes))
     const sizeW = Math.max(...sizes.map(sw)), nameW = Math.min(Math.max(...names.map(sw)), w - sizeW - 14), cells = Math.min(20, w - nameW - sizeW - 4)
-    return [heading(T.MEMORY.ranked), ...shown.map((m, i) => line(`${fit(names[i], nameW)}  ${DIM}${sizes[i].padStart(sizeW)}${PLAIN}  ${theme.bar(m.bytes / shown[0].bytes, cells, { heavy: m.bytes >= HEAVY })}`))]
+    return [heading(T.MEMORY.ranked), ...shown.map((m, i) => line(`${fit(names[i], nameW)}  ${DIM}${sizes[i].padStart(sizeW)}${PLAIN}  ${theme.bar(m.bytes / shown[0].bytes, cells, { heavy: m.bytes >= HEAVY, dot: m.confirmed ? 'on' : 'linked' })}`))]
   }
   function explainLines(id, w) { // Layer 1
     const e = node(id).explain()
@@ -838,7 +846,7 @@ export function runTui({ color = true } = {}) {
   function beanSays() { // the bean, for what was found in this scope
     const found = findings(), keys = count(found, f => f.key === 'secret'), mood = keys ? 'secret' : found.length ? 'attention' : 'tidy'
     const bean = renderMascot(mood, { color, ascii: !utf8, depth, ambiguous, n: keys || found.length })
-    return mood !== 'tidy' ? bean : { ...bean, say: pending() || (scope === 'repo' ? T.SCOPE.allClear : bean.say) } // it is not all tidy before everything was looked at
+    return { ...bean, say: theme.say(mood !== 'tidy' ? bean.say : pending() || (scope === 'repo' ? T.SCOPE.allClear : bean.say)) } // it is not all tidy before everything was looked at
   }
   function listLines(v, w, h, { inlineAt = null, rows = v.rows } = {}) { // list pane, windowed so the selection (and its inline block) stays visible. rows: only some of them
     const n = node(v.fr.id), items = itemsOf(rows)
@@ -994,7 +1002,7 @@ export function runTui({ color = true } = {}) {
     const own = measured({ id }), n = node(id), fact = n.facts.find(([k]) => k === T.FACT.memory)
     if (own) {
       const { rank, of, share } = rankOf(own.bytes, items.map(measured).filter(Boolean).map(m => m.bytes))
-      return factLines([fact, [T.VIEW.rank, T.VIEW.ranked(rank, of)], [T.VIEW.share, T.VIEW.shared(share), share]], w)
+      return factLines([fact, [T.VIEW.rank, T.VIEW.ranked(rank, of)], [T.VIEW.share, T.VIEW.shared(share), share, { dot: own.confirmed ? 'on' : 'linked' }]], w)
     }
     if (fact) return factLines(n.facts.filter(([k]) => k === T.FACT.memory || Object.values(T.MEMORY.kind).includes(k)), w) // a tool, or a group
     const why = state.loading.memory ? T.VALUE.counting : !state.memory ? T.MEMORY.failed : { skill: T.VIEW.skillNotRead, mcp: T.VIEW.serverNotMeasured }[n.kind] || T.VIEW.notRead
@@ -1026,25 +1034,26 @@ export function runTui({ color = true } = {}) {
       : typing ? ['typing', 'endTyping', 'clear']
       : [leaf() ? 'scroll' : items ? 'move' : null, !leaf() && items ? 'open' : null,
         !explaining && !leaf() && v.fr.filter ? 'clearSearch' : stack.length > 1 ? (explaining ? 'backOnly' : 'back') : null, // each key is named once
-        explaining ? 'close' : 'explain', listing() && items && !explaining ? 'view' : null, canStart() && fixTarget() ? 'fix' : null, canStart() && undo.length ? 'undo' : null, leaf() || v.fr.filter ? null : 'search', scope === 'repo' ? 'scopeAll' : state.project.inRepo ? 'scopeProject' : 'scopeFolder', 'keys', 'quit'].filter(Boolean)
+        explaining ? 'close' : 'explain', listing() && items && !explaining ? 'view' : null, canStart() && fixTarget() ? 'fix' : null, canStart() && undo.length ? 'undo' : null, leaf() || v.fr.filter ? null : 'search', scope === 'repo' ? 'scopeAll' : state.project.inRepo ? 'scopeProject' : 'scopeFolder', 'theme', 'keys', 'quit'].filter(Boolean)
     const say = long => keys.map(k => T.FOOTER[k][long ? 1 : 0]).join(long ? '    ' : '  ')
     const long = wide && sw(say(true)) <= cols - 4, text = () => say(long) // shorter words before fewer keys
     const tab = ['scopeAll', 'scopeProject', 'scopeFolder']
-    for (const k of stack.length > 1 ? [...tab, 'search', 'move', 'scroll', 'undo', 'fix', 'view', 'explain', 'keys'] : ['search', 'move', 'undo', 'fix', 'view', 'explain', 'keys', ...tab]) if (sw(text()) > cols - 4 && keys.includes(k)) keys.splice(keys.indexOf(k), 1)
+    for (const k of stack.length > 1 ? ['theme', ...tab, 'search', 'move', 'scroll', 'undo', 'fix', 'view', 'explain', 'keys'] : ['theme', 'search', 'move', 'undo', 'fix', 'view', 'explain', 'keys', ...tab]) if (sw(text()) > cols - 4 && keys.includes(k)) keys.splice(keys.indexOf(k), 1)
     return text()
   }
   const pending = () => state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
-  // The brand and the scope are always there. What is left goes to the page names, and then to the numbers.
+  // The brand and the scope are always there. What is left goes to the page names, or on the first screen the theme, and then to the numbers.
   function header(segs, pieces, cols) {
     const x = 2, full = cols - x * 2, at = x + T.APP_NAME.length, found = findings(), keys = count(found, f => f.key === 'secret'), rest = found.length - keys
     const place = clean(scope === 'repo' ? T.SCOPE.here(state.project) : T.SCOPE.mac), placeW = Math.min(sw(place), full - T.APP_NAME.length - 2)
     pieces([{ row: 0, x, t: theme.brand, s: '' }])
     segs.push({ row: 0, x: cols - x - placeW, w: placeW, t: place, s: scope === 'repo' ? BOLD : DIM })
-    const wait = pending(), sums = [keys && `${CORAL}${T.HEAD.keys(keys)}${NO_INK}`, rest && `${GOLD}${T.HEAD.check(rest)}${NO_INK}`, `${DIM}${T.HEAD.tools(scoped().agents.length)}${PLAIN}`].filter(Boolean).join(`${DIM}${utf8 ? ' · ' : ', '}${PLAIN}`)
+    const wait = themeChanged && stack.length > 1 ? T.THEME.now(themeName) : pending(), sums = [keys && `${CORAL}${T.HEAD.keys(keys)}${NO_INK}`, rest && `${GOLD}${T.HEAD.check(rest)}${NO_INK}`, `${DIM}${T.HEAD.tools(scoped().agents.length)}${PLAIN}`].filter(Boolean).join(`${DIM}${utf8 ? ' · ' : ', '}${PLAIN}`)
     const left = full - T.APP_NAME.length - placeW - 2, names = stack.slice(1).map(f => clean(node(f.id).title)), room = left - (wait ? sw(wait) + 2 : 0)
     let crumbs = names.map(n => ` > ${n}`).join('')
     while (names.length > 1 && sw(crumbs) > room) { names.shift(); crumbs = [ELL, ...names].map(n => ` > ${n}`).join('') } // drop whole steps, never half a word
-    if (room > 0) segs.push({ row: 0, x: at, w: room, t: crumbs, s: '' })
+    if (!names.length) crumbs = '  ' + themeName
+    if (room > 0) segs.push({ row: 0, x: at, w: room, t: crumbs, s: names.length ? '' : DIM })
     const info = wait || sums, infoW = sw(info), free = left - Math.min(sw(crumbs), Math.max(0, room))
     if (infoW + 2 <= free) segs.push({ row: 0, x: cols - x - placeW - 3 - infoW, w: infoW, t: info, s: wait ? DIM : '' })
   }
@@ -1058,7 +1067,7 @@ export function runTui({ color = true } = {}) {
       if (l.pieces) return pieces(l.pieces.map(p => ({ ...p, row: r, x: x + p.x })))
       if (l.item) {
         const bx = x + 2 + dotW(l.item)
-        if (l.sel) segs.push({ row: r, x, w: 2, t: '> ', s: GREEN + BOLD })
+        if (l.sel) pieces([{ row: r, x, t: theme.cursor, s: GREEN + BOLD }])
         if (l.item.dot) pieces([{ row: r, x: x + 2, t: theme.dot(l.item.dot), s: '' }])
         segs.push({ row: r, x: bx, w: w - (bx - x), t: l.sel && !leaf() ? uncolored(l.t) : l.t, s: l.sel && !leaf() ? REV : l.sel ? BOLD : '', bar: l.sel && !leaf() })
       } else if (l.t || l.s) {
@@ -1170,7 +1179,7 @@ export function runTui({ color = true } = {}) {
       segs.push({ row: 1 + airy, x: M, w: full - (fw ? fw + 2 : 0), t: `${v.fr.id === 'top' ? T.LABEL.searchAll : T.LABEL.search}: ${plain(v.fr.filter)}${typing ? '_' : ''}`, s: GREEN + BOLD })
     }
     segs.push({ row: rows - 1, x: M, w: full, t: footer(v, cols, wide), s: DIM })
-    return { segs, info: { scope, frame: v.fr.id, page: change.phase === 'help' ? 'help' : changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, frames, ambiguous, bodyTop, bodyEnd: bodyTop + h, listEnd, lists, pane, stacked, view: listing() ? chosen || 'overview' : null, split, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
+    return { segs, info: { theme: themeName, scope, frame: v.fr.id, page: change.phase === 'help' ? 'help' : changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, frames, ambiguous, bodyTop, bodyEnd: bodyTop + h, listEnd, lists, pane, stacked, view: listing() ? chosen || 'overview' : null, split, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
   }
   function render() {
     const { rows } = size(), { segs, info } = buildSegments()
@@ -1223,6 +1232,11 @@ export function runTui({ color = true } = {}) {
     if (stack.length > 1) stack.pop()
     else top().filter = ''
   }
+  function switchTheme() { // only this key ever saves a theme. Where that is not possible, the theme still holds until the end
+    wear(nextTheme(themeName))
+    saveTheme(themeName)
+    themeChanged = true
+  }
   let stopLoading = () => {}
   function refresh() {
     if (!state.loading.codex) reload(undefined, { runCodex: true })
@@ -1251,6 +1265,7 @@ export function runTui({ color = true } = {}) {
     else if (nav === 'pageUp' || nav === 'pageDown') c.scroll += nav === 'pageUp' ? -page : page
     else if (k === 'q') quit(0)
     else if (k === '\x1b' || k === '\x7f' || nav === 'left' || c.phase === 'result' && k === '\r' || c.phase === 'help' && k === '?') change = { phase: 'idle' }
+    else if (c.phase === 'help' && k === 't') switchTheme() // the marks it explains change with the theme
     else if (c.phase === 'preview' && yes && c.seen && confirmable()) c.undo ? applyUndo(c.undo, c.expect) : applyFix()
     else if (c.phase === 'result' && k === 'u' && c.undo && c.seen) startUndo(c.undo, true)
   }
@@ -1258,6 +1273,7 @@ export function runTui({ color = true } = {}) {
     if (k === '\x03') quit(130)
     const told = /^\x1b\[1;([23])R$/.exec(k)
     if (told) { ambiguous = Number(told[1]) - 1; return }
+    themeChanged = false
     const nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
     if (change.phase !== 'idle') return handleChange(k, nav)
     if (k === '\t') return switchScope()
@@ -1281,6 +1297,7 @@ export function runTui({ color = true } = {}) {
     if (k === '/' && !leaf()) { typing = true; explaining = false; return }
     if (k === 'v' && listing()) { chosen = VIEWS[(VIEWS.indexOf(chosen || 'overview') + 1) % VIEWS.length]; explaining = false; return }
     if (k === '?') { change = { phase: 'help', scroll: 0 }; return }
+    if (k === 't') return switchTheme()
     if (k === 'r') return refresh()
     if (k === 'f' && canStart()) { const id = fixTarget(); if (id) previewFix(proposal(id)); return }
     if (k === 'u' && canStart() && undo.length) return startUndo(undo.at(-1))
