@@ -108,7 +108,6 @@ function scrub(text, { names = true } = {}) {
   const hide = (...keep) => { hits++; return keep.join('') }
   const done = value => value.includes(REDACTED)
   let out = stripAnsiControls(text)
-    .replace(/\b(https?:\/\/[^/?#\s"'<>]*)([^\s"'<>]*)/gi, (m, origin, rest) => redactUrl(origin, rest, hide))
     .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
     // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
     .replace(/[?&#;][\w.-]{1,60}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
@@ -118,6 +117,8 @@ function scrub(text, { names = true } = {}) {
       }
       return param
     })
+    // Mask whole parameters first. A marker inside a value would otherwise leave its tail visible.
+    .replace(/\b((?:https?|wss?):\/\/(?:<REDACTED>@)?[^/?#\s"'<>]*)((?:[^\s"'<>]|<REDACTED>|'(?=\S))*)/gi, (m, origin, rest) => redactUrl(origin, rest, hide))
     .replace(/(\bAuthorization["']?\s*[:=]\s*["']?)([^\r\n"']+)/gi, (m, head, value) => done(value) ? m : hide(head, REDACTED))
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, (m, scheme) => hide(scheme, ' ', REDACTED))
     .replace(/((?:^|\s)(?:-H|--header)(?:\s+|=)["'][^:"']+:\s*)([^"']*)/g, (m, head, value) => done(value) ? m : hide(head, REDACTED))

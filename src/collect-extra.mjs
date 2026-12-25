@@ -646,7 +646,7 @@ function redactTarget(raw) {
       i++
     }
   }
-  return parts.join(' ')
+  return redactInline(parts.join(' '))
 }
 const targetOf = def => {
   if (typeof def.url === 'string' && def.url) return redactTarget(def.url)
