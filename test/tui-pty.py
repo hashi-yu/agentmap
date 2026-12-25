@@ -1017,7 +1017,8 @@ def mock_upgrades(cols, rows):
         for n, rx in (('manual-1', 'Claude Code[^:]*: linked'), ('auto-one', 'Claude Code[^:]*: loads it'), ('manual-2', 'Claude Code: turned off in settings'), ('demo', 'Claude Code[^:]*: no link')):
             a.goto(f'skill:~/.agents/skills/{n}').key(ENTER)
             t = re.sub(r'\s+', ' ', a.text())
-            ok(f'skill "{n}" says {rx.split(": ")[1]}', re.search(rx, t) and 'All projects (global)' in t, a.text())
+            left = re.sub(r'\s+', ' ', ' '.join(a.list_rows()))  # the list of tools can wrap
+            ok(f'skill "{n}" says {rx.split(": ")[1]}', re.search(rx, left) and 'All projects (global)' in t, a.text())
             a.key(ESC)
         for n, want in (('.agents/skills/demo', 'skills command ('), ('.agents/skills/auto-one', 'added directly'), ('tools/pack/skills/from-package', 'package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Git (https://github.com/acme/checkout.git)'), ('tools/loose/from-nowhere', 'unknown')):
             a.goto('skill:~/' + n).key(ENTER)
