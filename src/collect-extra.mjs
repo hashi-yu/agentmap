@@ -443,7 +443,6 @@ export function collectPlugins() {
     if (!m) continue
     const full = m[1] || m[2] || m[3]
     const { name, marketplace } = splitPluginName(full)
-    const enabled = tomlBool(section.lines, 'enabled')
     let cachePath = null
     let version = null
     if (marketplace) {
@@ -458,7 +457,7 @@ export function collectPlugins() {
       agent: 'codex',
       name,
       marketplace,
-      enabled: enabled === true,
+      enabled: tomlBool(section.lines, 'enabled'), // null when the settings do not say
       scope: 'user',
       version,
       installedAt: null,
@@ -510,7 +509,7 @@ export function collectPlugins() {
   const totals = {
     total: rows.length,
     enabled: rows.filter(r => r.enabled).length,
-    disabled: rows.filter(r => !r.enabled).length,
+    disabled: rows.filter(r => r.enabled === false).length,
     storeSize: exists(claudeStore) ? sizeOf(claudeStore) : rows.reduce((sum, r) => sum + (r.size || 0), 0),
   }
   return { rows, totals }
@@ -531,10 +530,14 @@ const GLOBAL_INSTRUCTION_LOADS = [
   { agent: 'claude-code', scope: 'global', name: '~/.claude/CLAUDE.md', file: '~/.claude/CLAUDE.md' },
   { agent: 'codex', scope: 'global', name: '~/.codex/AGENTS.md', file: '~/.codex/AGENTS.md' },
   { agent: 'antigravity', scope: 'global', name: '~/.gemini/GEMINI.md', file: '~/.gemini/GEMINI.md' },
+  { agent: 'pi', scope: 'global', name: '~/.pi/agent/AGENTS.md', file: '~/.pi/agent/AGENTS.md' },
+  { agent: 'opencode', scope: 'global', name: '~/.config/opencode/AGENTS.md', file: '~/.config/opencode/AGENTS.md' },
 ]
+// What opencode reads while the file above does not exist.
+const OPENCODE_FALLBACK = { agent: 'opencode', scope: 'global', name: '~/.claude/CLAUDE.md', file: '~/.claude/CLAUDE.md', shared: true }
 const PROJECT_INSTRUCTION_LOADS = [
   { agent: 'claude-code', scope: 'project', name: 'CLAUDE.md' },
-  { agent: 'codex', scope: 'project', name: 'AGENTS.md' },
+  ...['codex', 'pi', 'opencode'].map(agent => ({ agent, scope: 'project', name: 'AGENTS.md' })),
 ]
 
 // With skills, mcp and root given it only reads files: no subprocess, no Codex.
@@ -575,7 +578,7 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
   let root = knownRoot
   if (!root) { const { abs, repoRoot } = projectRoot(cwd); root = repoRoot || abs }
   const instructionFiles = [
-    ...GLOBAL_INSTRUCTION_LOADS.map(item => ({ ...item, path: fromTilde(item.file) })),
+    ...[...GLOBAL_INSTRUCTION_LOADS, ...(isFile(home('.config/opencode/AGENTS.md')) ? [] : [OPENCODE_FALLBACK])].map(item => ({ ...item, path: fromTilde(item.file) })),
     ...PROJECT_INSTRUCTION_LOADS.map(item => ({ ...item, path: path.join(root, item.name) })),
   ]
   for (const item of instructionFiles) {
@@ -591,6 +594,7 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
       path: tilde(item.path),
       bytes,
       tokens: Math.ceil(bytes / 4),
+      ...(item.shared ? { shared: true } : {}),
     })
   }
 
@@ -1002,7 +1006,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
   const appsNonInstalled = appRows.length - installedApps
   const unusedCount = unusedSkills + appsNonInstalled + claudeDisabledPlugins + deadProjects + claudeSecrets
   const enabledPlugins = plugins.rows.filter(p => p.enabled).length
-  const disabledPlugins = plugins.rows.length - enabledPlugins
+  const disabledPlugins = plugins.totals.disabled
   const dirtyWorktrees = worktrees.rows.filter(r => typeof r.dirtyCount === 'number' && r.dirtyCount > 0).length
   const appState = Object.fromEntries(appRows.map(a => [a.app, a.state]))
   const orphanHooks = hooks.rows.filter(h => h.by && (appState[h.by] || 'missing') !== 'installed').length

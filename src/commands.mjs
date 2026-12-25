@@ -463,7 +463,7 @@ const worktrees = {
 }
 
 // ---- plugins ----
-const pluginState = r => r.enabled ? green('enabled') : yellow('disabled')
+const pluginState = r => r.enabled == null ? dim('not stated') : r.enabled ? green('enabled') : yellow('disabled')
 const plugins = {
   summary: 'plugins and extensions per agent: state, version, size on disk',
   collect: collectPlugins,
@@ -479,7 +479,7 @@ const plugins = {
   filters: {
     agent: { arg: '<agent>', parse: agentId, test: (r, v) => r.agent === v, help: 'plugins of agent (cc, cx, pi, oc, ag)' },
     enabled: { test: r => r.enabled, help: 'enabled plugins' },
-    disabled: { test: r => !r.enabled, help: 'disabled plugins' },
+    disabled: { test: r => r.enabled === false, help: 'disabled plugins' },
     grep: { arg: '<text>', parse: text, test: (r, v) => lower(r.name).includes(v) || lower(r.marketplace).includes(v), help: 'name or marketplace contains text' },
   },
   sorts: {
@@ -492,13 +492,13 @@ const plugins = {
     heading('BY AGENT')
     if (!rows.length) none()
     for (const [agent, n] of count(rows, r => r.agent)) {
-      const off = rows.filter(r => r.agent === agent && !r.enabled).length
-      stat(agent, n, `${bar(n / totals.total)} ${dim(`${n - off} enabled${off ? ` · ${off} disabled` : ''}`)}`)
+      const mine = rows.filter(r => r.agent === agent), off = mine.filter(r => r.enabled === false).length, unsaid = mine.filter(r => r.enabled == null).length
+      stat(agent, n, `${bar(n / totals.total)} ${dim(`${n - off - unsaid} enabled${off ? ` · ${off} disabled` : ''}${unsaid ? ` · ${unsaid} not stated` : ''}`)}`)
     }
     heading('STATE', `store ${human(totals.storeSize)} in ~/.claude/plugins`)
     stat('enabled', totals.enabled, totals.total ? bar(totals.enabled / totals.total) : '')
     stat('disabled', totals.disabled ? yellow(totals.disabled) : dim(0), totals.total ? bar(totals.disabled / totals.total) : '')
-    const stale = rows.filter(r => !r.enabled && r.onDisk)
+    const stale = rows.filter(r => r.enabled === false && r.onDisk)
     findings([
       ...(stale.length ? [['warn', `${plural(stale.length, 'disabled plugin')} still on disk (${human(stale.reduce((sum, r) => sum + r.size, 0))})`, 'mamemop plugins --disabled']] : []),
       ...(totals.disabled > stale.length ? [['info', `${plural(totals.disabled - stale.length, 'disabled plugin')} only listed in settings, no files on disk`, 'mamemop clean --kind disabled-plugin']] : []),
@@ -583,7 +583,7 @@ const mcp = {
 // ---- bloat ----
 const BLOAT_KINDS = ['skill', 'instruction', 'mcp']
 const bloatBadge = r => r.kind === 'skill' ? (r.status === 'leak' ? red('leak') : green('expected')) : r.kind === 'instruction' ? cyan(r.scope) : dim('unmeasured')
-const bloatName = r => r.kind === 'mcp' ? `${r.name} (${r.count})` : r.name
+const bloatName = r => r.kind === 'mcp' ? `${r.name} (${r.count})` : r.shared ? `${r.name} (shared)` : r.name
 const percent = (part, whole) => whole ? Math.floor(part / whole * 100) : 0
 const bloat = {
   summary: 'what every turn costs: bytes and tokens loaded before you type',
