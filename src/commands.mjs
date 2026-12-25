@@ -6,6 +6,7 @@ import os from 'node:os'
 import { AGENTS, APP_STATES, LINK_DIR_AGENT, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
 import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
+import { redactInline } from './redact.mjs'
 import { runTui } from './tui.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
@@ -502,7 +503,7 @@ const SECRET_WORD = /[\w-]*(?:key|token|secret|passw|auth|bearer|credential|cook
 const TOKEN_SHAPE = /\b(?:sk|pk|ghp|gho|ghs|ghu|xox[a-z])[-_][A-Za-z0-9_-]{10,}/g
 export function safeTarget(target) {
   if (typeof target !== 'string') return target
-  const clean = target.replace(/\/\/[^/@\s]+@/g, '//').replace(/\?\S*/g, '?…').replace(TOKEN_SHAPE, '<redacted>')
+  const clean = redactInline(target).replace(/\/\/[^/@\s]+@/g, '//').replace(/\?\S*/g, '?…').replace(TOKEN_SHAPE, '<redacted>')
   const gap = clean.search(/\s/)
   if (gap < 0) return clean
   const program = clean.slice(0, gap), args = clean.slice(gap), hit = SECRET_WORD.exec(args)

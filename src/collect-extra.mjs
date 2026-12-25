@@ -8,7 +8,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { tilde, AGENTS, collectSkills, collectHooks, collectApps, collectUnused, repoRoots } from './collect.mjs'
-import { isBlockedCredentialFile } from './redact.mjs'
+import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
 
 const HOME = os.homedir()
 const home = (...parts) => path.join(HOME, ...parts)
@@ -631,11 +631,10 @@ function redactTarget(raw) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     try {
       const u = new URL(raw)
-      if (u.username || u.password) { u.username = ''; u.password = '' }
-      const base = `${u.protocol}//${u.host}${u.pathname}`
+      const base = redactInline(`${u.protocol}//${u.host}${u.pathname}`)
       return u.search ? `${base}?<redacted>` : base
     } catch {
-      return raw.split('?')[0]
+      return REDACTED
     }
   }
   const parts = raw.split(/\s+/)

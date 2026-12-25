@@ -61,6 +61,21 @@ const SHAPES = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?/g,
 ]
 
+// Inspect decoded segments, but keep the original spelling of public routes.
+// Mask the entire segment so an opaque JWT header cannot leave its payload visible.
+function redactUrl(origin, rest, hide) {
+  const opaque = /(?:^|[^\w-])(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{24,}/
+  if (/(?:\/\/|@)hooks\.slack\.com(?::\d+)?$/i.test(origin)) {
+    try { if (/^\/services\//i.test(decodeURIComponent(rest))) return origin + '/' + hide(REDACTED) }
+    catch { return origin + '/' + hide(REDACTED) }
+  }
+  return origin + rest.replace(/([/?&#=])([^/?&#=]+)/g, (m, separator, raw) => {
+    let value
+    try { value = decodeURIComponent(raw) } catch { return separator + hide(REDACTED) }
+    return opaque.test(value) || SHAPES.some(shape => value.search(shape) >= 0) ? separator + hide(REDACTED) : m
+  })
+}
+
 function redactFlags(out, hide) {
   // Consume a value only for a secret flag. A switch like --verbose may precede --token.
   let start = 0, flags = ''
@@ -93,7 +108,7 @@ function scrub(text, { names = true } = {}) {
   const hide = (...keep) => { hits++; return keep.join('') }
   const done = value => value.includes(REDACTED)
   let out = stripAnsiControls(text)
-    .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, url => url.replace(/\/(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{24,}/g, () => hide('/', REDACTED))) // a private link: the address is the key
+    .replace(/\b(https?:\/\/[^/?#\s"'<>]*)([^\s"'<>]*)/gi, (m, origin, rest) => redactUrl(origin, rest, hide))
     .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
     // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
     .replace(/[?&#;][\w.-]{1,60}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {

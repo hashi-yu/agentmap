@@ -160,7 +160,7 @@ test('redactInline covers commands, URLs and descriptions', () => {
   assert.equal(stripAnsiControls('\x1b[31mred\x1b[0m\x07 \u202eok'), 'red ok')
 })
 
-function hookCli() {
+function isolatedCli() {
   const root = fs.mkdtempSync(path.join(home, 'hooks-'))
   const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const run = (...args) => {
@@ -174,7 +174,7 @@ function hookCli() {
 }
 
 test('MCP targets hide path credentials in listings, previews and both sides of a diff', () => {
-  const { root, run, file } = hookCli()
+  const { root, run, file } = isolatedCli()
   run('diff')
   const baseline = JSON.parse(fs.readFileSync(file, 'utf8'))
   const host = 'https://example.org'
@@ -185,7 +185,7 @@ test('MCP targets hide path credentials in listings, previews and both sides of 
   const tokens = [
     ...['github_pat_', 'glpat-', 'AIza', 'npm_', 'hf_', 'ghp_'].map(prefix => prefix + 'a'.repeat(20)),
     'AKIA' + 'B'.repeat(16), 'aB3' + 'x'.repeat(21),
-    `eyJ${secret()}.${secret()}.${secret()}`, `%67lpat-${secret()}`, '%61B3' + 'x'.repeat(21),
+    `eyJ${secret()}.${secret()}.${secret()}`, `%67lpat-${secret()}`, '%61B3' + 'x'.repeat(21), 'route%2FaB3' + 'x'.repeat(21),
   ]
   const mcpServers = {
     slack: { url: `https://hooks.slack.com/services/T00000000/B00000000/${secret()}` },
@@ -214,7 +214,7 @@ test('MCP targets hide path credentials in listings, previews and both sides of 
 })
 
 test('CLI hook commands are redacted before truncation, including app rows and diff snapshots', () => {
-  const { root, run, cache, file } = hookCli()
+  const { root, run, cache, file } = isolatedCli()
   const put = (file, ...commands) => {
     const hooks = commands.map(command => ({ type: 'command', command }))
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
@@ -255,7 +255,7 @@ test('CLI hook commands are redacted before truncation, including app rows and d
 })
 
 test('legacy hook migration keeps pending directory app removals until diff --save', () => {
-  const { root, run, cache, file } = hookCli()
+  const { root, run, cache, file } = isolatedCli()
   const dir = path.join(root, '.paseo')
   fs.mkdirSync(dir)
   run('diff')
