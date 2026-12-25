@@ -909,6 +909,71 @@ test('a folder with read-only parts is restored completely', () => {
   } finally { h.end() }
 })
 
+test('CLI help matches options, table mode and summaries with CLI behavior', () => {
+  const h = changeHome('help-match')
+  try {
+    for (const name of ['alpha', 'beta']) h.put(`.agents/skills/${name}/SKILL.md`, 'Body.\n')
+    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+    const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+    const run = (...args) => {
+      const r = spawnSync(process.execPath, [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8' })
+      return { code: r.status, out: r.stdout, err: r.stderr }
+    }
+    const top = run('--help')
+    assert.equal(top.code, 0, top.err)
+
+    // 1. tui --help does not offer --json, and tui --json still fails with its own message.
+    const tui = run('tui', '--help')
+    assert.equal(tui.code, 0, tui.err)
+    assert.doesNotMatch(tui.out, /--json/)
+    assert.match(tui.out, /--no-color/)
+    assert.match(tui.out, /--help/)
+    assert.match(run('status', '--help').out, /--json/)
+    assert.equal(run('tui', '--json').code, 1)
+    assert.match(run('tui', '--json').err, /tui has no JSON output/)
+
+    // 2. top-level options do not advertise --apply; it is scoped to clean, fix and backup.
+    const options = top.out.split('\nOptions\n')[1].split('\n\n')[0]
+    assert.doesNotMatch(options, /--apply/)
+    assert.match(top.out, /--apply is not a global flag: it is accepted by clean, fix and backup only\./)
+    assert.match(top.out, /Maintain[^\n]*--apply with clean, fix or backup/)
+    assert.equal(run('--apply').code, 1)
+    assert.match(run('--apply').err, /unknown option --apply/)
+    for (const name of ['clean', 'fix', 'backup']) {
+      const own = run(name, '--help')
+      assert.equal(own.code, 0, own.err)
+      assert.match(own.out, /--apply/)
+    }
+
+    // 3. the table-mode note mentions --reverse, and --reverse alone produces table output.
+    const note = top.out.split('\n\n').find(block => block.includes('summary dashboard'))
+    assert.match(note, /--reverse/)
+    const reverse = run('skills', '--reverse'), table = run('skills', '--all'), dashboard = run('skills')
+    assert.equal(reverse.code, 0, reverse.err)
+    assert.equal(table.code, 0, table.err)
+    assert.match(dashboard.out, /VISIBILITY/)
+    assert.doesNotMatch(reverse.out, /VISIBILITY/)
+    const tableLines = table.out.trimEnd().split('\n'), reverseLines = reverse.out.trimEnd().split('\n')
+    assert.match(tableLines[0], /NAME\s+SOURCE/)
+    assert.deepEqual(reverseLines[0], tableLines[0])
+    assert.deepEqual(reverseLines.slice(1), tableLines.slice(1).reverse())
+
+    // 4. unused and clean summaries name their secret and disabled-plugin targets.
+    const unused = run('unused', '--help')
+    assert.equal(unused.code, 0, unused.err)
+    assert.match(unused.out, /plaintext secrets/)
+    assert.match(unused.out, /--kind <skill\|app\|plugin\|project\|secret>/)
+    const clean = run('clean', '--help')
+    assert.equal(clean.code, 0, clean.err)
+    assert.match(clean.out, /disabled plugins/)
+    assert.match(clean.out, /--kind <dead-project\|broken-symlink\|orphan-hook\|disabled-plugin>/)
+    assert.match(top.out, /unused\s+leftovers:[^\n]*plaintext secrets/)
+    assert.match(top.out, /clean\s+remove leftovers:[^\n]*disabled plugins/)
+    assert.equal(run('unused', '--kind', 'secret', '--all').code, 0)
+    assert.equal(run('clean', '--kind', 'disabled-plugin', '--all').code, 0)
+  } finally { h.end() }
+})
+
 test('CLI help states the confirmed-change TUI behavior and fix/undo keys', () => {
   const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }

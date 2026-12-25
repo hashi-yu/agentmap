@@ -228,7 +228,7 @@ const unusedDetail = r => ({
   secret: () => `plaintext value in ${r.file} env`,
 })[r.kind]()
 const unused = {
-  summary: 'leftovers: skills never invoked, apps without an app, dead plugins and projects',
+  summary: 'leftovers: unused skills, app-less folders, dead plugins and projects, plaintext secrets',
   collect: collectUnused,
   columns: [
     { head: 'KIND', get: r => r.kind },
@@ -833,7 +833,7 @@ const planCommand = ({ name, summary, kinds, plan, what, applyHelp, sizes }) => 
 
 const clean = planCommand({
   name: 'clean',
-  summary: 'remove leftovers: dead projects, broken links, orphan hooks',
+  summary: 'remove leftovers: dead projects, broken links, orphan hooks, disabled plugins',
   kinds: CLEAN_KINDS,
   plan: () => planClean(),
   sizes: true,
@@ -1008,6 +1008,7 @@ export const COMMANDS = {
   status: list('status', status),
   tui: {
     summary: 'browse everything interactively, with plain-English explanations',
+    hiddenOptions: ['json'], // --json is rejected by tui, so its help must not offer it
     notes: [
       '↑ ↓ move, Enter or → opens, ← goes back, Space explains the selected item, Tab switches scope, / searches, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
@@ -1049,6 +1050,6 @@ export const COMMANDS = {
 export const GROUPS = [
   { title: 'Inspect', note: 'read-only except tui (changes only after you confirm)', commands: ['status', 'tui', 'here', 'skills', 'skill', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees'] },
   { title: 'Diagnose', note: 'read-only', commands: ['bloat', 'audit', 'unused', 'diff'] },
-  { title: 'Maintain', note: 'dry-run by default; --apply executes, after an automatic rollback backup', commands: ['clean', 'fix', 'backup'] },
+  { title: 'Maintain', note: 'dry-run by default; --apply with clean, fix or backup executes, after an automatic rollback backup', commands: ['clean', 'fix', 'backup'] },
   { title: 'Export', note: '', commands: ['json', 'help'] },
 ]
