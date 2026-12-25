@@ -1321,6 +1321,26 @@ test('chat memory holds the instructions of pi and OpenCode, and says when OpenC
   assert.deepEqual(after.configFiles.filter(f => ['pi', 'opencode'].includes(f.agent)).map(f => f.path), ['~/.pi/agent/AGENTS.md', '~/.config/opencode/AGENTS.md'])
 })
 
+for (const [format, bom, eol] of [['CRLF', '', '\r\n'], ['BOM', '\uFEFF', '\n'], ['BOM+CRLF', '\uFEFF', '\r\n']]) {
+  test(`SKILL.md with ${format} preserves user-only mode and catalog metadata`, t => {
+    const h = codexProbeHome(t)
+    h.put('.agents/skills/manual/SKILL.md', bom + [
+      '---', 'name: declared', 'description: Run by hand.', 'disable-model-invocation: true', '---', 'Body.', '',
+    ].join(eol))
+    h.put(h.cache, JSON.stringify({ skills: ['manual'] }))
+    const cli = (...args) => JSON.parse(h.run(...args, '--json'))
+    const skill = cli('skills', '--all').find(s => s.name === 'manual')
+    const local = cli('here').find(s => s.name === 'manual')
+    const bloat = cli('bloat').find(s => s.name === 'manual')
+    const leak = cli('audit').find(r => r.category === 'leak' && r.target === 'codex')
+    const tui = stateOf(h).skills.find(s => s.name === 'manual')
+    assert.deepEqual({ skills: skill.mode, here: local.detail.split(' | ')[1], bloat: bloat.status, audit: leak?.summary.includes('manual'), tui: tui.mode },
+      { skills: 'user', here: 'user', bloat: 'leak', audit: true, tui: 'user' })
+    assert.equal(bloat.bytes, Buffer.byteLength('declared: Run by hand.'))
+    assert.equal(tui.description, 'Run by hand.')
+  })
+}
+
 test('skills that [[skills.config]] turns off are off in Codex, by path or by name, and the last entry wins', t => {
   const names = ['by-file', 'by-tilde', 'by-folder', 'by-name', 'back-on', 'untouched', 'both', 'no-answer']
   const h = homeWith(t, 'skills-config', Object.fromEntries(names.map(n => [`.agents/skills/${n}/SKILL.md`, SKILL(n)])))
