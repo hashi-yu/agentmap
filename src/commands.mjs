@@ -951,7 +951,7 @@ function selector(spec, opts) {
     tests.push(row => filter.test(row, value))
   }
   const key = opts.sort ?? spec.defaultSort
-  if (key !== undefined && !spec.sorts[key]) fail(`unknown sort key "${key}" (use ${Object.keys(spec.sorts).join(', ')})`)
+  if (key !== undefined && !Object.hasOwn(spec.sorts, key)) fail(`unknown sort key "${key}" (use ${Object.keys(spec.sorts).join(', ')})`)
   if (opts.limit !== undefined && !/^[1-9]\d*$/.test(opts.limit)) fail(`--limit needs a positive number, got "${opts.limit}"`)
   return rows => {
     rows = rows.filter(row => tests.every(test => test(row)))

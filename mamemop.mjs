@@ -21,13 +21,13 @@ const flagsOf = cmd => ({
 const VALUE_FLAGS = new Set(Object.values(COMMANDS).flatMap(cmd => Object.entries(flagsOf(cmd)).filter(([, f]) => f.arg).map(([name]) => name)))
 
 function parse(argv) {
-  const positionals = [], opts = {}
+  const positionals = [], opts = Object.create(null)
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]
     if (token === '-h') { opts.help = true; continue }
     if (!token.startsWith('--') || token === '--') { if (token.startsWith('-') && token !== '-') fail(`unknown option ${token}`); positionals.push(token); continue }
     const eq = token.indexOf('='), name = token.slice(2, eq < 0 ? undefined : eq)
-    if (!VALUE_FLAGS.has(name)) { if (eq >= 0 && name in { ...GLOBAL_FLAGS, ...LIST_FLAGS }) fail(`--${name} takes no value`); opts[name] = eq < 0 ? true : token.slice(eq + 1); continue }
+    if (!VALUE_FLAGS.has(name)) { if (eq >= 0 && (Object.hasOwn(GLOBAL_FLAGS, name) || Object.hasOwn(LIST_FLAGS, name))) fail(`--${name} takes no value`); opts[name] = eq < 0 ? true : token.slice(eq + 1); continue }
     if (eq >= 0) opts[name] = token.slice(eq + 1)
     else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) opts[name] = argv[++i]
     else fail(`--${name} needs a value`)
@@ -42,7 +42,7 @@ const flagLine = ([name, f]) => { const flag = `--${name}${f.arg ? ' ' + f.arg :
 const DEFAULT_NOTES = { tui: 'default in a terminal', status: 'default otherwise' }
 const defaultCommand = opts => {
   const interactive = process.stdin.isTTY && process.stdout.isTTY && !opts.json
-  return interactive && Object.keys(opts).every(flag => flag in flagsOf(COMMANDS.tui)) ? 'tui' : 'status'
+  return interactive && Object.keys(opts).every(flag => Object.hasOwn(flagsOf(COMMANDS.tui), flag)) ? 'tui' : 'status'
 }
 
 const usageOf = name => [name, ...(COMMANDS[name]?.args || []).map(a => `<${a}>`)].join(' ')
@@ -101,14 +101,15 @@ function main(argv) {
   // `mamemop help <command>` is `mamemop <command> --help`.
   if (name === 'help' && args.length) { [name, ...args] = args; opts.help = true }
   if (name === 'help' || (!name && opts.help)) {
-    for (const flag of Object.keys(opts)) if (!(flag in GLOBAL_FLAGS)) fail(`unknown option --${flag} (see mamemop --help)`)
+    for (const flag of Object.keys(opts)) if (!Object.hasOwn(GLOBAL_FLAGS, flag)) fail(`unknown option --${flag} (see mamemop --help)`)
     return help()
   }
   const bare = !name
   name ||= defaultCommand(opts)
-  const cmd = COMMANDS[name] || fail(`unknown command "${name}" (see mamemop --help)`)
+  if (!Object.hasOwn(COMMANDS, name)) fail(`unknown command "${name}" (see mamemop --help)`)
+  const cmd = COMMANDS[name]
   const allowed = flagsOf(cmd)
-  for (const flag of Object.keys(opts)) if (!(flag in allowed)) fail(bare ? `unknown option --${flag} (see mamemop --help)` : `unknown option --${flag} for "${name}" (see mamemop ${name} --help)`)
+  for (const flag of Object.keys(opts)) if (!Object.hasOwn(allowed, flag)) fail(bare ? `unknown option --${flag} (see mamemop --help)` : `unknown option --${flag} for "${name}" (see mamemop ${name} --help)`)
   for (const flag of Object.keys(opts)) if (opts[flag] !== true && !allowed[flag].arg) fail(`--${flag} takes no value`)
   if (opts.help) return commandHelp(name, cmd)
   const want = cmd.args || []
