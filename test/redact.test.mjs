@@ -937,7 +937,7 @@ test('CLI and JSON mask names before clipping and keep real paths for apply and 
   put(path.join(project, 'skills', 'local-' + secret('ghp_') + controls, 'SKILL.md'))
   put(path.join(root, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { ['demo@market-' + secret('ghp_')]: true } }))
   put(path.join(root, '.codex', 'config.toml'), `[projects."${root}/dead-${secret('ghp_')}"]\n`)
-  put(path.join(root, 'mamemop-cache', 'usage.json'), JSON.stringify({ [secret('ghp_')]: 3 }))
+  put(path.join(root, 'mamemop-cache', 'usage.json'), JSON.stringify({ [secret('ghp_')]: 1, [secret('ghp_')]: 2 }))
   execFileSync('git', ['init', '-q', '-b', 'topic/' + secret('ghp_')], { cwd, env })
   run('diff', '--save')
   put(path.join(skills, name, 'SKILL.md'), '---\nname: demo\n---\n')
@@ -949,6 +949,7 @@ test('CLI and JSON mask names before clipping and keep real paths for apply and 
     assert.match(run(command, '--json'), /<REDACTED>/)
   }
   for (const command of ['status', 'clean', 'here']) assert.match(run(command), /<REDACTED>/)
+  assert.match(run('skills', '--grep', 'ghp_'), /demo-<REDACTED>/)
   assert.match(run('skill', name), /demo-<REDACTED>/)
   const data = JSON.parse(run('json'))
   assert.equal(data.usage[REDACTED], 3)
