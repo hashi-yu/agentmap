@@ -160,6 +160,27 @@ test('redactInline covers commands, URLs and descriptions', () => {
   assert.equal(stripAnsiControls('\x1b[31mred\x1b[0m\x07 \u202eok'), 'red ok')
 })
 
+test('bare and suffixed pass flags and assignments hide the whole value', () => {
+  for (const name of ['pass', 'PASS', 'db-pass', 'mysql_pass', 'Db-PaSs', 'db_Pass']) {
+    for (const sep of [' ', '=']) {
+      assert.equal(redactInline(`run --${name}${sep}"${secret()} two" --verbose`), `run --${name}${sep}${REDACTED} --verbose`)
+    }
+    assert.equal(redactInline(`${name}=${secret()} run`), `${name}=${REDACTED} run`)
+    assertClean(redactInline(`${name}: '${secret()}'`), name)
+  }
+  assert.equal(redactInline('pass=0 db_pass=true'), `pass=${REDACTED} db_pass=${REDACTED}`)
+  preview('pass.json', JSON.stringify({ pass: secret(), db_pass: secret(), args: ['--db-pass', secret()], command: `run --pass '${secret()}'` }))
+  preview('pass.toml', `args = ["--db_pass", "${secret()}"]\ncommand = "run --pass='${secret()}'"`)
+  preview('pass.sh', `sh -c 'run --pass ${secret()}'`)
+})
+
+test('ordinary words containing pass remain visible', () => {
+  for (const name of ['bypass', 'bypass-cache', 'compass', 'passport', 'passage', 'passed', 'pass-through', 'passthrough', 'COMPASS', 'PASS_THROUGH']) {
+    const command = `run --${name} foo ${name}=north --${name}=true`
+    assert.equal(redactInline(command), command)
+  }
+})
+
 function isolatedCli() {
   const root = fs.mkdtempSync(path.join(home, 'hooks-'))
   const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
@@ -247,20 +268,21 @@ test('CLI hook commands are redacted before truncation, including app rows and d
   }
   put('.claude/settings.json', `curl -H "Authorization: Bearer ${secret()}"`, `/Applications/Acme Helper.app/run --token ${secret()}`)
   put('.claude/settings.local.json', `run --api-key=${secret()}`, `ENV_TOKEN=${secret()} run`)
-  put('.codex/hooks.json', `curl https://long-username-here:${secret()}@example.org`)
+  put('.codex/hooks.json', `curl https://long-username-here:${secret()}@example.org`,
+    `run --pass ${secret()}`, `run --db-pass=${secret()}`, `mysql_pass=${secret()} run`)
 
   const hooks = JSON.parse(run('hooks', '--json'))
-  assert.equal(hooks.length, 5)
+  assert.equal(hooks.length, 8)
   assert.ok(hooks.every(h => h.what.includes(REDACTED) && h.what.length <= 60))
   assert.ok(run('hooks', '--all').includes(REDACTED))
   const app = JSON.parse(run('apps', '--json')).find(a => a.app === 'Acme Helper')
   assert.equal(app.wrote[0].by, 'Acme Helper')
-  assert.equal(JSON.parse(run('json')).hooks.length, 5)
+  assert.equal(JSON.parse(run('json')).hooks.length, 8)
 
   const checkSnapshot = () => {
     const text = fs.readFileSync(file, 'utf8')
     assertClean(text, 'snapshot')
-    assert.equal(JSON.parse(text).state.hooks.length, 5)
+    assert.equal(JSON.parse(text).state.hooks.length, 8)
     assert.equal(modeOf(cache), 0o700)
     assert.equal(modeOf(file), 0o600)
   }
@@ -563,6 +585,7 @@ ${h.read('.codex/config.toml')}`
     h.put('.codex/hooks.json', JSON.stringify({ hooks: { PreToolUse: [
       { command: `export API_TOKEN=${secret()}` }, { command: `curl -H 'Authorization: Bearer ${secret()}'` },
       { command: `run --token ${secret()}` }, { command: 'echo ok' },
+      { command: `db_pass=${secret()} run --pass ${secret()} --db_pass='${secret()}'` },
     ] } }))
     const source = `https://user:${secret()}@example.org/repo?token=${secret()}&v=1#eyJ${secret()}.${secret()}.${secret()}`
     h.put('.agents/.skill-lock.json', JSON.stringify({ skills: { demo: { source } } }))
