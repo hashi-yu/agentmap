@@ -1715,7 +1715,7 @@ def mcp_differs(cols, rows):
 
         a.goto('cat:mcp').key(ENTER); snapshot(a, 'differs-list')
         for id_, want in ((cursor + 'docs', 'differs'), (cursor + 'same', ''), (cursor + 'web', 'differs'), (cursor + 'elsewhere', ''), (cursor + 'all', 'differs'),
-                          (own + 'docs', 'off, differs'), (opencode + 'docs', 'differs'), (opencode + 'same', ''), (opencode + 'web', 'differs'), (opencode + 'all', 'off, differs')):
+                          (own + 'docs', 'for app, off, differs'), (opencode + 'docs', 'differs'), (opencode + 'same', ''), (opencode + 'web', 'differs'), (opencode + 'all', 'off, differs')):
             a.goto(id_, UP if a.st['index'] else DOWN)
             shown = next((l for l in a.list_rows() if l.lstrip().startswith('> ')), '')
             ok(f'{id_} is tagged "{want}"', re.fullmatch(r'\s*> ' + id_.split('#')[1] + r'\s*' + want + r'\s*', shown), shown)
@@ -1759,6 +1759,114 @@ def mcp_differs(cols, rows):
         ok('q exits 0', code == 0)
         words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
         ok('0 banned words', not words, words)
+        out.update(a.verdicts(tag))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
+def same_names(cols, rows):
+    """MCP servers and config files with the same name: no two rows under one tool may read the same."""
+    tag, out = f'same names {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-names-{cols}'))
+    app = os.path.join(home, 'projects/app')
+    server, bars = {'command': 'npx'}, '\u2501'
+
+    def add(rel, change):
+        doc = json.loads(read(os.path.join(home, rel))); change(doc)
+        write(os.path.join(home, rel), json.dumps(doc, indent=2))
+    for rel in ('.claude.json', '.claude/settings.json', 'projects/app/.mcp.json', 'projects/app/.claude/settings.json'):
+        add(rel, lambda doc: doc['mcpServers'].update(docs=server))
+    for rel in ('projects/app/.claude/settings.json', 'projects/app/.claude/settings.local.json'):
+        add(rel, lambda doc: doc.setdefault('mcpServers', {}).update({'browser-devtools': server}))
+    add('.claude.json', lambda doc: doc['projects'].update({os.path.realpath(app): {'mcpServers': {'docs': server}}}))
+    for rel, more in (('.codex/config.toml', ''), ('projects/app/.codex/config.toml', '[mcp_servers.idle]\ncommand = "npx"\nenabled = false\n')):
+        write(os.path.join(home, rel), read(os.path.join(home, rel)) + '[mcp_servers.docs]\ncommand = "npx"\n' + more)
+    before = fingerprint(home)
+
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready()
+        ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+
+        def listed():  # the text of every row, by id
+            got, last = {}, None
+            while a.st['sel'] != last:
+                last = a.st['sel']
+                line = next((l for l in a.list_rows() if l.startswith('  > ')), '')
+                got[last] = re.sub(r'\s+', ' ', line).strip()[2:]
+                a.key(DOWN)
+            return got
+
+        def check(where, want, prefix='mcp:'):
+            """`want`: the text of every row this is about."""
+            got = {i: t for i, t in listed().items() if i.startswith(prefix)}
+            ok(f'{where}: the rows say {sorted(want)}', sorted(t for t in got.values() if t.split(' ')[0] in ('docs', 'idle') or prefix != 'mcp:') == sorted(want), got)
+            ok(f'{where}: nothing is cut off', not any('\u2026' in t for t in got.values()), got)
+            return got
+
+        # every tool, both scopes
+        a.goto('cat:mcp').key(ENTER); snapshot(a, 'names-mcp')
+        check('MCP Servers', ['docs ~/.claude.json', 'docs ~/.claude/settings.json', 'docs for app, ~/.claude.json', 'docs app/.mcp.json', 'docs app/.claude/settings.json', 'docs', 'docs for app', 'idle off'])
+        a.key(LEFT).goto('cat:memory').key(ENTER)
+        every = ['docs Claude Code, ~/.claude.json', 'docs Claude Code, ~/.claude/settings.json', 'docs Claude Code, for app, ~/.claude.json', 'docs Claude Code, app/.mcp.json', 'docs Claude Code, app/.claude/settings.json', 'docs Codex', 'docs Codex, for app']
+        got = check('Chat Memory', every); snapshot(a, 'names-memory')
+        ok('Chat Memory: servers have no bar', not any(bars in t for t in got.values()), got)
+        starts = {l.index(bars) for l in a.list_rows() if bars in l}
+        a.goto('memory:tool/', UP); starts |= {l.index(bars) for l in a.list_rows() if bars in l}
+        ok('Chat Memory: all bars start in one column', len(starts) == 1, starts)
+        a.goto('memory:mcp').key(ENTER); check('Chat Memory, MCP servers', every); a.key(LEFT)
+        a.goto('memory:tool/codex', UP).key(ENTER); check('Chat Memory, Codex', ['docs', 'docs for app']); a.key(LEFT)
+        a.goto('memory:tool/claude-code', UP).key(ENTER); check('Chat Memory, Claude Code', [t.replace('Claude Code, ', '') for t in every if 'Claude' in t]); a.key(LEFT)
+        a.key(LEFT).key(b'/').type('docs').key(ENTER); snapshot(a, 'names-search')
+        check('Search', every)
+        a.key(ESC).key(b'/').type('idle').key(ENTER); check('Search for one that is off', ['idle Codex, for app, off']); a.key(ESC)
+        a.key(b'/').type('browser-dev').key(ENTER); snapshot(a, 'names-long'); t = re.sub(r'\s+', ' ', ' '.join(a.list_rows()))
+        ok('a long name: both files can be read in full', all(f'browser-devtools Claude Code, app/.claude/{f}' in t for f in ('settings.json', 'settings.local.json')) and '\u2026' not in t, t); a.key(ESC)
+        a.goto('cat:agents', UP).key(ENTER).goto('agent:codex').key(ENTER); snapshot(a, 'names-codex')
+        check('AI Tools, Codex', ['~/.codex/config.toml', '~/.codex/hooks.json', '~/.codex/herdr-helper.sh', '~/.codex/plain.sh', '~/.codex/AGENTS.md', '.codex/config.toml for app'], 'file:')
+        a.goto('file:~/projects/app/.codex/config.toml', UP).key(ENTER)
+        ok('AI Tools, Codex: the project file opens', a.st['page'] == 'file:~/projects/app/.codex/config.toml', a.st['page']); a.keys(LEFT, LEFT, LEFT)
+
+        # this project: its name goes without saying
+        a.key(TAB).goto('cat:mcp', UP).key(ENTER)
+        check('This project, MCP Servers', ['docs ~/.claude.json', 'docs .mcp.json', 'docs .claude/settings.json', 'docs', 'idle off'])
+        a.key(LEFT).goto('cat:memory', UP).key(ENTER)
+        own = ['docs Claude Code, ~/.claude.json', 'docs Claude Code, .mcp.json', 'docs Claude Code, .claude/settings.json', 'docs Codex']
+        check('This project, Chat Memory', own)
+        a.key(LEFT).key(b'/').type('docs').key(ENTER); check('This project, Search', own); a.key(ESC)
+        a.goto('cat:agents', UP).key(ENTER).goto('agent:codex').key(ENTER)
+        check('This project, AI Tools, Codex', ['.codex/config.toml'], 'file:')
+        ok('q exits 0', a.finish() == 0)
+        words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
+        ok('0 banned words', not words, words)
+        out.update(a.verdicts(tag))
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=home) as a:  # every global file is inside this folder too
+        a.ready().goto('cat:mcp').key(ENTER); t = a.text()
+        ok('started in the home folder, global files keep their ~', re.search(r'docs +~/\.claude\.json', t) and re.search(r'docs +~/\.claude/settings\.json', t), t)
+        a.finish(); out.update(a.verdicts(f'{tag}, home folder'))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
+def names_in_column(cols, rows):
+    """A longer name beside them moves the tags to the right: the files of same-named servers must still be readable."""
+    tag, out = f'names in a column {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-column-{cols}'))
+    app = os.path.join(home, 'projects/sample-app1'); os.makedirs(os.path.join(app, '.git'))
+    for rel, name in (('.claude/settings.json', 'docs'), ('.claude/settings.local.json', 'docs'), ('.mcp.json', 'docs-abcdefgh')):
+        write(os.path.join(app, rel), json.dumps({'mcpServers': {name: {'command': 'npx'}}}))
+    before = fingerprint(home)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready()
+        ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+
+        def check(where):
+            t = re.sub(r'\s+', ' ', ' '.join(a.list_rows()))
+            ok(f'{where}: both files can be read in full', all(f'docs Claude Code, sample-app1/.claude/{f}' in t for f in ('settings.json', 'settings.local.json')) and 'docs-abcdefgh Claude Code, for sample-app1' in t and '…' not in t, t)
+        a.type('/docs').key(ENTER); snapshot(a, 'column-search'); check('Search'); a.key(ESC)
+        a.goto('cat:memory').key(ENTER).goto('memory:mcp').key(ENTER); check('Chat Memory, MCP servers')
+        ok('q exits 0', a.finish() == 0)
         out.update(a.verdicts(tag))
     ok('0 changes under HOME', fingerprint(home) == before)
     return out, {}, {}
@@ -1961,6 +2069,8 @@ SCENARIO_DOCS = {
     'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
     'mcp_servers': '80x24 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
     'mcp_differs': '80x24 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
+    'same_names': '80x24 and 160x45 (--size picks one): MCP servers and config files with the same name never read the same',
+    'names_in_column': '80x24 and 160x45 (--size picks one): files of same-named MCP servers stay readable beside a longer name',
     'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
     'finding_titles': '80x24 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
     'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
@@ -2044,6 +2154,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('mcp_differs', 'the same MCP server in several places', [
             task('mcp_differs', mcp_differs, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('same_names', 'servers and files with the same name', [
+            task(fn.__name__, fn, c, r, size=(c, r)) for fn in (same_names, names_in_column) for c, r in sizes
         ]),
         group('changes', 'fix, preview and undo', [
             task('changes', changes, c, r, size=(c, r)) for c, r in sizes

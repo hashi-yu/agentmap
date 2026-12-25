@@ -203,6 +203,20 @@ export function runTui({ color = true } = {}) {
     const measured = tool ? all.filter(m => tool in m.tools).map(m => ({ ...m, confirmed: m.tools[tool] })) : all
     return { measured, servers: part.mcp.filter(m => m.enabled && (!tool || m.agent === tool)), upTo: measured.some(m => !m.confirmed) }
   }
+  const inProject = p => p.startsWith(state.project.path + '/') ? p.slice(state.project.path.length + 1) : null
+  /**
+   * Rows for MCP servers. The tag says what the page around them leaves unsaid: `tool` and `project` name those, `status` adds off and differs.
+   * Without `project`, only an entry whose tool has the same server globally names it. Servers that would still read the same also get their file.
+   */
+  function mcpRows(servers, { tool = false, project = false, status = false }) {
+    const alike = m => `${m.agent}\n${m.scope}\n${m.name}`, files = new Map(), both = m => servers.some(x => x.agent === m.agent && x.name === m.name && x.scope !== 'repo')
+    for (const m of servers) files.set(alike(m), (files.get(alike(m)) || new Set()).add(m.file))
+    return servers.map(m => {
+      const own = scope === 'global' && m.scope === 'repo' && (project || both(m)), file = files.get(alike(m)).size > 1 ? m.file : '', rel = m.scope === 'repo' && m.canOpen && inProject(file) // an entry of ~/.claude.json is not in the project's own folder
+      const where = own && rel ? [`${state.project.name}/${rel}`] : [own && T.TAG.forProject(state.project.name), rel || file]
+      return row('mcp:' + m.id, m.name, [tool && agentName(m.agent), ...where, status && !m.enabled && T.TAG.off, status && m.differs.length && T.MCP.differs].filter(Boolean).join(', '), null, `${m.target} ${m.file}`)
+    })
+  }
   const bytesOf = list => list.reduce((sum, m) => sum + m.bytes, 0)
   function memoryTag({ measured, servers, upTo }) {
     if (measured.length) return T.MEMORY.size(bytesOf(measured), upTo)
@@ -233,6 +247,7 @@ export function runTui({ color = true } = {}) {
   const grouped = groups => groups.filter(g => g[1].length).flatMap(([title, rows], i) => [...(i ? [GAP] : []), ...(title ? [H(title)] : []), ...rows])
   const skillRow = k => row('skill:' + k.path, k.name, k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : '')
   const fileRow = (p, rel = '') => row('file:' + p, base(p), rel)
+  const configRow = (f, tag = '') => row('file:' + f.path, f.scope === 'repo' ? inProject(f.path) || f.path : f.path, tag)
   const agentRow = (id, rel) => row('agent:' + id, agentName(id), rel)
 
   // The script and tool go in a heading, so each row shows only what differs: the moment it runs.
@@ -248,11 +263,11 @@ export function runTui({ color = true } = {}) {
   }
 
   // Bars compare the items of one page with its biggest one.
-  function memoryGroups({ measured, servers }) {
+  function memoryGroups({ measured, servers }, oneTool = false) {
     const most = measured[0]?.bytes || 1
     const label = m => m.kind === 'instruction' && m.scope === 'repo' && scope === 'global' ? `${state.project.name}/${m.name}` : m.name
     const itemRow = m => ({ ...row(`${m.kind === 'skill' ? 'skill' : 'file'}:${m.path}`, label(m), T.MEMORY.size(m.bytes)), bar: m.bytes / most })
-    return [[T.MEMORY.ranked, measured.filter(m => m.confirmed).map(itemRow)], [T.MEMORY.maybe, measured.filter(m => !m.confirmed).map(itemRow)], [T.MEMORY.unknownSize, servers.map(m => row('mcp:' + m.id, m.name))]]
+    return [[T.MEMORY.ranked, measured.filter(m => m.confirmed).map(itemRow)], [T.MEMORY.maybe, measured.filter(m => !m.confirmed).map(itemRow)], [T.MEMORY.unknownSize, mcpRows(servers, { tool: !oneTool, project: true })]]
   }
   const memoryNote = () => state.memory ? [] : [NOTE(state.loading.memory ? T.VALUE.counting : T.MEMORY.failed), GAP]
 
@@ -279,8 +294,9 @@ export function runTui({ color = true } = {}) {
     },
     mcp: s => { // by tool; what belongs to this project apart, since the same name can be in both places
       const title = (tool, own) => agentName(tool) + (own && scope === 'global' ? `  (${T.SCOPE.here(s.project)})` : '')
+      const rows = mcpRows(s.mcp, { status: true })
       return grouped([...new Set(s.mcp.map(m => m.agent))].flatMap(tool => [false, true].map(own =>
-        [title(tool, own), s.mcp.filter(m => m.agent === tool && (m.scope === 'repo') === own).map(m => row('mcp:' + m.id, m.name, [m.enabled ? '' : T.TAG.off, m.differs.length ? T.MCP.differs : ''].filter(Boolean).join(', ')))])))
+        [title(tool, own), rows.filter((_, i) => s.mcp[i].agent === tool && (s.mcp[i].scope === 'repo') === own)])))
     },
     worktrees: s => {
       const loss = w => w.commits + w.changedFiles, group = { onlyHere: [], synced: [], emptyProjects: [], unknown: [] }
@@ -290,7 +306,7 @@ export function runTui({ color = true } = {}) {
     },
     files: s => {
       const own = s.configFiles.filter(f => f.scope === 'repo'), global = s.configFiles.filter(f => f.scope !== 'repo'), tools = [...new Set(global.map(f => f.agent))]
-      return grouped([[T.SCOPE.here(s.project), own.map(f => row('file:' + f.path, f.path.slice(s.project.path.length + 1)))], ...tools.map(t => [agentName(t), global.filter(f => f.agent === t).map(f => row('file:' + f.path, f.path))])])
+      return grouped([[T.SCOPE.here(s.project), own.map(f => configRow(f))], ...tools.map(t => [agentName(t), global.filter(f => f.agent === t).map(f => configRow(f))])])
     },
   }
 
@@ -305,7 +321,7 @@ export function runTui({ color = true } = {}) {
         hooks: () => s.hooks.map(h => row('hook:' + h.id, hookTitle(h), agentName(h.agent), null, `${h.by || ''} ${h.file} ${T.HOOK_MOMENT[h.event] || ''}`)),
         apps: () => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state], null, a.dirs.join(' '))),
         plugins: () => s.plugins.map(p => row('plugin:' + p.id, p.name, [agentName(p.agent), p.enabled ? '' : T.TAG.off].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
-        mcp: () => s.mcp.map(m => row('mcp:' + m.id, m.name, [agentName(m.agent), m.differs.length ? T.MCP.differs : ''].filter(Boolean).join(', '), null, `${m.target} ${m.file}`)),
+        mcp: () => mcpRows(s.mcp, { tool: true, project: true, status: true }),
         worktrees: () => s.worktrees.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w), null, `${w.repo} ${w.branch} ${w.path}`)),
         files: () => s.configFiles.map(f => row('file:' + f.path, f.path, '', null, `${agentName(f.agent)} ${T.fileRole(f.path)}`)),
       }).map(([c, rows]) => [T.CATEGORY[c].name, rows()]),
@@ -362,7 +378,7 @@ export function runTui({ color = true } = {}) {
           return { kind: 'list', title: T.MEMORY.ofTool(tool.name), facts: [[F.memory, memoryTag(own)],
             ...['instruction', 'skill'].filter(k => of(k).length).map(k => [T.MEMORY.kind[k], T.MEMORY.size(bytesOf(of(k)), of(k).some(m => !m.confirmed))]),
             ...(own.servers.length ? [[T.MEMORY.kind.mcp, T.MEMORY.servers(own.servers.length)]] : [])],
-            explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own))] }
+            explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own, true))] }
         }
         const { measured, servers } = memory(scoped()), list = measured.filter(m => m.kind === key), on = key === 'mcp' ? servers : list
         return { kind: 'list', title: T.MEMORY.kind[key], facts: [[F.memory, list.length ? T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed)) : key === 'mcp' ? T.MEMORY.notMeasured : V.none], [F.count, String(on.length)]],
@@ -382,7 +398,7 @@ export function runTui({ color = true } = {}) {
           explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length, inProject: scope === 'repo' }),
           rows: () => [...(startItems ? [row('memory:tool/' + key, T.LISTS.toolMemory, String(startItems))] : []), ...skillRows,
             ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length))] : []),
-            ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length))] : []), ...part.configFiles.filter(f => f.agent === key).map(f => fileRow(f.path))] }
+            ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length))] : []), ...part.configFiles.filter(f => f.agent === key).map(f => configRow(f, f.scope === 'repo' && scope === 'global' ? T.TAG.forProject(s.project.name) : ''))] }
       }
       case 'list': {
         const [tool, which] = key.split('/'), s = scoped(), skills = agentSkillState(state.agents.find(a => a.id === tool), s, scope)
@@ -663,11 +679,15 @@ export function runTui({ color = true } = {}) {
       out.push(...glance(v.fr.id, w), line())
       if (v.items.length && !v.rows[0].h) out.push({ ...line(T.LABEL.related, CYAN + BOLD), heading: true })
     }
-    const tagged = v.items.filter(r => r.tag)
-    const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(r => sw(clean(r.label)))), Math.max(12, w - 5 - Math.max(...tagged.map(r => sw(clean(r.tag)))))) + 3 : 0
     // A page with bars: name, size, bar. The bar comes last, since terminals disagree about how wide its character is.
-    const barred = tagged.filter(r => r.bar), BAR_MIN = 10, inner = w - 2
-    const sizeW = Math.max(0, ...barred.map(r => sw(r.tag))), nameW = Math.max(12, Math.min(inner - sizeW - 4 - BAR_MIN, Math.max(0, ...tagged.map(r => sw(clean(r.label))))))
+    // Its servers have no size, so they line up among themselves and never narrow the bars.
+    const barPage = v.items.some(r => r.bar), inBars = r => barPage && !r.id.startsWith('mcp:')
+    // Cut off, the tag of a server could lose the one part that tells it from the next, so a tag that does not fit goes below its name.
+    const overflows = (r, col) => r.tag && !r.sub && r.id.startsWith('mcp:') && Math.max(col, sw(clean(r.label)) + 2) + sw(clean(r.tag)) > w - 2
+    const tagged = v.items.filter(r => r.tag && !inBars(r) && !overflows(r, 0))
+    const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(r => sw(clean(r.label)))), Math.max(12, w - 5 - Math.max(...tagged.map(r => sw(clean(r.tag)))))) + 3 : 0
+    const measured = v.items.filter(r => r.tag && inBars(r)), barred = measured.filter(r => r.bar), BAR_MIN = 10, inner = w - 2
+    const sizeW = Math.max(0, ...barred.map(r => sw(r.tag))), nameW = Math.max(12, Math.min(inner - sizeW - 4 - BAR_MIN, Math.max(0, ...measured.map(r => sw(clean(r.label))))))
     const barCells = Math.floor(Math.min(60, inner - nameW - sizeW - 4) / gw(BAR))
     const withBar = r => `${fit(clean(r.label), nameW)}  ${DIM}${r.bar ? fit(r.tag, sizeW) : r.tag}${PLAIN}${r.bar && barCells > 0 ? '  ' + BAR.repeat(Math.max(1, Math.round(r.bar * barCells))) : ''}`
     let a = 0, b = 0, blockH = 0, afterBlock = false
@@ -677,10 +697,10 @@ export function runTui({ color = true } = {}) {
       if (r.h) out.push({ ...line(clean(r.h), CYAN + BOLD), heading: true })
       else if (r.note) out.push(line('  ' + clean(r.note), DIM))
       else {
-        const sel = r.id === v.sel, label = clean(r.label)
+        const sel = r.id === v.sel, label = clean(r.label), below = overflows(r, tagCol), sub = below ? clean(r.tag) : r.sub
         if (sel) a = out.length
-        out.push({ item: r, sel, t: r.tag && barred.length ? withBar(r) : r.tag ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
-        if (r.sub) out.push(...wrap(r.sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })))
+        out.push({ item: r, sel, t: r.tag && inBars(r) ? withBar(r) : r.tag && !below ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
+        if (sub) out.push(...wrap(sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })))
         if (sel && inlineAt) { out.push(line(), ...inlineAt.map(l => ({ ...l, indent: 4 })), line()); blockH = inlineAt.length + 2; afterBlock = true }
         if (sel) b = out.length
       }
