@@ -922,13 +922,15 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
     const top = run('--help')
     assert.equal(top.code, 0, top.err)
 
-    // 1. tui --help does not offer --json, and tui --json still fails with its own message.
+    // 1. tui --help does not offer --json, documents --theme, and tui --json still fails with its own message.
     const tui = run('tui', '--help')
     assert.equal(tui.code, 0, tui.err)
     assert.doesNotMatch(tui.out, /--json/)
+    assert.match(tui.out, /--theme <bean\|retro\|pastel\|toy>/)
     assert.match(tui.out, /--no-color/)
     assert.match(tui.out, /--help/)
     assert.match(run('status', '--help').out, /--json/)
+    assert.doesNotMatch(run('status', '--help').out, /--theme/)
     assert.equal(run('tui', '--json').code, 1)
     assert.match(run('tui', '--json').err, /tui has no JSON output/)
 
@@ -1030,6 +1032,24 @@ function runCliIn(h) {
     return { code: r.status, out: r.stdout, err: r.stderr }
   }
 }
+
+test('CLI validates --theme allowlist and rejects --theme on non-TUI commands', t => {
+  const h = changeHome('theme-cli')
+  t.after(() => h.end())
+  const run = runCliIn(h)
+  for (const bad of ['nope', 'toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__', 'BEAN', '']) {
+    const r = run('tui', `--theme=${bad}`)
+    assert.deepEqual(r, { code: 1, out: '', err: `mamemop: unknown theme "${bad}" (use bean, retro, pastel, toy)\n` }, bad)
+  }
+  assert.deepEqual(run('tui', '--theme'), { code: 1, out: '', err: 'mamemop: --theme needs a value\n' })
+  for (const cmd of ['status', 'skills', 'json', 'here', 'hooks', 'mcp', 'audit', 'clean', 'fix', 'backup']) {
+    const r = run(cmd, '--theme', 'bean')
+    assert.deepEqual(r, { code: 1, out: '', err: `mamemop: unknown option --theme for "${cmd}" (see mamemop ${cmd} --help)\n` }, cmd)
+  }
+  // Valid --theme passes validation and reaches the TTY check without writing anything to HOME.
+  assert.deepEqual(run('tui', '--theme', 'retro'), { code: 1, out: '', err: 'mamemop: tui needs an interactive terminal (TTY)\n' })
+  assert.equal(fs.existsSync(h.at('.config/mamemop/theme')), false)
+})
 
 test('CLI rejects Object.prototype names in commands, options and sort keys', t => {
   const h = changeHome('prototype')

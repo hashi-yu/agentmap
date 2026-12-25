@@ -9,6 +9,7 @@ import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMc
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
 import { PARTS } from './mcp.mjs'
 import { runTui } from './tui.mjs'
+import { THEME_IDS, isTheme } from './tui-theme.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
 // Mask complete values before clipping or adding colour. Selection and mutations use the originals.
@@ -1009,15 +1010,19 @@ export const COMMANDS = {
   tui: {
     summary: 'browse everything interactively, with plain-English explanations',
     hiddenOptions: ['json'], // --json is rejected by tui, so its help must not offer it
+    flags: {
+      theme: { arg: `<${THEME_IDS.join('|')}>`, help: 'colour theme (or MAMEMOP_THEME; default: bean)' },
+    },
     notes: [
-      '↑ ↓ move, Enter or → opens, ← goes back, Space explains the selected item, Tab switches scope, / searches, q quits.',
+      '↑ ↓ move, Enter or → opens, ← goes back, Space explains the selected item, Tab switches scope, / searches, t switches theme, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
       'r refreshes and asks Codex what it loads; Codex is never started otherwise.',
     ],
     run(args, opts) {
       if (opts.json) fail('tui has no JSON output (use mamemop json)')
+      if (opts.theme !== undefined && !isTheme(opts.theme)) fail(`unknown theme "${opts.theme}" (use ${THEME_IDS.join(', ')})`)
       if (!process.stdin.isTTY || !process.stdout.isTTY) fail('tui needs an interactive terminal (TTY)')
-      runTui({ color: !opts['no-color'] && !process.env.NO_COLOR })
+      runTui({ color: !opts['no-color'] && !process.env.NO_COLOR, theme: opts.theme })
     },
   },
   here: list('here', here),

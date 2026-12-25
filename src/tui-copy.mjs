@@ -163,6 +163,12 @@ export const FOOTER = {
   clearSearch: ['Esc clear search', 'Esc clear search'],
 }
 
+export const THEME = {
+  active: name => `Theme: ${name}`,
+  short: name => `t ${name}`,
+  long: name => `t theme: ${name}`,
+}
+
 // ── The page that ? opens: every key, and what the marks beside the rows mean. ──
 export const KEYS = [
   ['↑ ↓', 'Move, or scroll a file'],
@@ -176,6 +182,7 @@ export const KEYS = [
   ['f', 'Preview a fix. Nothing changes until you confirm'],
   ['u', 'Undo the last fix'],
   ['r', 'Refresh, and ask Codex which skills it loads'],
+  ['t', 'Switch theme: bean, retro, pastel, toy'],
   ['q', 'Quit'],
 ]
 export const asciiKey = key => ({ '↑ ↓': 'Up Down', 'Enter →': 'Enter', '←': 'Left' })[key] || key
