@@ -156,10 +156,10 @@ export function runTui({ color = true } = {}) {
     return { mode: agent.checked && whole ? 'confirmed' : 'unconfirmed', codexRefresh: id === 'codex' && whole,
       linked: onDisk.filter(k => !k.disabledIn[id]), off: onDisk.filter(k => k.disabledIn[id]), loaded, manual: loaded.filter(k => k.mode === 'user') }
   }
-  function agentTag(agent, part) {
-    const { mode, linked } = agentSkillState(agent, part, scope)
-    if (mode === 'confirmed') return agent.manualLoaded ? T.TAG.loads(agent.manualLoaded) : ''
-    return linked.length ? T.TAG.linked(linked.length) : ''
+  function toolRow(agent, part) {
+    const { mode, linked, loaded } = agentSkillState(agent, part, scope), to = (tag, more) => row('agent:' + agent.id, agent.name, tag, more)
+    if (mode !== 'confirmed') return linked.length ? to(T.TAG.linked(linked.length), { dot: 'linked' }) : to()
+    return agent.manualLoaded ? to('', { dot: 'attention', note: T.TAG.loads(agent.manualLoaded) }) : to('', loaded.length ? { dot: 'on', note: T.TAG.loaded(loaded.length) } : {})
   }
   const scopeFact = repo => [T.FACT.scope, T.SCOPE.fact(repo, state.project)]
   const fileInRepo = p => state.configFiles.some(f => f.path === p && f.scope === 'repo') || state.mcp.some(m => m.file === p && m.scope === 'repo' && m.canOpen) || state.skills.some(k => k.scope === 'repo' && (k.skillFile === p || k.source.record === p))
@@ -210,14 +210,16 @@ export function runTui({ color = true } = {}) {
   /**
    * Rows for MCP servers. The tag says what the page around them leaves unsaid: `tool` and `project` name those, `status` adds off and differs.
    * Without `project`, only an entry whose tool has the same server globally names it. Servers that would still read the same also get their file.
+   * `words` starts each tag with on or off, in a column of its own.
    */
-  function mcpRows(servers, { tool = false, project = false, status = false }) {
+  function mcpRows(servers, { tool = false, project = false, status = false, words = false }) {
     const alike = m => `${m.agent}\n${m.scope}\n${m.name}`, files = new Map(), both = m => servers.some(x => x.agent === m.agent && x.name === m.name && x.scope !== 'repo')
     for (const m of servers) files.set(alike(m), (files.get(alike(m)) || new Set()).add(m.file))
     return servers.map(m => {
       const own = scope === 'global' && m.scope === 'repo' && (project || both(m)), file = files.get(alike(m)).size > 1 ? m.file : '', rel = m.scope === 'repo' && m.canOpen && inProject(file) // an entry of ~/.claude.json is not in the project's own folder
       const where = own && rel ? [`${state.project.name}/${rel}`] : [own && T.TAG.forProject(state.project.name), rel || file]
-      return row('mcp:' + m.id, m.name, [tool && agentName(m.agent), ...where, status && !m.enabled && T.TAG.off, status && m.differs.length && T.MCP.differs].filter(Boolean).join(', '), null, `${m.target} ${m.file}`)
+      const facts = [tool && agentName(m.agent), ...where, status && !words && !m.enabled && T.TAG.off].filter(Boolean).join(', '), differs = status && m.differs.length > 0
+      return row('mcp:' + m.id, m.name, facts, { status: words ? onOff(m.enabled) : '', dot: !m.enabled ? 'off' : differs ? 'attention' : 'on', note: differs ? T.MCP.differs : '', find: `${m.target} ${m.file}` })
     })
   }
   const bytesOf = list => list.reduce((sum, m) => sum + m.bytes, 0)
@@ -246,58 +248,87 @@ export function runTui({ color = true } = {}) {
   }
 
   const H = text => ({ h: text }), GAP = { gap: true }, NOTE = text => ({ note: text })
-  const row = (id, label, tag = '', badge = null, find = '') => ({ id, label, tag, badge, find }) // find: more words a search may match
+  /**
+   * One row of any list: its state as a dot (null for none), its name, quiet facts, and what is worth a look, in the colour of the dot.
+   * status: on or off, in a column of its own. find: more words a search may match.
+   */
+  const row = (id, label, tag = '', { dot = 'quiet', note = '', status = '', find = '' } = {}) => ({ id, label, tag, dot, note, status, find })
+  const wordsOf = r => [r.label, r.status, r.tag, r.note, r.sub].filter(Boolean).join(' ')
+  const onOff = on => on ? T.TAG.on : T.TAG.off
   const grouped = groups => groups.filter(g => g[1].length).flatMap(([title, rows], i) => [...(i ? [GAP] : []), ...(title ? [H(title)] : []), ...rows])
-  const skillRow = k => row('skill:' + k.path, k.name, k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : '')
+  function skillRow(k) {
+    const tools = map => Object.keys(map).some(a => map[a] && !k.disabledIn[a]), tag = k.uses ? T.TAG.used(k.uses, k.lastUsedAt) : ''
+    if (state.missingClaudeSkills.includes(k)) return row('skill:' + k.path, k.name, tag, { dot: 'leftover', note: T.TAG.notInClaude })
+    if (k.mode === 'user' && tools(k.loaded)) return row('skill:' + k.path, k.name, tag, { dot: 'attention', note: T.TAG.early })
+    return row('skill:' + k.path, k.name, tag, { dot: tools(k.loaded) ? 'on' : tools(k.linked) ? 'linked' : 'off' })
+  }
   const fileRow = (p, rel = '') => row('file:' + p, base(p), rel)
-  const configRow = (f, tag = '') => row('file:' + f.path, f.scope === 'repo' ? inProject(f.path) || f.path : f.path, tag)
-  const agentRow = (id, rel) => row('agent:' + id, agentName(id), rel)
+  const configRow = (f, tag = '', more) => row('file:' + f.path, f.scope === 'repo' ? inProject(f.path) || f.path : f.path, tag, more)
+  function configFacts(f) { // what stands beside a file on the page of all files
+    if (state.secretKeys.some(k => k.file === f.path)) return ['', { dot: 'secret', note: T.TAG.openKey }]
+    const m = measuredItem('instruction', f.path)
+    return m ? [T.MEMORY.size(m.bytes), { dot: m.confirmed ? 'on' : 'linked' }] : [T.fileKind(f.path)]
+  }
+  const REL_DOT = { [T.REACH.loads]: 'on', [T.REACH.linked]: 'linked', [T.REACH.off]: 'off', [T.REACH.none]: 'off' }
+  const agentRow = (id, rel) => row('agent:' + id, agentName(id), rel, { dot: REL_DOT[rel] })
+  const appRow = a => row('app:' + a.app, a.app, a.state === 'missing' && a.wrote.length ? '' : T.APP_STATE[a.state], a.state === 'missing' && a.wrote.length ? { dot: 'leftover', note: T.APP_STATE.missing } : { dot: { installed: 'on', missing: 'off' }[a.state] })
+  const pluginRow = (p, tag, more = {}) => row('plugin:' + p.id, p.name, tag, { ...more, dot: p.enabled === null ? 'quiet' : p.enabled ? 'on' : 'off' })
+  const worktreeRow = (w, more = {}) => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w), { ...more, dot: w.onlyHere ? 'attention' : !unchecked(w) && w.hasRemote ? 'on' : 'quiet' })
 
-  // The script and tool go in a heading, so each row shows only what differs: the moment it runs.
-  function hookGroups(hooks) {
-    const groups = new Map()
-    for (const h of hooks) {
-      const what = { script: T.GROUP.scripts, extension: T.GROUP.extensions, plugin: T.GROUP.plugins }[h.event]
-      const title = T.GROUP.hooks(agentName(h.agent), what || h.script) + (h.scope === 'repo' && scope === 'global' ? `  (${T.SCOPE.here(state.project)})` : '')
-      if (!groups.has(title)) groups.set(title, [])
-      groups.get(title).push(row(h.plugin ? 'plugin:' + h.plugin.id : 'hook:' + h.id, what ? h.script : h.event, what ? '' : T.HOOK_MOMENT[h.event] || ''))
-    }
-    return grouped([...groups])
+  /** Each hook by the name of its script, then the tool that runs it and the event. A plugin that acts as a hook opens as the plugin. */
+  function hookRow(h, { tool = true, find = '' } = {}) {
+    const gone = state.apps.find(a => a.app === h.by)?.state === 'missing', what = T.HOOK_KIND[h.event] || h.event
+    const own = gone ? { dot: 'leftover', note: T.TAG.leftover } : h.unused ? { dot: 'leftover', note: T.TAG.notUsed } : { dot: h.plugin?.enabled === false ? 'off' : h.event === 'script' ? 'quiet' : 'on' }
+    return row(h.plugin ? 'plugin:' + h.plugin.id : 'hook:' + h.id, h.script, [tool && agentName(h.agent), what].filter(Boolean).join(', '), { ...own, find })
+  }
+  function hookGroups(hooks, more) { // headings only where hooks of this project stand beside global ones
+    const own = hooks.filter(h => h.scope === 'repo'), rest = hooks.filter(h => h.scope !== 'repo'), rows = list => list.map(h => hookRow(h, more))
+    return scope === 'global' && own.length ? grouped([[T.SCOPE.fact(false), rows(rest)], [T.SCOPE.here(state.project), rows(own)]]) : rows(hooks)
   }
 
+  // Many short skills would bury everything else in Chat Memory: past the first rows, they share one that opens their list.
+  const FIRST_ROWS = 10, FEWEST = 5
+  function smallSkills(measured, confirmed) {
+    const list = measured.filter(m => m.confirmed === confirmed).slice(FIRST_ROWS).filter(m => m.kind === 'skill')
+    return list.length < FEWEST ? [] : list
+  }
   // Bars compare the items of one page with its biggest one.
-  function memoryGroups({ measured, servers }, oneTool = false) {
+  function memoryGroups({ measured, servers }, { oneTool = false, bundle = false } = {}) {
     const most = measured[0]?.bytes || 1
     const label = m => m.kind === 'instruction' && m.scope === 'repo' && scope === 'global' ? `${state.project.name}/${m.name}` : m.shared ? T.MEMORY.shared(m.name) : m.name
-    const itemRow = m => ({ ...row(`${m.kind === 'skill' ? 'skill' : 'file'}:${m.path}`, label(m), T.MEMORY.size(m.bytes)), bar: m.bytes / most, heavy: m.bytes >= HEAVY })
-    return [[T.MEMORY.ranked, measured.filter(m => m.confirmed).map(itemRow)], [T.MEMORY.maybe, measured.filter(m => !m.confirmed).map(itemRow)], [T.MEMORY.unknownSize, mcpRows(servers, { tool: !oneTool, project: true })]]
+    const itemRow = m => ({ ...row(`${m.kind === 'skill' ? 'skill' : 'file'}:${m.path}`, label(m), T.MEMORY.size(m.bytes), { dot: m.confirmed ? 'on' : 'linked' }), bar: m.bytes / most, heavy: m.bytes >= HEAVY })
+    const items = confirmed => {
+      const small = bundle ? smallSkills(measured, confirmed) : [], sum = bytesOf(small)
+      return [...measured.filter(m => m.confirmed === confirmed && !small.includes(m)).map(itemRow),
+        ...(small.length ? [{ ...row(`memory:skill/${confirmed ? 'small' : 'small-linked'}`, T.MEMORY.smaller(small.length), T.MEMORY.size(sum), { dot: confirmed ? 'on' : 'linked' }), bar: Math.min(1, sum / most) }] : [])]
+    }
+    return [[T.MEMORY.ranked, items(true)], [T.MEMORY.maybe, items(false)], [T.MEMORY.unknownSize, mcpRows(servers, { tool: !oneTool, project: true })]]
   }
   const memoryNote = () => state.memory ? [] : [NOTE(state.loading.memory ? T.VALUE.counting : T.MEMORY.failed), GAP]
 
   const CATS = {
-    memory: s => {
+    memory: (s, whole) => { // whole: every item in a row of its own, for searching
       const all = memory(s), kinds = ['instruction', 'skill'].map(kind => [kind, all.measured.filter(m => m.kind === kind)]).filter(([, list]) => list.length).sort((a, b) => bytesOf(b[1]) - bytesOf(a[1]))
       const most = kinds.length ? bytesOf(kinds[0][1]) : 1
       const tools = state.agents.map(a => ({ id: a.id, own: memory(s, a.id) })).filter(({ own }) => own.measured.length || own.servers.length)
         .map(({ id, own }) => ({ id, own, bytes: bytesOf(own.measured) })).sort((a, b) => b.bytes - a.bytes)
-      const toolRow = ({ id, own, bytes }) => ({ ...row('memory:tool/' + id, agentName(id), memoryTag(own)), bar: bytes / (tools[0].bytes || 1) })
-      return [...memoryNote(), ...grouped([[T.MEMORY.byTool, tools.map(toolRow)], [T.MEMORY.byKind, [
-        ...kinds.map(([kind, list]) => ({ ...row('memory:' + kind, T.MEMORY.kind[kind], T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed))), bar: bytesOf(list) / most })),
+      const memoryOf = ({ id, own, bytes }) => ({ ...row('memory:tool/' + id, agentName(id), memoryTag(own), { dot: !own.measured.length ? 'quiet' : own.upTo ? 'linked' : 'on' }), bar: bytes / (tools[0].bytes || 1) })
+      return [...memoryNote(), ...grouped([[T.MEMORY.byTool, tools.map(memoryOf)], [T.MEMORY.byKind, [
+        ...kinds.map(([kind, list]) => ({ ...row('memory:' + kind, T.MEMORY.kind[kind], T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed)), { dot: list.some(m => !m.confirmed) ? 'linked' : 'on' }), bar: bytesOf(list) / most })),
         ...(all.servers.length ? [row('memory:mcp', T.MEMORY.kind.mcp, T.MEMORY.notMeasured)] : []),
-      ]], ...memoryGroups(all)])]
+      ]], ...memoryGroups(all, { bundle: !whole })])]
     },
-    agents: s => s.agents.map(a => row('agent:' + a.id, a.name, agentTag(a, s))),
+    agents: s => s.agents.map(a => toolRow(a, s)),
     skills: s => grouped([[T.GROUP.autoSkills, s.skills.filter(k => k.mode === 'auto').map(skillRow)], [T.GROUP.manualSkills, s.skills.filter(k => k.mode === 'user').map(skillRow)]]),
     hooks: s => hookGroups(s.hooks),
-    apps: s => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state])),
-    plugins: s => {
-      const tools = [...new Set(s.plugins.map(p => p.agent))]
-      const pick = (tool, on) => s.plugins.filter(p => p.agent === tool && p.enabled === on).map(p => row('plugin:' + p.id, p.name, pluginTag(p)))
-      return grouped([...tools.map(t => [T.GROUP.pluginsOff(agentName(t)), pick(t, false)]), ...tools.map(t => [T.GROUP.pluginsUnstated(agentName(t)), pick(t, null)]), ...tools.map(t => [T.GROUP.pluginsOn(agentName(t)), pick(t, true)])])
+    apps: s => s.apps.map(appRow),
+    plugins: s => { // by tool, what is off first
+      const order = [false, null, true]
+      return grouped([...new Set(s.plugins.map(p => p.agent))].map(tool => [agentName(tool), s.plugins.filter(p => p.agent === tool).sort((a, b) => order.indexOf(a.enabled) - order.indexOf(b.enabled)).map(p => p.enabled === null ? pluginRow(p, [T.TAG.notStated, pluginTag(p)].filter(Boolean).join(', ')) : pluginRow(p, pluginTag(p), { status: onOff(p.enabled) }))]))
     },
     mcp: s => { // by tool; what belongs to this project apart, since the same name can be in both places
       const title = (tool, own) => agentName(tool) + (own && scope === 'global' ? `  (${T.SCOPE.here(s.project)})` : '')
-      const rows = mcpRows(s.mcp, { status: true })
+      const rows = mcpRows(s.mcp, { status: true, words: true })
       return grouped([...new Set(s.mcp.map(m => m.agent))].flatMap(tool => [false, true].map(own =>
         [title(tool, own), rows.filter((_, i) => s.mcp[i].agent === tool && (s.mcp[i].scope === 'repo') === own)])))
     },
@@ -305,32 +336,34 @@ export function runTui({ color = true } = {}) {
       const loss = w => w.commits + w.changedFiles, group = { onlyHere: [], synced: [], emptyProjects: [], unknown: [] }
       for (const w of s.worktrees) group[w.onlyHere ? 'onlyHere' : unchecked(w) ? 'unknown' : w.hasRemote ? 'synced' : 'emptyProjects'].push(w)
       group.onlyHere.sort((a, b) => a.throwaway - b.throwaway || loss(b) - loss(a)) // most to lose first
-      return grouped(Object.entries(group).map(([k, list]) => [k === 'unknown' && s.loading.worktrees ? T.GROUP.stillChecking : T.GROUP[k], list.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w)))]))
+      return grouped(Object.entries(group).map(([k, list]) => [k === 'unknown' && s.loading.worktrees ? T.GROUP.stillChecking : T.GROUP[k], list.map(w => worktreeRow(w))]))
     },
     files: s => {
       const own = s.configFiles.filter(f => f.scope === 'repo'), global = s.configFiles.filter(f => f.scope !== 'repo'), tools = [...new Set(global.map(f => f.agent))]
-      return grouped([[T.SCOPE.here(s.project), own.map(f => configRow(f))], ...tools.map(t => [agentName(t), global.filter(f => f.agent === t).map(f => configRow(f))])])
+      return grouped([[T.SCOPE.here(s.project), own.map(f => configRow(f, ...configFacts(f)))], ...tools.map(t => [agentName(t), global.filter(f => f.agent === t).map(f => configRow(f, ...configFacts(f)))])])
     },
   }
+
+  const findingRow = (f, find) => row(f.id, T.FINDINGS[f.key].title(f.data), '', { dot: T.BADGE[f.badge].dot, find })
 
   // One list over every category. A row stands alone here, so its label says what its group heading says elsewhere.
   function searchAll(query) {
     const s = scoped(), q = query.toLowerCase(), hit = text => clean(text).toLowerCase().includes(q) // cleaned first, so a hidden value cannot be guessed by searching
     const all = [
-      [T.LABEL.attention, findings().map(f => row(f.id, T.FINDINGS[f.key].title(f.data), '', f.badge, f.facts.map(x => x[1]).join(' ')))],
+      [T.LABEL.attention, findings().map(f => findingRow(f, f.facts.map(x => x[1]).join(' ')))],
       ...Object.entries({
         agents: () => CATS.agents(s),
         skills: () => s.skills.map(k => ({ ...skillRow(k), find: k.description, why: T.TAG.mentioned })),
-        hooks: () => s.hooks.map(h => row('hook:' + h.id, hookTitle(h), agentName(h.agent), null, `${h.by || ''} ${h.file} ${T.HOOK_MOMENT[h.event] || ''}`)),
-        apps: () => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state], null, a.dirs.join(' '))),
-        plugins: () => s.plugins.map(p => row('plugin:' + p.id, p.name, [agentName(p.agent), p.enabled === false ? T.TAG.off : ''].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
+        hooks: () => s.hooks.map(h => hookRow(h, { find: `${h.by || ''} ${h.file} ${T.HOOK_MOMENT[h.event] || ''}` })),
+        apps: () => s.apps.map(a => ({ ...appRow(a), find: a.dirs.join(' ') })),
+        plugins: () => s.plugins.map(p => pluginRow(p, [agentName(p.agent), p.enabled === false ? T.TAG.off : ''].filter(Boolean).join(', '), { find: `${p.marketplace || ''} ${p.project || ''}` })),
         mcp: () => mcpRows(s.mcp, { tool: true, project: true, status: true }),
-        worktrees: () => s.worktrees.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w), null, `${w.repo} ${w.branch} ${w.path}`)),
-        files: () => s.configFiles.map(f => row('file:' + f.path, f.path, '', null, `${agentName(f.agent)} ${T.fileRole(f.path)}`)),
+        worktrees: () => s.worktrees.map(w => worktreeRow(w, { find: `${w.repo} ${w.branch} ${w.path}` })),
+        files: () => s.configFiles.map(f => row('file:' + f.path, f.path, agentName(f.agent), { dot: configFacts(f)[1]?.dot, find: T.fileRole(f.path) })),
       }).map(([c, rows]) => [T.CATEGORY[c].name, rows()]),
     ]
     return grouped(all.map(([title, rows]) => {
-      const named = rows.filter(r => hit(`${r.label} ${r.tag}`)), rest = rows.filter(r => !named.includes(r) && hit(r.find))
+      const named = rows.filter(r => hit(wordsOf(r))), rest = rows.filter(r => !named.includes(r) && hit(r.find))
       return [title, [...named, ...rest.map(r => (r.why ? { ...r, tag: r.why } : r))]]
     }))
   }
@@ -341,7 +374,7 @@ export function runTui({ color = true } = {}) {
   }
   function otherSetup({ id, differs }) { // one more place a server is set up in, and below it what is not the same there
     const m = state.mcp.find(x => x.id === id)
-    return { ...row('mcp:' + id, agentName(m.agent), T.MCP.where(base(m.file), m.scope === 'repo', state.project.inRepo)), sub: differs.length ? T.MCP.different(differs.map(p => T.MCP.parts[p]).join(', ')) : T.MCP.same }
+    return { ...row('mcp:' + id, agentName(m.agent), T.MCP.where(base(m.file), m.scope === 'repo', state.project.inRepo), { dot: m.enabled ? 'on' : 'off' }), sub: differs.length ? T.MCP.different(differs.map(p => T.MCP.parts[p]).join(', ')) : T.MCP.same }
   }
   const itemsOf = rows => rows.filter(r => r.id)
 
@@ -359,14 +392,14 @@ export function runTui({ color = true } = {}) {
       case 'top': {
         return { kind, title: T.APP_NAME, facts: [], explain: () => null, rows: () => {
           const here = scope === 'repo', part = scoped(), fs_ = findings(), out = [H(T.LABEL.attention)]
-          fs_.forEach((f, n) => { if (n && fs_[n - 1].badge === 'security' && f.badge !== 'security') out.push(GAP); out.push(row(f.id, T.FINDINGS[f.key].title(f.data), '', f.badge)) })
+          out.push(...fs_.map(f => findingRow(f)))
           if (!fs_.length) out.push(NOTE(here ? T.SCOPE.allClear : T.LABEL.allClear))
           if (here) {} // whether Codex was asked is about the whole Mac
           else if (s.codexFailed) out.push(NOTE(T.LABEL.codexFailed))
           else if (!s.agents.find(a => a.id === 'codex').checked && !s.loading.codex) out.push(NOTE(T.LABEL.codexUnchecked))
-          return [...out, GAP, H(T.LABEL.browse), ...Object.keys(T.CATEGORY).map(c => {
+          return [...out, GAP, H(T.FRAME.overview), ...Object.keys(T.CATEGORY).map(c => {
             const n = itemsOf(CATS[c](part)).length
-            return row('cat:' + c, T.CATEGORY[c].name, c === 'memory' ? memoryTag(memory(part)) : c === 'worktrees' && s.loading.worktrees && !s.worktrees.length ? V.counting : here && !n ? (c === 'worktrees' ? T.SCOPE.noFolders : T.SCOPE.globalOnly) : String(n))
+            return row('cat:' + c, T.CATEGORY[c].name, c === 'memory' ? memoryTag(memory(part)) : c === 'worktrees' && s.loading.worktrees && !s.worktrees.length ? V.counting : here && !n ? (c === 'worktrees' ? T.SCOPE.noFolders : T.SCOPE.globalOnly) : String(n), { dot: null })
           })]
         } }
       }
@@ -374,7 +407,7 @@ export function runTui({ color = true } = {}) {
         const f = findings().find(x => x.id === id)
         return f ? { kind, title: T.FINDINGS[f.key].title(f.data), badge: f.badge, facts: f.facts, go: f.target, rows: () => [], explain: () => T.FINDINGS[f.key].explain({ ...f.data, fix: !!fixFor(id) }) } : none
       }
-      case 'cat': return { kind, title: T.CATEGORY[key].name, line: T.CATEGORY[key].line, facts: [], rows: () => { const rows = CATS[key](scoped()); return rows.length || scope === 'global' ? rows : [NOTE(T.SCOPE.emptyPage)] }, explain: () => T.explain(id) }
+      case 'cat': return { kind, title: T.CATEGORY[key].name, line: T.CATEGORY[key].line, facts: [], rows: whole => { const rows = CATS[key](scoped(), whole); return rows.length || scope === 'global' ? rows : [NOTE(T.SCOPE.emptyPage)] }, explain: () => T.explain(id) }
       case 'memory': {
         const tool = key.startsWith('tool/') && s.agents.find(a => a.id === key.slice(5))
         if (tool) {
@@ -382,7 +415,12 @@ export function runTui({ color = true } = {}) {
           return { kind: 'list', title: T.MEMORY.ofTool(tool.name), facts: [[F.memory, memoryTag(own)],
             ...['instruction', 'skill'].filter(k => of(k).length).map(k => [T.MEMORY.kind[k], T.MEMORY.size(bytesOf(of(k)), of(k).some(m => !m.confirmed))]),
             ...(own.servers.length ? [[T.MEMORY.kind.mcp, T.MEMORY.servers(own.servers.length)]] : [])],
-            explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, shared: own.measured.some(m => m.shared), inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own, true))] }
+            explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, shared: own.measured.some(m => m.shared), inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own, { oneTool: true }))] }
+        }
+        if (key.startsWith('skill/')) {
+          const all = memory(scoped()).measured, small = smallSkills(all, key === 'skill/small')
+          return { kind: 'list', title: T.MEMORY.smaller(small.length), facts: [[F.memory, small.length ? T.MEMORY.size(bytesOf(small), !small[0].confirmed) : V.none], [F.count, String(small.length)]],
+            explain: () => T.explain('memory:skill'), rows: () => grouped(memoryGroups({ measured: small, servers: [] })) }
         }
         const { measured, servers } = memory(scoped()), list = measured.filter(m => m.kind === key), on = key === 'mcp' ? servers : list
         return { kind: 'list', title: T.MEMORY.kind[key], facts: [[F.memory, list.length ? T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed)) : key === 'mcp' ? T.MEMORY.notMeasured : V.none], [F.count, String(on.length)]],
@@ -395,21 +433,21 @@ export function runTui({ color = true } = {}) {
         const atStart = memory(part, key), startItems = atStart.measured.length + atStart.servers.length
         const { mode, codexRefresh, linked, off, loaded, manual } = agentSkillState(a, part, scope), confirmed = mode === 'confirmed'
         const skillsFact = confirmed ? V.skillsLoaded(a.total, a.manualLoaded) : (codexRefresh ? V.skillsLinkedCodex : V.skillsLinked)(linked.length, off.length)
-        const listRow = (which, title, list) => row(`list:${key}/${which}`, title, String(list.length))
-        const skillRows = confirmed ? [...(manual.length ? [listRow('manual', T.LISTS.toolManual, manual)] : []), listRow('skills', T.LISTS.toolSkills, loaded)]
-          : linked.length ? [listRow('linked', T.LISTS.toolLinked, linked)] : []
-        if (off.length) skillRows.push(listRow('off', T.LISTS.toolOff, off))
+        const listRow = (which, title, list, dot) => row(`list:${key}/${which}`, title, String(list.length), { dot })
+        const skillRows = confirmed ? [...(manual.length ? [listRow('manual', T.LISTS.toolManual, manual, 'attention')] : []), listRow('skills', T.LISTS.toolSkills, loaded, 'on')]
+          : linked.length ? [listRow('linked', T.LISTS.toolLinked, linked, 'linked')] : []
+        if (off.length) skillRows.push(listRow('off', T.LISTS.toolOff, off, 'off'))
         return { kind, title: a.name, facts: [[F.memory, memoryTag(atStart)], [F.skills, skillsFact], [F.hooks, String(hooks || V.none)], ...(codex && confirmed && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
           explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length, inProject: scope === 'repo' }),
           rows: () => [...(startItems ? [row('memory:tool/' + key, T.LISTS.toolMemory, String(startItems))] : []), ...skillRows,
-            ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length))] : []),
-            ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length))] : []), ...part.configFiles.filter(f => f.agent === key).map(f => configRow(f, f.scope === 'repo' && scope === 'global' ? T.TAG.forProject(s.project.name) : ''))] }
+            ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length), { dot: 'leftover' })] : []),
+            ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length), { dot: 'leftover' })] : []), ...part.configFiles.filter(f => f.agent === key).map(f => configRow(f, f.scope === 'repo' && scope === 'global' ? T.TAG.forProject(s.project.name) : ''))] }
       }
       case 'list': {
         const [tool, which] = key.split('/'), s = scoped(), skills = agentSkillState(state.agents.find(a => a.id === tool), s, scope)
         const rows = { missing: () => s.missingClaudeSkills.map(skillRow), manual: () => skills.manual.map(skillRow), skills: () => skills.loaded.map(skillRow),
           linked: () => skills.linked.map(skillRow), off: () => skills.off.map(skillRow),
-          hooks: () => hookGroups(s.hooks.filter(h => h.agent === tool)), folders: () => s.deadProjects.map(p => row('folder:' + p, p)) }[which]
+          hooks: () => hookGroups(s.hooks.filter(h => h.agent === tool), { tool: false }), folders: () => s.deadProjects.map(p => row('folder:' + p, p, '', { dot: 'leftover' })) }[which]
         const title = { missing: T.LISTS.claudeMissing, manual: tool === 'codex' ? T.LISTS.codexManual : T.LISTS.toolManual, skills: T.LISTS.toolSkills, linked: T.LISTS.toolLinked, off: T.LISTS.toolOff, hooks: T.LISTS.toolHooks, folders: T.LISTS.deletedFolders }[which]
         return { kind, title, facts: [[F.tool, agentName(tool)], [F.count, String(itemsOf(rows()).length)]], rows, explain: () => which === 'folders' ? T.explain('folder', {}) : T.explain('list:' + which, { tool: agentName(tool) }) }
       }
@@ -638,13 +676,13 @@ export function runTui({ color = true } = {}) {
   const activeView = () => listing() && !explaining ? chosen : null
   function rowsOf(fr) {
     if (fr.filter && fr.id === 'top') { const found = searchAll(fr.filter); return found.length ? found : [NOTE(T.LABEL.noMatch(fr.filter))] }
-    const rows = node(fr.id).rows()
+    const rows = node(fr.id).rows(!!fr.filter)
     if (!fr.filter) return rows
     const q = fr.filter.toLowerCase(), out = []
     let head = null
     for (const r of rows) {
       if (r.h) head = r
-      else if (r.id && clean(`${r.label} ${r.tag} ${r.sub || ''}`).toLowerCase().includes(q)) { if (head) { if (out.length) out.push(GAP); out.push(head); head = null } out.push(r) }
+      else if (r.id && clean(wordsOf(r)).toLowerCase().includes(q)) { if (head) { if (out.length) out.push(GAP); out.push(head); head = null } out.push(r) }
     }
     return out.length ? out : [NOTE(T.LABEL.noMatch(fr.filter))]
   }
@@ -658,16 +696,21 @@ export function runTui({ color = true } = {}) {
   // ---- rendering ----
   const utf8 = isUtf8(process.env), depth = color ? process.stdout.getColorDepth?.() ?? 8 : 1
   const theme = createTheme({ color, depth, utf8, measure: sw }), { green: GREEN, gold: GOLD, wood: WOOD, coral: CORAL, none: NO_INK } = theme.ink
-  const BADGE_INK = { coral: CORAL + BOLD, gold: GOLD, wood: WOOD }, HEAVY = 10000 // bytes from which one item stands out in Chat Memory
+  const NOTE_INK = { on: GREEN, leftover: WOOD, secret: CORAL }, HEAVY = 10000 // bytes from which one item stands out in Chat Memory
   let ambiguous = 2 // cells the terminal gives to a character like "─": 2 is safe until it has answered WIDTH_PROBE
-  const BADGE_W = 10
+  const dotW = r => !r.dot ? 0 : utf8 ? ambiguous + 1 : 2 // the dot and the blank after it
   const size = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
   const line = (t = '', s = '') => ({ t, s })
   const heading = t => ({ ...line(t, WOOD), heading: true }) // a line runs from it to the edge
 
   // Green only for what is confirmed: "linked" is not.
   const tint = (text, whole = text) => whole === T.REACH.loads ? `${GREEN}${text}${NO_INK}` : text
-  const tagTone = tag => tag === T.REACH.loads ? tint(tag) : /^loads \d/.test(tag) ? `${GOLD}${tag}${NO_INK}` : tag.replace(new RegExp(`\\b${T.MCP.differs}$`), x => `${PLAIN}${GOLD}${x}${NO_INK}`)
+  // What stands beside a name, as plain text and in colour.
+  const factText = r => { const facts = [clean(r.tag), r.note].filter(Boolean).join(', '); return r.status && facts ? r.status.padEnd(5) + facts : r.status + facts }
+  function drawFacts(r, room = Infinity) { // without room for everything, what is worth a look stays and the quiet facts go
+    const text = factText(r), quiet = r.note ? sw(text) > room ? factText({ ...r, tag: '' }).slice(0, -r.note.length) : text.slice(0, -r.note.length) : text
+    return `${DIM}${tint(quiet)}${PLAIN}${r.note ? `${NOTE_INK[r.dot] ?? GOLD}${r.note}${NO_INK}` : ''}`
+  }
   function factLines(facts, w) {
     const col = Math.max(...facts.map(f => sw(f[0])), 0) + 3
     return facts.flatMap(([k, v]) => wrap(clean(v), Math.max(10, w - col)).map((l, i) => line(theme.pair(i ? '' : k, tint(l, v), col, !/^[~/]/.test(v)))))
@@ -675,10 +718,11 @@ export function runTui({ color = true } = {}) {
   // A title sits in the frame around its page. Only when it is too long for that, it is the first thing inside.
   const inFrame = (title, w) => sw(clean(title)) <= w - 4 ? clean(title) : ''
   const titleLines = (title, w) => inFrame(title, w) ? [] : wrap(clean(title), w).map(l => line(l, BOLD))
+  const badgeLine = badge => { const { dot, text } = T.BADGE[badge]; return line(`${theme.dot(dot)} ${NOTE_INK[dot] ?? GOLD}${text}${NO_INK}`) }
   let lastSummary = null
   function glance(id, w, { badge = true, title = true } = {}) { // Layer 0 for one item
     const n = node(id), out = []
-    if (badge && n.badge) out.push(line(T.BADGE[n.badge].text, BADGE_INK[T.BADGE[n.badge].color]))
+    if (badge && n.badge) out.push(badgeLine(n.badge))
     if (title) out.push(...titleLines(n.title, w))
     if (n.line) out.push(line(n.line))
     if (n.text) { const sum = summarize(clean(n.text), w, 4); lastSummary = { full: clean(n.text), lines: sum, w }; out.push(...sum.map(l => line(l))) }
@@ -698,16 +742,13 @@ export function runTui({ color = true } = {}) {
     }
     return out
   }
-  function mascotLines(w) {
+  function beanSays() { // the bean, for what was found in this scope
     const found = findings(), keys = count(found, f => f.key === 'secret'), mood = keys ? 'secret' : found.length ? 'attention' : 'tidy'
-    const { rows, width, say } = renderMascot(mood, { color, ascii: !utf8, depth, n: keys || found.length }), x = width + 1
-    if (w - x < 20) return []
-    const words = mood !== 'tidy' ? say : pending() || (scope === 'repo' ? T.SCOPE.allClear : say) // it is not all tidy before everything was looked at
-    const lines = wrap(words, w - x).slice(0, rows.length - 1)
-    return rows.map((t, i) => ({ pieces: [{ x: 0, t, s: '' }, ...(lines[i - 1] ? [{ x, t: lines[i - 1], s: BOLD }] : [])] }))
+    const bean = renderMascot(mood, { color, ascii: !utf8, depth, n: keys || found.length })
+    return mood !== 'tidy' ? bean : { ...bean, say: pending() || (scope === 'repo' ? T.SCOPE.allClear : bean.say) } // it is not all tidy before everything was looked at
   }
-  function listLines(v, w, h, inlineAt) { // list pane, windowed so the selection (and its inline block) stays visible
-    const n = node(v.fr.id)
+  function listLines(v, w, h, { inlineAt = null, rows = v.rows } = {}) { // list pane, windowed so the selection (and its inline block) stays visible. rows: only some of them
+    const n = node(v.fr.id), items = itemsOf(rows)
     let out = []
     if (!['top', 'cat', 'list'].includes(n.kind)) {
       const own = glance(v.fr.id, w)
@@ -716,36 +757,36 @@ export function runTui({ color = true } = {}) {
     }
     // A page with bars: name, size, bar. The bar comes last, since terminals disagree about how wide its character is.
     // Its servers have no size, so they line up among themselves and never narrow the bars.
-    const barPage = v.items.some(r => r.bar), inBars = r => barPage && !r.id.startsWith('mcp:')
-    // Cut off, the tag of a server could lose the one part that tells it from the next, so a tag that does not fit goes below its name.
-    const overflows = (r, col) => r.tag && !r.sub && r.id.startsWith('mcp:') && Math.max(col, sw(clean(r.label)) + 2) + sw(clean(r.tag)) > w - 2
-    const tagged = v.items.filter(r => r.tag && !inBars(r) && !overflows(r, 0))
-    const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(r => sw(clean(r.label)))), Math.max(12, w - 5 - Math.max(...tagged.map(r => sw(clean(r.tag)))))) + 3 : 0
-    const measured = v.items.filter(r => r.tag && inBars(r)), barred = measured.filter(r => r.bar), BAR_MIN = 10, inner = w - 2
+    const barPage = items.some(r => r.bar), inBars = r => barPage && !r.id.startsWith('mcp:')
+    // Facts share one column and are never cut: long ones start a little earlier, or go below the name. Quiet ones give way to what is worth
+    // a look, but not those of a server, which may be all that tells it from the next.
+    const facts = new Map(items.map(r => [r, factText(r)])), dots = Math.max(0, ...items.map(dotW)), inner = w - 2 - dots
+    const least = r => sw(r.note && !r.id.startsWith('mcp:') ? factText({ ...r, tag: '' }) : facts.get(r)), beside = r => sw(clean(r.label)) + 2
+    const overflows = r => facts.get(r) && !r.sub && beside(r) + least(r) > inner
+    const tagged = items.filter(r => facts.get(r) && !inBars(r) && !overflows(r))
+    const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(beside)) + 1, Math.max(Math.floor(inner / 2), inner - Math.max(...tagged.map(r => sw(facts.get(r)))))) : 0
+    const measured = items.filter(r => r.tag && inBars(r)), barred = measured.filter(r => r.bar), BAR_MIN = 7
     const sizeW = Math.max(0, ...barred.map(r => sw(r.tag))), nameW = Math.max(12, Math.min(inner - sizeW - 4 - BAR_MIN, Math.max(0, ...measured.map(r => sw(clean(r.label))))))
     const barCells = Math.min(60, inner - nameW - sizeW - 4)
     const withBar = r => `${fit(clean(r.label), nameW)}  ${DIM}${r.bar ? fit(r.tag, sizeW) : r.tag}${PLAIN}${r.bar ? '  ' + theme.bar(r.bar, barCells, r) : ''}`
     let a = 0, b = 0, blockH = 0, afterBlock = false
-    for (const r of v.rows) {
+    for (const r of rows) {
       if (r.gap) { if (afterBlock) blockH--; else out.push(line()); afterBlock = false; continue } // the block already ends in a blank
       afterBlock = false
       if (r.h) out.push(heading(clean(r.h)))
-      else if (r.note) out.push(...wrap(clean(r.note), w - 2).map(l => line('  ' + l, DIM)))
+      else if (!r.id) out.push(...wrap(clean(r.note), w - 2).map(l => line('  ' + l, DIM)))
       else {
-        const sel = r.id === v.sel, label = clean(r.label), below = overflows(r, tagCol), sub = below ? clean(r.tag) : r.sub
+        const sel = r.id === v.sel, label = clean(r.label), below = overflows(r), at = Math.max(beside(r), Math.min(tagCol, inner - least(r)))
         if (sel) a = out.length
-        out.push({ item: r, sel, t: r.tag && inBars(r) ? withBar(r) : r.tag && !below ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${tagTone(clean(r.tag))}${PLAIN}` : label })
-        if (sub) out.push(...wrap(sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })))
+        out.push({ item: r, sel, t: r.tag && inBars(r) ? withBar(r) : facts.get(r) && !below ? `${label}${' '.repeat(at - sw(label))}${drawFacts(r, inner - at)}` : label })
+        if (below && sw(facts.get(r)) <= inner - 2) out.push({ ...line(drawFacts(r)), indent: 4 + dots })
+        else if (below || r.sub) out.push(...wrap(below ? facts.get(r) : r.sub, inner - 2).map(l => ({ ...line(l, DIM), indent: 4 + dots })))
         if (sel && inlineAt) { out.push(line(), ...inlineAt.map(l => ({ ...l, indent: 4 })), line()); blockH = inlineAt.length + 2; afterBlock = true }
         if (sel) b = out.length
       }
     }
-    if (!v.rows.length && scope === 'repo' && ['cat', 'list', 'agent'].includes(n.kind)) out.push(...wrap(T.SCOPE.emptyPage, w - 2).map(l => line('  ' + l, DIM)))
-    else if (!v.rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
-    if (v.fr.id === 'top' && !v.fr.filter && size().cols < WIDE_MIN_COLS) { // only where it costs no row of the list
-      const top_ = [...mascotLines(w), line()]
-      if (out.length - blockH + top_.length <= h) { out = [...top_, ...out]; a += top_.length; b += top_.length }
-    }
+    if (!rows.length && scope === 'repo' && ['cat', 'list', 'agent'].includes(n.kind)) out.push(...wrap(T.SCOPE.emptyPage, w - 2).map(l => line('  ' + l, DIM)))
+    else if (!rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
     // Scroll as if Explain were closed, then only as far as needed to show the block: the list moves as little as possible.
     let start = Math.max(0, Math.min(a - Math.floor(h / 2), out.length - blockH - h))
     start = Math.min(a, Math.max(start, b - h))
@@ -849,8 +890,17 @@ export function runTui({ color = true } = {}) {
     const bar = line(VIEWS.map(x => x === chosen ? `${GREEN}${BOLD}[${T.VIEW.names[x]}]${PLAIN}${NO_INK}` : T.VIEW.names[x]).join('  '))
     const head = roomy ? [bar, line(), ...(chosen === 'overview' || inFrame(node(v.sel).title, w) ? [] : [...titleLines(node(v.sel).title, w), line()])] : [bar]
     const room = Math.max(1, h - head.length)
-    const body = { overview: () => glance(v.sel, w), read: () => readLines(v.sel, w, room, roomy), tools: () => toolLines(v.sel, w), memory: () => weightLines(v.sel, v.items, w) }[chosen]()
+    const body = { overview: () => glance(v.sel, w), read: () => readLines(v.sel, w, room, roomy), tools: () => toolLines(v.sel, w), memory: () => weightLines(v.sel, v.fr.id === 'cat:memory' && !v.fr.filter ? itemsOf(node(v.fr.id).rows(true)) : v.items, w) }[chosen]()
     return [...head, ...body].slice(0, h)
+  }
+
+  function explainPane(v, w) { // Explain beside a list, and below it the facts, when there is room
+    const n = node(v.target), head = [...(n.badge ? [badgeLine(n.badge)] : []), ...titleLines(n.title, w)]
+    return [...head, ...(head.length ? [line()] : []), ...explainLines(v.target, w), line()]
+  }
+  function moreFacts(v, w) {
+    const facts = glance(v.sel, w, { badge: false, title: false })
+    return facts.length ? [heading(node(v.sel).kind === 'skill' ? T.LABEL.aboutSkill : T.LABEL.about), ...facts] : []
   }
 
   let frameNo = 0, forceClear = false, page = 10 // page = how far PageUp and PageDown go: what the last frame could show
@@ -887,14 +937,14 @@ export function runTui({ color = true } = {}) {
     const { cols, rows } = size(), wide = cols >= WIDE_MIN_COLS, v = view()
     // Pieces of the theme are printed as they are; everything else is cut or filled to w cells.
     const segs = [], frames = [], pieces = list => { for (const p of list) if (p.row < rows) segs.push({ ...p, exact: true }) }
-    const box = (x, w, title, more, inner = w - M * 2) => { const f = { x, y: bodyTop - 1, w, h: h + 2 }; frames.push(f); pieces(theme.frame({ ...f, title: inFrame(title, inner), ambiguous, ...more })) }
+    const box = (x, w, title, { y = bodyTop - 1, rows: high = h, inner = w - M * 2, ...more } = {}) => { const f = { x, y, w, h: high + 2 }; frames.push(f); pieces(theme.frame({ ...f, title: inFrame(title, inner), ambiguous, ...more })) }
     const put = (r, x, w, l) => {
       if (r < 0 || r >= rows || w <= 0 || !l) return
       if (l.pieces) return pieces(l.pieces.map(p => ({ ...p, row: r, x: x + p.x })))
       if (l.item) {
-        const badge = l.item.badge ? T.BADGE[l.item.badge] : null, bx = x + 2 + (badge ? BADGE_W : 0)
+        const bx = x + 2 + dotW(l.item)
         if (l.sel) segs.push({ row: r, x, w: 2, t: '> ', s: GREEN + BOLD })
-        if (badge) segs.push({ row: r, x: x + 2, w: BADGE_W, t: badge.text, s: BADGE_INK[badge.color] })
+        if (l.item.dot) pieces([{ row: r, x: x + 2, t: theme.dot(l.item.dot), s: '' }])
         segs.push({ row: r, x: bx, w: w - (bx - x), t: l.sel && !leaf() ? uncolored(l.t) : l.t, s: l.sel && !leaf() ? REV : l.sel ? BOLD : '', bar: l.sel && !leaf() })
       } else if (l.t || l.s) {
         segs.push({ row: r, x: x + (l.indent || 0), w: w - (l.indent || 0), t: l.t, s: l.s })
@@ -908,24 +958,59 @@ export function runTui({ color = true } = {}) {
     const shownView = v.sel ? activeView() : null, split = !wide && change.phase === 'idle' && !!shownView && shownView !== 'overview'
     let div = null, fits = true, listEnd = bodyTop + h
     const changing = change.phase !== 'idle', changeTitle = change.undo ? T.FRAME.undo : T.FRAME.fix
+    const stacked = v.fr.id === 'top' && !v.fr.filter && !leaf() && !changing && h >= 10 && (wide || !explaining || explainLines(v.target, full).length <= h - 5) // without the room everything is one list
     const sweep = v.fr.id === 'top' && !v.fr.filter && findings().length > 0
     const where = !leaf() && v.fr.id !== 'top' && !v.fr.filter && v.items.length > 1 ? T.LABEL.position(v.at + 1, v.items.length) : ''
     const lineNow = () => { const p = preview(top().id); return p.ok && !p.blocked ? T.PREVIEW.position(top().srcLine || 1, p.totalLines) : '' } // once previewLines() has scrolled
     const listBox = [v.fr.id !== 'top' ? node(v.fr.id).title : v.fr.filter ? T.LABEL.search : sweep ? T.FRAME.sweep : T.FRAME.home, { count: where, attention: sweep }]
-    if (wide) {
-      const listW = Math.max(52, Math.min(68, Math.floor(cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
-      div = M + listW + 3
-      const rx = div + 3, rw = cols - rx - M
-      listLines(v, listW, h, null).forEach((l, i) => put(bodyTop + i, M, listW, l))
+    const listW = Math.max(52, Math.min(68, Math.floor(cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
+    let lists = [{ y: bodyTop, h, x: M, w: wide ? listW : full }], pane = null
+    if (wide) { div = M + listW + 3; pane = { y: bodyTop, h, x: div + 3, w: cols - div - 3 - M } }
+    if (stacked) {
+      // The first screen: what is worth a sweep with the bean on top, everything there is below it, and beside that the selected row.
+      const bean = beanSays(), isFind = r => r.id?.startsWith('find:'), isCat = r => r.id?.startsWith('cat:'), onCat = isCat({ id: v.sel })
+      const beanW = full - bean.width - 1 >= 50 ? bean.width + 1 : 0, spots = v.rows.filter(isFind), all = v.rows.filter(isCat)
+      const said = [bean.say, ...v.rows.filter(r => r.note && !r.id && ![T.LABEL.allClear, T.SCOPE.allClear].includes(r.note)).map(r => r.note)] // the bean already says that all is clear
+      const spotLines = said.length + spots.length, wantTop = Math.max(beanW ? bean.rows.length : 0, spotLines), room = h - 2
+      const drawAll = (y, high, w) => { lists.push({ y, h: high, x: M, w }); listLines(v, w, high, { rows: all }).forEach((l, i) => put(y + i, M, w, l)) }
+      const drawSpots = high => {
+        const x = M + (high >= bean.rows.length ? beanW : 0), w = full - x + M, y = bodyTop + said.length, left = Math.max(0, high - said.length)
+        if (x > M) bean.rows.forEach((t, i) => put(bodyTop + i, M, full, { pieces: [{ x: 0, t, s: '' }] }))
+        said.slice(0, high).forEach((t, i) => put(bodyTop + i, x, w, { ...line(t, i ? DIM : BOLD), indent: 2 }))
+        lists.unshift({ y, h: left, x, w })
+        const shown = left ? listLines(v, w, left, { rows: spots }) : []
+        shown.forEach((l, i) => put(y + i, x, w, l))
+        box(0, cols, listBox[0], { ...listBox[1], rows: high, count: spots.length > shown.length ? T.FRAME.more(spots.length - shown.length) : '' })
+      }
+      lists = []
+      if (!wide && explaining) { // the list with the selected row stays, the other one makes room for the words
+        const words = explainLines(v.target, full), high = Math.max(3, Math.min(onCat ? all.length : wantTop, room - words.length))
+        listEnd = bodyTop + high; fits = words.length <= room - high
+        pane = { y: listEnd + 2, h: room - high, x: M, w: full }
+        if (onCat) { drawAll(bodyTop, high, full); box(0, cols, T.FRAME.overview, { rows: high }) } else drawSpots(high)
+        box(0, cols, node(v.target).title, { y: listEnd + 1, rows: pane.h })
+        words.slice(0, pane.h).forEach((l, i) => put(pane.y + i, M, full, l))
+      } else {
+        const right = wide ? explaining ? explainPane(v, pane.w) : glance(v.sel, pane.w) : []
+        const wantLow = Math.max(all.length, explaining ? right.length : 0), high = Math.max(Math.min(wantTop, explaining ? 3 : 5), Math.min(wantTop, room - wantLow)), y = bodyTop + high + 2, low = room - high
+        fits = !explaining || right.length <= low
+        drawSpots(high); drawAll(y, low, wide ? listW : full)
+        box(0, wide ? M + listW + 2 : cols, T.FRAME.overview, { y: y - 1, rows: low })
+        if (wide) {
+          pane = { ...pane, y, h: low }
+          if (explaining) right.push(...moreFacts(v, pane.w))
+          box(div, cols - div, node(v.sel).title, { y: y - 1, rows: low, inner: pane.w })
+          right.slice(0, low).forEach((l, i) => put(y + i, pane.x, pane.w, l))
+        }
+      }
+    } else if (wide) {
+      const { x: rx, w: rw } = pane
+      listLines(v, listW, h).forEach((l, i) => put(bodyTop + i, M, listW, l))
       box(0, M + listW + 2, ...listBox)
       let right = changing ? changeBlock(rw, h) : []
       if (changing) fits = !change.more
       else if (explaining) {
-        const n = node(v.target), head = []
-        if (n.badge) head.push(line(T.BADGE[n.badge].text, BADGE_INK[T.BADGE[n.badge].color]))
-        head.push(...titleLines(n.title, rw))
-        if (head.length) head.push(line())
-        right = [...head, ...explainLines(v.target, rw), line()]
+        right = explainPane(v, rw)
         fits = right.length <= h
       }
       const rest = Math.max(0, h - right.length)
@@ -933,17 +1018,12 @@ export function runTui({ color = true } = {}) {
       else if (leaf()) right.push(...previewLines(rw, rest))
       else if (shownView) right = viewLines(v, rw, h, { roomy: true })
       else if (v.sel) {
-        const facts = glance(v.sel, rw, { badge: !right.length, title: !right.length })
-        if (right.length && facts.length) right.push(heading(node(v.sel).kind === 'skill' ? T.LABEL.aboutSkill : T.LABEL.about))
-        right.push(...facts)
+        right.push(...(right.length ? moreFacts(v, rw) : glance(v.sel, rw)))
       }
-      if (v.fr.id === 'top' && !v.fr.filter && !leaf() && !changing) {
-        const bean = mascotLines(rw)
-        if (right.length + 1 + bean.length <= h) right = [...right, ...Array(h - right.length - bean.length).fill(line()), ...bean]
-      }
-      box(div, cols - div, changing ? changeTitle : leaf() || explaining ? node(v.target).title : v.sel ? node(v.sel).title : '', { count: leaf() && !changing ? lineNow() : '' }, rw)
+      box(div, cols - div, changing ? changeTitle : leaf() || explaining ? node(v.target).title : v.sel ? node(v.sel).title : '', { count: leaf() && !changing ? lineNow() : '', inner: rw })
       right.slice(0, h).forEach((l, i) => put(bodyTop + i, rx, rw, l))
     } else if (changing) {
+      lists = []
       box(0, cols, changeTitle)
       changeBlock(full, h).forEach((l, i) => put(bodyTop + i, M, full, l))
       fits = !change.more
@@ -955,6 +1035,7 @@ export function runTui({ color = true } = {}) {
     } else if (split) {
       const listH = Math.min(5, Math.max(1, h - 4))
       listEnd = bodyTop + listH
+      lists[0].h = listH; pane = { y: listEnd + 1, h: h - listH - 1, x: M, w: full }
       box(0, cols, listBox[0], { ...listBox[1], joint: listEnd })
       listLines(v, full, listH).forEach((l, i) => put(bodyTop + i, M, full, l))
       viewLines(v, full, h - listH - 1, { roomy: false }).forEach((l, i) => put(listEnd + 1 + i, M, full, l))
@@ -963,18 +1044,18 @@ export function runTui({ color = true } = {}) {
       const inline = explaining ? explainLines(v.target, full - 4) : null
       fits = !inline || inline.length + 3 <= h
       const noRows = inline && !v.sel
-      const ls = noRows ? [...inline, line(), ...listLines(v, full, h)].slice(0, h) : listLines(v, full, h, inline)
+      const ls = noRows ? [...inline, line(), ...listLines(v, full, h)].slice(0, h) : listLines(v, full, h, { inlineAt: inline })
       ls.forEach((l, i) => put(bodyTop + i, M, full, l))
     }
     header(segs, pieces, cols)
     if (airy) pieces([theme.rule(1, 0, cols, ambiguous), theme.rule(rows - 2, 0, cols, ambiguous)])
     if (searching) {
-      const found = v.fr.filter && v.fr.id === 'top' ? T.LABEL.found(v.items.length) : v.fr.filter ? T.LABEL.matches(v.items.length, itemsOf(node(v.fr.id).rows()).length) : '', fw = sw(found)
+      const found = v.fr.filter && v.fr.id === 'top' ? T.LABEL.found(v.items.length) : v.fr.filter ? T.LABEL.matches(v.items.length, itemsOf(node(v.fr.id).rows(true)).length) : '', fw = sw(found)
       if (fw) segs.push({ row: 1 + airy, x: cols - M - fw, w: fw, t: found, s: DIM })
       segs.push({ row: 1 + airy, x: M, w: full - (fw ? fw + 2 : 0), t: `${v.fr.id === 'top' ? T.LABEL.searchAll : T.LABEL.search}: ${plain(v.fr.filter)}${typing ? '_' : ''}`, s: GREEN + BOLD })
     }
     segs.push({ row: rows - 1, x: M, w: full, t: footer(v, cols, wide), s: DIM })
-    return { segs, info: { scope, frame: v.fr.id, page: changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, frames, ambiguous, bodyTop, bodyEnd: bodyTop + h, listEnd, view: listing() ? chosen || 'overview' : null, split, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
+    return { segs, info: { scope, frame: v.fr.id, page: changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, frames, ambiguous, bodyTop, bodyEnd: bodyTop + h, listEnd, lists, pane, stacked, view: listing() ? chosen || 'overview' : null, split, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
   }
   function render() {
     const { rows } = size(), { segs, info } = buildSegments()
@@ -1017,7 +1098,7 @@ export function runTui({ color = true } = {}) {
     scope = scope === 'repo' ? 'global' : 'repo'
     const leadsTo = r => /^(find|folder):/.test(r.id) ? node(r.id).go : r.id
     const targets = rows => itemsOf(rows).map(leadsTo), listed = new Set(targets(searchAll('')))
-    const gone = stack.findIndex(({ id }, i) => i > 0 && !['cat', 'list', 'agent'].includes(node(id).kind) && !listed.has(id) && !targets(node(stack[i - 1].id).rows()).includes(id))
+    const gone = stack.findIndex(({ id }, i) => i > 0 && !['cat', 'list', 'agent'].includes(node(id).kind) && !listed.has(id) && !targets(node(stack[i - 1].id).rows(true)).includes(id))
     if (gone < 0) return
     stack.length = gone
     typing = explaining = false

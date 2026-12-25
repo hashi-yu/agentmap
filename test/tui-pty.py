@@ -349,21 +349,33 @@ class App:
     def walls(self, f):
         return f['x'], f['x'] + f['w'] - (1 if self.ascii else self.st['ambiguous'])
 
+    def unmarked(self, row):
+        """A row of a list without the dot in front of its name, which marks() reads."""
+        return re.sub(r'^(  (?:> |  ))(?:%s) {1,2}(?=\S)' % ('[-*^~o.!]' if self.ascii else '[●▲△◇○·!]'), r'\1', row)
+
     def text(self):
-        return '\n'.join(''.join(self.cells(r)).rstrip() for r in range(self.st['rows']))
+        return '\n'.join(self.unmarked(''.join(self.cells(r)).rstrip()) for r in range(self.st['rows']))
 
     def goto_first(self):
         while self.st['index'] > 0:
             self.key(PGUP)
 
-    def pane_rows(self):
-        cut, top = (self.st['div'] + 1, self.st['bodyTop']) if self.st['div'] is not None else (0, self.st['listEnd'] + 1)
-        return [self.unruled(''.join(self.cells(r)[cut:]).rstrip()) for r in range(top, self.st['bodyEnd'])]
+    def region(self, box):
+        """The rows of one list or pane, from 2 cells before it: there a list has its "> " in cell 2, wherever it is on the screen."""
+        return [''.join(self.cells(r)[box['x'] - 2:box['x'] + box['w']]).rstrip() for r in range(box['y'], box['y'] + box['h'])]
 
-    def list_rows(self):
-        cut = self.st['div'] if self.st['div'] is not None else self.st['cols']
-        for r in range(self.st['bodyTop'], self.st['listEnd']):
-            yield self.unruled(''.join(self.cells(r)[:cut]).rstrip())
+    def pane_rows(self):
+        return [self.unruled(l) for l in self.region(self.st['pane'])]
+
+    def list_rows(self, marked=False):
+        for box in self.st['lists']:
+            for l in self.region(box):
+                yield self.unruled(l if marked else self.unmarked(l))
+
+    def marks(self):
+        """What the rows of the lists say, by their dot: [(dot, text)]."""
+        rows = [re.match(r'^  (?:> |  )(%s) {1,2}(\S.*)' % ('[-*^~o.!]' if self.ascii else '[●▲△◇○·!]'), l) for l in self.list_rows(marked=True)]
+        return [(m[1], re.sub(r'\s+', ' ', m[2])) for m in rows if m]
 
     def flag(self, rule, detail):
         self.bad.setdefault(rule, []).append(str(detail)[:160])
@@ -375,7 +387,7 @@ class App:
         narrow, listing = st['mode'] == 'narrow', st['frame'] == st['page'] and st['items'] > 0
         self.screens[text] = (st['page'], st['sel'] or '')
         corners, wall, joints = ('++++', '|', '++') if self.ascii else ('╭╮╰╯', '│', '├┤')
-        if not st['frames'] or st['frames'][0]['x'] or max(f['x'] + f['w'] for f in st['frames']) != st['cols'] or len(st['frames']) != (1 if narrow else 2):
+        if not st['frames'] or st['frames'][0]['x'] or max(f['x'] + f['w'] for f in st['frames']) != st['cols'] or len(st['frames']) != (1 if narrow else 2) + st['stacked']:
             self.flag('frames', st['frames'])
         for sc in self.scr.values():
             at = lambda r, c: '' if sc.g[r][c] is None else sc.g[r][c][0]
@@ -416,9 +428,13 @@ class App:
 
     def pane(self):
         """What the screen says about the selected item, as one line: the right side or the part below the list when there is one."""
-        cut = self.st['div'] + 1 if self.st['div'] is not None else 0
-        top = self.st['listEnd'] + 1 if self.st['split'] else self.st['bodyTop']
-        return re.sub(r'\s+', ' ', ' '.join(''.join(self.cells(r)[cut:]) for r in range(top, self.st['bodyEnd'])))
+        box = self.st['pane'] or {'x': 2, 'y': self.st['bodyTop'], 'w': self.st['cols'] - 2, 'h': self.st['bodyEnd'] - self.st['bodyTop']}
+        return re.sub(r'\s+', ' ', ' '.join(self.region(box)))
+
+    def says(self, words):
+        """Whether a list or the pane says this, wherever its lines are broken."""
+        glued = lambda t: re.sub(r'\s', '', t)
+        return any(glued(words) in glued(''.join(self.region(box))) for box in [*self.st['lists'], *([self.st['pane']] if self.st['pane'] else [])])
 
     def explained(self):
         t = self.text()
@@ -594,8 +610,8 @@ def real_scenario(cols, rows):
             a.key(LEFT)
         ok(f'Explain fits on every item ({opened} opened){"  " + str(failed[:4]) if failed else ""}', not failed)
         ok('q exits 0', a.finish() == 0)
-        reds = set(re.findall(rb'\x1b\[(?:38;5;210|31)m(?:\x1b\[\d*m)*(\d+ keys?|[A-Z]*)', bytes(a.raw)))
-        ok('red is used only for keys in plain text', all(x == b'SECURITY' or b' key' in x for x in reds))
+        reds = set(re.findall(rb'\x1b\[(?:38;5;210|31)m(?:\x1b\[\d*m)*([^\x1b]*)', bytes(a.raw)))
+        ok('red is used only for keys in plain text', all(x in (b'!', b'Exposed key', b'key in plain text') or re.fullmatch(rb'\d+ keys?', x) for x in reds))
         out[f'{tag}: key to frame: median {statistics.median(a.lat):.0f} ms, slowest {max(a.lat):.0f} ms (under 500)'] = max(a.lat) < 500
         out.update(a.verdicts(tag))
         return out, a.screens, a.summaries
@@ -736,7 +752,7 @@ def real_upgrades(cols, rows):
         ok('row tags are short and plain', re.search(r'no online copy · \d+ commits?', tags) and re.search(r'\d+ not sent · (?:\d+ unsaved|today|\d+(?:d|w|mo) ago)', tags) and not any('…' in r for r in whole), tags)
         a.key(ESC)
         ok(f'the finding counts {len(risky)} projects', re.search(rf'Work in {len(risky)} projects? exists only here', a.text()), a.text())
-        ok('there is one finding about worktrees', a.text().count('CHANGES') == 1 and 'unsaved edits' not in a.text())
+        ok('there is one finding about worktrees', a.text().count('exists only here') + a.text().count('exists only on this Mac') == 1 and 'unsaved edits' not in a.text())
 
         # skills
         claude, shared = (set(os.listdir(os.path.join(HOME, d))) for d in ('.claude/skills', '.agents/skills'))
@@ -989,7 +1005,7 @@ def shell(cols, rows):
     tag, out = f'shell {cols}x{rows}', {}
     ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-shell-{cols}-{rows}'))
-    before, app, wide = fingerprint(home), os.path.join(home, 'projects/app'), cols >= 110
+    before, app = fingerprint(home), os.path.join(home, 'projects/app')
     clean = os.path.join(TMP, f'clean-home-{cols}-{rows}'); os.makedirs(clean, exist_ok=True)
     utf, ansi, plain = {'LC_ALL': 'en_US.UTF-8'}, {'LC_ALL': 'C'}, {'NO_COLOR': '1', 'LC_ALL': 'en_US.UTF-8'}
     BEAN = {True: '▗▟', False: '.------.'}
@@ -1000,7 +1016,7 @@ def shell(cols, rows):
             head = a.P.row_text(0)
             ok(t_ + 'the header has the brand, the numbers and the scope', re.match(r'  mamemop +4 keys(?: · |, )\d+ to check(?: · |, )5 tools +This Mac$', re.sub('·  +', '· ', head)), head)
             ok(t_ + 'the first frame is titled, and gives its room to the list', 'Worth a sweep' in a.P.row_text(a.st['bodyTop'] - 1), t)
-            ok(t_ + ('the bean says what it found, beside the list' if wide else 'the bean leaves the rows to the list when they are needed'), (BEAN[name not in ('NO_COLOR', 'outside UTF-8')] in t and '4 keys sitting out' in re.sub(r'\s+', ' ', ' '.join(a.pane_rows()))) if wide else 'sitting out' not in t, t)
+            ok(t_ + 'the bean says what it found, inside that frame and beside the rows', BEAN[name not in ('NO_COLOR', 'outside UTF-8')] in t.split('Overview')[0] and '4 keys sitting out' in t.split('Overview')[0], t)
             lines = [a.P.row_text(r) for r in (1, rows - 2)] if rows >= 30 else []
             ok(t_ + 'lines run from edge to edge under the header and over the footer', all(l == solid * cols for l in lines), lines)
             a.goto('cat:skills').key(ENTER); t = a.text()
@@ -1020,8 +1036,82 @@ def shell(cols, rows):
             out.update(a.verdicts(f'{tag}, {name}'))
     with App(cols, rows, home=clean, tmpdir=os.path.join(TMP, f'clean-tmp-{cols}-{rows}'), secrets={}, env=utf, cwd=clean) as a:
         a.ready(); t = a.text(); snapshot(a, 'shell-tidy')
-        ok('with nothing to do the bean is happy', 'All tidy on this Mac.' in re.sub(r'\s+', ' ', t) and 'Worth a sweep' not in t and 'to check' not in a.P.row_text(0) and '^  ^' in t, t)
+        ok('with nothing to do the bean is happy', 'All tidy on this Mac.' in t and 'Housekeeping' in t and 'Worth a sweep' not in t and 'to check' not in a.P.row_text(0) and '^  ^' in t, t)
         a.finish(); out.update(a.verdicts(tag + ', tidy'))
+    ok('0 changes under HOME, including .git', fingerprint(home) == before)
+    return out, {}, {}
+
+
+def list_design(cols, rows):
+    """The first screen with its bean, and one shape for the rows of every list: a dot, the name, a short fact."""
+    tag, out = f'list design {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-design-{cols}-{rows}'))
+    small = [f'tiny-{i:02}' for i in range(14)]
+    for i, n in enumerate(small):
+        write(os.path.join(home, f'.agents/skills/{n}/SKILL.md'), f'---\nname: {n}\ndescription: {"x" * (20 - i)}\n---\nBody.\n')
+    write(os.path.join(tmp, 'mamemop-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': ['auto-one', 'demo', 'manual-0', 'manual-1', *small]}))
+    before, app, wide = fingerprint(home), os.path.join(home, 'projects/app'), cols >= 110
+    utf = {'LC_ALL': 'en_US.UTF-8'}
+    ASCII = dict(zip('●▲△◇○·!', '*^-~o.!'))
+    for name, env, told in (('one cell', utf, 1), ('two cells', utf, 2), ('NO_COLOR', {**utf, 'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
+        t_, dot = f'{name}: ', (lambda d: ASCII[d]) if env.get('LC_ALL') == 'C' else (lambda d: d)
+        bean = '▗▟' if name in ('one cell', 'two cells') else '.------.'
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
+            a.ready(); t = a.text(); snapshot(a, 'design-top-' + name.replace(' ', '-'))
+            boxes = a.st['frames']; title = lambda f: a.P.row_text(f['y'])[f['x']:f['x'] + f['w']]
+            ok(t_ + 'the first screen is what is worth a sweep, then the overview' + (' and the selected row' if wide else ''), a.st['stacked'] and ' Worth a sweep ' in title(boxes[0]) and boxes[0]['w'] == cols and ' Overview ' in title(boxes[1]) and boxes[1]['y'] == boxes[0]['y'] + boxes[0]['h'], t)
+            at = [r for r in range(rows) if bean in a.P.row_text(r)]
+            ok(t_ + 'the bean is inside the first frame', at and all(boxes[0]['y'] < r < boxes[0]['y'] + boxes[0]['h'] - 1 for r in at), t)
+            shown = [l for l in a.list_rows() if re.match(r'  [ >] (AI Tools|Chat Memory|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files) ', l)]
+            ok(t_ + 'all 9 categories are in view, without a filter for tools', len(shown) == 9 and not re.search(r'All +Claude Code +Codex', t), shown)
+            want = {'secret': '!', 'codex': '▲', 'changes': '▲', 'claude-missing': '△', 'hook': '△', 'folders': '△', 'plugins': '△', 'shortcut': '△'}
+            seen, last = {}, None
+            while a.st['sel'].startswith('find:') and a.st['sel'] != last:
+                last = a.st['sel']; row = next((l for l in a.list_rows(marked=True) if l.startswith('  > ')), '')
+                seen[last] = (row[4:5], ' f fix' in a.text() or 'f preview fix' in a.text()); a.key(DOWN)
+            ok(t_ + 'every finding can be selected, in view, with the mark of its kind', len(seen) == 12 and {i.split(':')[1] for i in seen} == set(want) and all(m == dot(want[i.split(':')[1]]) for i, (m, _) in seen.items()), seen)
+            ok(t_ + 'and f is offered on all that can be fixed', {i for i, (_, f) in seen.items() if f} >= {'find:claude-missing', 'find:folders', 'find:plugins'} and any(f for i, (_, f) in seen.items() if i.startswith('find:shortcut')), seen)
+            ok(t_ + 'no shouted labels and no brackets around a state', not re.search(r'\b(SECURITY|WASTE|CHANGES|CLEANUP|FACTS)\b|\[(ON|OFF|SECRET)\]', '\n'.join(a.screens)))
+            a.home().key(SPACE); ok(t_ + 'Explain opens below, and the row stays in view', a.explained() and any(l.startswith('  > ') for l in a.list_rows()), a.text()); a.key(SPACE)
+
+            pages, rows_of = {}, {}
+            for c in sorted(CATEGORIES):
+                a.home().goto('cat:' + c).key(ENTER); snapshot(a, f'design-{c}-{name.replace(" ", "-")}')
+                got, bad, last = {}, [], None
+                while a.st['sel'] != last:
+                    last = a.st['sel']
+                    row = next((l for l in a.list_rows(marked=True) if l.startswith('  > ')), '')
+                    m = re.match(r'  > (\S)( +)(\S.*)', row)
+                    if not m or m[1] not in [dot(d) for d in ASCII] or cp_width(m[1], a.P.amb) + len(m[2]) != (3 if name == 'two cells' else 2):
+                        bad.append(row)
+                    got[last] = (m[1], re.sub(r'\s+', ' ', m[3])) if m else ('', row)
+                    if bean in a.text():
+                        bad.append('bean')
+                    a.key(DOWN)
+                pages[c] = bad; rows_of[c] = got
+            ok(t_ + 'every row of every list has a dot, its name in one column, and no bean beside it', not any(pages.values()), pages)
+            says = lambda c, id_: next(((m, x) for i, (m, x) in rows_of[c].items() if i.startswith(id_)), None)
+            for c, id_, want in (('hooks', 'hook:claude-code:SessionStart', ('●', 'start-hook.sh Claude Code, SessionStart')), ('mcp', 'mcp:~/.claude.json#home-web', ('●', 'home-web on')), ('mcp', 'mcp:~/.claude.json#home-tool', ('▲', 'home-tool on differs')),
+                                ('mcp', 'mcp:~/projects/app/.mcp.json#home-tool', ('○', 'home-tool off for app, differs')), ('skills', 'skill:~/.agents/skills/auto-one', ('●', 'auto-one')), ('skills', 'skill:~/.agents/skills/manual-1', ('▲', 'manual-1 early')),
+                                ('skills', 'skill:~/.agents/skills/manual-2', ('◇', 'manual-2')), ('skills', 'skill:~/.agents/skills/demo', ('△', 'demo used 4×, not in Claude Code')), ('plugins', 'plugin:claude-code:offplugin', ('○', 'offplugin off')), ('plugins', 'plugin:claude-code:onplugin', ('●', 'onplugin on')),
+                                ('agents', 'agent:claude-code', ('●', 'Claude Code 1 skill loaded')), ('agents', 'agent:codex', ('▲', 'Codex loads 3 manual-only skills')), ('agents', 'agent:pi', ('◇', 'pi 19 linked')), ('files', 'file:~/.claude/settings.json', ('!', '~/.claude/settings.json key in plain text')), ('files', 'file:~/.codex/hooks.json', ('·', '~/.codex/hooks.json hooks'))):
+                ok(t_ + f'{id_} reads "{" ".join(want)}"', says(c, id_) == (dot(want[0]), want[1]), says(c, id_))
+            heads = [l for l in re.findall(r'^  (?! )(?!> )\S.*', '\n'.join(t for t, (p, _) in a.screens.items() if p == 'cat:hooks'), re.M) if '.sh' in l or '.js' in l]
+            ok(t_ + 'no script is the heading of its own group', not heads, heads)
+
+            # many small skills share a row in Chat Memory, and are still found and opened
+            a.home().goto('cat:memory').key(ENTER).goto('memory:skill/small'); row = next(l for l in a.list_rows() if l.startswith('  > ')); n = int(re.search(r'(\d+) smaller skills', row)[1])
+            ok(t_ + 'small skills share one row with a size and a bar', n >= 5 and re.search(r'smaller skills +\d+ bytes +[━=]', row), row)
+            a.key(ENTER); ok(t_ + 'which opens all of them', a.st['page'] == 'memory:skill/small' and a.st['items'] == n, a.text()); a.key(LEFT)
+            a.type('/tiny-13').key(ENTER); ok(t_ + 'searching the page finds a skill inside that row', a.st['items'] == 1 and a.st['sel'].endswith('/tiny-13'), a.text()); a.key(ESC)
+            a.home(); code, raw = a.finish(), bytes(a.raw).decode()
+            ok(t_ + 'q exits 0', code == 0)
+            if name in ('one cell', 'two cells'):
+                ok(t_ + 'each dot has its own colour, and unconfirmed is never green', all(x in raw for x in ('38;5;113m●', '38;5;215m▲', '38;5;173m△', '38;5;210m!', '\x1b[2m○', '\x1b[2m◇')) and '38;5;113m◇' not in raw)
+            bars = re.findall(r'\x1b\[7m(.*?)\x1b\[0m', re.sub(r'\x1b\[7m[^\x1b]*\x1b\[27m', '', raw))  # without the blocks of the bean
+            ok(t_ + 'the selected row is plain reverse video, without colour', bars and not any(re.search(r'\x1b\[[34][\d;]*m', b) for b in bars), bars[:2])
+            out.update(a.verdicts(f'{tag}, {name}'))
     ok('0 changes under HOME, including .git', fingerprint(home) == before)
     return out, {}, {}
 
@@ -1153,7 +1243,7 @@ def mock_walk(cols, rows):
                   '.gemini/GEMINI.md', '.agents/skills/demo/SKILL.md', '.pi/agent/extensions/ext.ts', '.pi/agent/extensions/innocent.json', '.config/opencode/plugins/plug.js']
         missing = [p for p in listed if f'file:~/{p}' not in files]
         out[f'{tag}: every file that holds a secret and can be listed was read to its last line{"  not opened: " + str(missing) if missing else ""}'] = not missing
-        out[f'{tag}: names stay readable and values say <REDACTED>'] = '"OPENCODE_API_KEY": "<REDACTED>"' in everything and all(b in everything for b in ('SECURITY', 'WASTE', 'CHANGES', 'CLEANUP'))
+        out[f'{tag}: names stay readable and values say <REDACTED>'] = '"OPENCODE_API_KEY": "<REDACTED>"' in everything and not re.search(r'\b(?:SECURITY|WASTE|CHANGES|CLEANUP)\b', everything)
         want = {f'file:~/projects/app/{p}' for p in ('.mcp.json', '.claude/settings.json', '.claude/settings.local.json', 'CLAUDE.md', '.codex/config.toml', '.claude/skills/app-skill/SKILL.md')} | {'cat:' + x for x in CATEGORIES}
         out[f'{tag}: This project opened {len(repo_pages)} pages, with every file of the project{"  not opened: " + str(want - repo_pages) if want - repo_pages else ""}'] = want <= repo_pages
         out[f'{tag}: the part of ~/.claude.json that lists services was read, and nothing else of it'] = 'file:~/.claude.json#mcpServers' in pages and 'file:~/.claude.json' not in pages and '"home-web"' in everything and not re.search('numStartups|machineNote|oauthAccount|skillUsage', everything)
@@ -1197,7 +1287,7 @@ def mock_upgrades(cols, rows):
             a.key(ESC)
         for n, want in (('.agents/skills/demo', 'skills command ('), ('.agents/skills/auto-one', 'added directly'), ('tools/pack/skills/from-package', 'package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Git (https://github.com/acme/checkout.git)'), ('tools/loose/from-nowhere', 'unknown')):
             a.goto('skill:~/' + n).key(ENTER)
-            ok(f'the source of {n} is "{want}"', re.search(r'Source +' + re.escape(want), re.sub(r'\s+', ' ', a.text())), a.text()); a.key(ESC)
+            ok(f'the source of {n} is "{want}"', a.says('Source ' + want), a.text()); a.key(ESC)
         a.goto('skill:~/projects/app/').key(ENTER); ok('a project skill says so', 'This project (app)' in a.text()); a.keys(ESC, ESC)
         a.goto('cat:apps').key(ENTER).goto('app:Orca').key(ENTER)
         ok('an app with a folder shows it', re.search(r'Folder +~/\.orca\b', a.text()) and 'None found' not in a.text(), a.text()); a.key(ESC)
@@ -1510,7 +1600,7 @@ def changes(cols, rows):
     takt = glob.glob('/Applications/*[tT]akt*') or subprocess.run(['pgrep', '-f', r'/\.takt/'], capture_output=True).stdout
     backups = at('.mamemop-backups')
     session = lambda: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=at('projects/app'))
-    head = lambda: a.text().split('Browse')[0]
+    head = lambda: a.text().split('Overview')[0]
     seen = []
 
     def do(*ks):  # each change starts loading again, so let that settle: its frames must not be taken for the answer to a key
@@ -1737,7 +1827,7 @@ def finding_titles(cols, rows):
             a.goto(kind, UP)
             while a.st['sel'].startswith(kind) and a.st['sel'] != last:
                 last = a.st['sel']
-                rows_.append(re.sub(r'^  > [A-Z]+ +', '', selected_row()))
+                rows_.append(re.sub(r'^  > ', '', selected_row()))
                 a.key(DOWN)
             return rows_
 
@@ -1836,7 +1926,7 @@ def mcp_servers(cols, rows):
             ok(f'Explain for {id_}', a.explained() and f'lets {name} use' in a.pane(), a.pane())
             a.keys(SPACE, ENTER); snapshot(a, 'mcp-' + re.sub(r'\W+', '-', id_))
             t = flat(a)
-            ok(f'{id_} opens with its facts', a.st['page'] == id_ and all(x in t for x in [f'Tool {name}', *facts]) and 'plain-argument' not in t, t)
+            ok(f'{id_} opens with its facts', a.st['page'] == id_ and all(a.says(x) for x in [f'Tool {name}', *facts]) and 'plain-argument' not in t, t)
             got = []
             for _ in range(a.st['items']):
                 got.append(a.st['sel']); a.key(ENTER)
@@ -1881,7 +1971,6 @@ def mcp_differs(cols, rows):
     doc['projects'][os.path.join(home, 'unrelated')] = {'mcpServers': {'elsewhere': {'command': 'other', 'args': [c('unrelated')]}}}
     f('.claude.json', doc)
     before = fingerprint(home)
-    flat = lambda a: re.sub(r'\s+', ' ', a.text())
     cursor, opencode, own = 'mcp:~/.cursor/mcp.json#', 'mcp:~/.config/opencode/opencode.json#', 'mcp:~/projects/app/.cursor/mcp.json#'
 
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
@@ -1891,11 +1980,11 @@ def mcp_differs(cols, rows):
         ok('the first screen says nothing about it', calm(), a.text())
 
         a.goto('cat:mcp').key(ENTER); snapshot(a, 'differs-list')
-        for id_, want in ((cursor + 'docs', 'differs'), (cursor + 'same', ''), (cursor + 'web', 'differs'), (cursor + 'elsewhere', ''), (cursor + 'all', 'differs'),
-                          (own + 'docs', 'for app, off, differs'), (opencode + 'docs', 'differs'), (opencode + 'same', ''), (opencode + 'web', 'differs'), (opencode + 'all', 'off, differs')):
+        for id_, want in ((cursor + 'docs', '▲ on differs'), (cursor + 'same', '● on'), (cursor + 'web', '▲ on differs'), (cursor + 'elsewhere', '● on'), (cursor + 'all', '▲ on differs'),
+                          (own + 'docs', '○ off for app, differs'), (opencode + 'docs', '▲ on differs'), (opencode + 'same', '● on'), (opencode + 'web', '▲ on differs'), (opencode + 'all', '○ off differs')):
             a.goto(id_, UP if a.st['index'] else DOWN)
-            shown = next((l for l in a.list_rows() if l.lstrip().startswith('> ')), '')
-            ok(f'{id_} is tagged "{want}"', re.fullmatch(r'\s*> ' + id_.split('#')[1] + r'\s*' + want + r'\s*', shown), shown)
+            shown, (dot, says) = re.sub(r'\s+', ' ', next((l for l in a.list_rows(marked=True) if l.startswith('  > ')), '')), want.split(' ', 1)
+            ok(f'{id_} is marked "{want}"', shown == f' > {dot} {id_.split("#")[1]} {says}', shown)
 
         a.goto(cursor + 'docs', UP).key(SPACE)
         ok('Explain says that it can be on purpose', a.explained() and 'can be on purpose' in a.pane() and 'compare the places' in a.pane(), a.text())
@@ -1910,7 +1999,7 @@ def mcp_differs(cols, rows):
             t = '\n'.join(a.list_rows()) if cols >= 110 else a.text()
             ok(f'{id_} has the section only when there is something to compare', ('Set up in' in t) == bool(others), t)
             for name, where, what, target in others:
-                ok(f'{id_} names {target}', re.search(rf'{name} +{re.escape(where)}\s*\n\s*{re.escape(what)}\s*(?:\n|$)', t), t)
+                ok(f'{id_} names {target}', re.search(rf'{name} +{re.escape(where)}\s*\n\s*{re.escape(what)}\s*(?:\n|$)'.replace('\\ ', r'\s+'), t), t)
                 a.goto(target)
                 a.key(ENTER)
                 ok(f'{target} opens from {id_}, and leads back', a.st['page'] == target and 'Set up in' in a.text() and 'no longer here' not in a.text(), a.text())
@@ -1919,7 +2008,7 @@ def mcp_differs(cols, rows):
             ok(f'{id_} shows no argument', 'plain-argument' not in a.text(), a.text())
             a.key(LEFT)
         a.goto(cursor + 'web', UP).key(ENTER)
-        ok('only the hidden part of the address differs, and it stays hidden', 'Connects to https://example.org/mcp?token=<REDACTED>' in flat(a) and 'different address' in a.text(), a.text())
+        ok('only the hidden part of the address differs, and it stays hidden', a.says('Connects to https://example.org/mcp?token=<REDACTED>') and 'different address' in a.text(), a.text())
         a.key(LEFT)
 
         a.key(LEFT).key(b'/').type('differs').key(ENTER)
@@ -1929,7 +2018,7 @@ def mcp_differs(cols, rows):
         a.key(TAB)
         ok('the first screen of this project says nothing about it either', calm(), a.text())
         a.goto('cat:mcp').key(ENTER)
-        ok('This project still tells what differs from the global setup', re.search(r'docs +off, differs', a.text()), a.text())
+        ok('This project still tells what differs from the global setup', re.search(r'docs +off +differs', a.text()), a.text())
         a.goto(own + 'docs').key(ENTER)
         ok('and its page lists the global places', a.text().count('mcp.json, all projects') == 1 and 'opencode.json, all projects' in a.text(), a.text())
         code = a.finish()
@@ -1985,7 +2074,7 @@ def same_names(cols, rows):
 
         # every tool, both scopes
         a.goto('cat:mcp').key(ENTER); snapshot(a, 'names-mcp')
-        check('MCP Servers', ['docs ~/.claude.json', 'docs ~/.claude/settings.json', 'docs for app, ~/.claude.json', 'docs app/.mcp.json', 'docs app/.claude/settings.json', 'docs', 'docs for app', 'idle off'])
+        check('MCP Servers', ['docs on ~/.claude.json', 'docs on ~/.claude/settings.json', 'docs on for app, ~/.claude.json', 'docs on app/.mcp.json', 'docs on app/.claude/settings.json', 'docs on', 'docs on for app', 'idle off'])
         a.key(LEFT).goto('cat:memory').key(ENTER)
         every = ['docs Claude Code, ~/.claude.json', 'docs Claude Code, ~/.claude/settings.json', 'docs Claude Code, for app, ~/.claude.json', 'docs Claude Code, app/.mcp.json', 'docs Claude Code, app/.claude/settings.json', 'docs Codex', 'docs Codex, for app']
         got = check('Chat Memory', every); snapshot(a, 'names-memory')
@@ -2008,7 +2097,7 @@ def same_names(cols, rows):
 
         # this project: its name goes without saying
         a.key(TAB).goto('cat:mcp', UP).key(ENTER)
-        check('This project, MCP Servers', ['docs ~/.claude.json', 'docs .mcp.json', 'docs .claude/settings.json', 'docs', 'idle off'])
+        check('This project, MCP Servers', ['docs on ~/.claude.json', 'docs on .mcp.json', 'docs on .claude/settings.json', 'docs on', 'idle off'])
         a.key(LEFT).goto('cat:memory', UP).key(ENTER)
         own = ['docs Claude Code, ~/.claude.json', 'docs Claude Code, .mcp.json', 'docs Claude Code, .claude/settings.json', 'docs Codex']
         check('This project, Chat Memory', own)
@@ -2021,7 +2110,7 @@ def same_names(cols, rows):
         out.update(a.verdicts(tag))
     with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=home) as a:  # every global file is inside this folder too
         a.ready().goto('cat:mcp').key(ENTER); t = a.text()
-        ok('started in the home folder, global files keep their ~', re.search(r'docs +~/\.claude\.json', t) and re.search(r'docs +~/\.claude/settings\.json', t), t)
+        ok('started in the home folder, global files keep their ~', re.search(r'docs +on +~/\.claude\.json', t) and re.search(r'docs +on +~/\.claude/settings\.json', t), t)
         a.finish(); out.update(a.verdicts(f'{tag}, home folder'))
     ok('0 changes under HOME', fingerprint(home) == before)
     return out, {}, {}
@@ -2076,7 +2165,7 @@ def tool_files(cols, rows):
     with session() as a:
         a.ready()
         ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
-        ok('a plugin that does not say is not counted as disabled', '2 disabled plugins still listed' in flat(), a.text())
+        a.goto('find:plugins'); ok('a plugin that does not say is not counted as disabled', '2 disabled plugins still listed' in flat(), a.text())
         a.goto('cat:hooks'); shown = next(l for l in a.list_rows() if l.startswith('  > '))
         a.key(SPACE); ok('Explain says where the ones of pi and opencode are', a.explained() and 'pi and opencode use extensions or plugins for this' in a.pane(), a.text())
         a.keys(SPACE, ENTER); snapshot(a, 'tool-files-hooks'); hooks = ids()
@@ -2086,7 +2175,7 @@ def tool_files(cols, rows):
         ok('Plugins holds each extension and plugin once', sum(p.startswith('plugin:pi:') for p in plugins) == 5 and [p.split('@')[0] for p in plugins if p.startswith('plugin:opencode:')] == ['plugin:opencode:plug.js'] and len(plugins) == len(set(plugins)), plugins)
         a.goto('plugin:codex:quiet', UP).key(SPACE); ok('Explain for a plugin that does not say', a.explained() and 'do not say whether it is on or off' in a.pane(), a.text())
         a.keys(SPACE, ENTER); ok('its page says so too', 'Status Not stated' in flat() and 'Status Off' not in flat(), a.text())
-        a.key(LEFT); ok('and it has a group of its own', 'On or off not stated in Codex' in a.text(), a.text())
+        a.key(LEFT); ok('and so does its row', re.search(r'quiet +on or off not stated', a.text()), a.text())
         a.goto('plugin:codex:codexoff', UP).key(ENTER); ok('one that says off is off', 'Status Off' in flat(), a.text())
         a.keys(LEFT, LEFT).goto('cat:apps').key(ENTER).goto('app:herdr').key(SPACE)
         ok('Explain works for an app that added an extension', a.explained() and 'Press Enter to see what it added.' in a.pane(), a.text())
@@ -2402,6 +2491,7 @@ OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in (*SIZES, (110, 30))}
 SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'restore')
 SCENARIO_DOCS = {
+    'list_design': '80x24, 110x30 and 160x45 (--size picks one): the first screen with its bean, and the rows of every list',
     'startup': '80x24 and 160x45 (--size picks one): first-frame latency for tui and bare mamemop',
     'real_scenario': '80x24 and 160x45 (--size picks one): browse, navigation, search, Explain and 0 leaks on this Mac',
     'mock_walk': '80x24 and 160x45 (--size picks one): open every page and Explain in mock HOME',
@@ -2494,6 +2584,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('shell', 'header, frames, footer and the bean', [
             task('shell', shell, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+        ]),
+        group('list_design', 'the first screen and the rows of every list', [
+            task('list_design', list_design, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
         ]),
         group('scope_toggle', 'Tab keeps the page', [
             task('scope_toggle', scope_toggle, c, r, size=(c, r)) for c, r in sizes

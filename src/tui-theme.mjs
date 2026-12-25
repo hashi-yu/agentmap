@@ -29,7 +29,7 @@ export function isUtf8(env) {
 
 const LINES = { corners: '╭╮╰╯', joints: '├┤', wall: '│', solid: '─', safe: '╌' }
 const ASCII_LINES = { corners: '++++', joints: '++', wall: '|', solid: '-', safe: '-' }
-const DOTS = { on: ['●', '*', 'green'], attention: ['▲', '^', 'gold'], linked: ['◇', '~', null], off: ['○', 'o', null], secret: ['!', '!', 'coral'] } // [glyph, ASCII, colour or dim]
+const DOTS = { quiet: ['·', '.', null], leftover: ['△', '-', 'wood'], on: ['●', '*', 'green'], attention: ['▲', '^', 'gold'], linked: ['◇', '~', null], off: ['○', 'o', null], secret: ['!', '!', 'coral'] } // [glyph, ASCII, colour or dim]
 
 /**
  * color: false gives no colour codes at all. depth: bits of colour the terminal has. utf8: false draws with ASCII.
@@ -68,7 +68,7 @@ export function createTheme({ color = true, depth = 8, utf8 = true, measure = s 
       const full = Math.min(n, Math.max(1, Math.round(share * n)))
       return `${heavy ? ink.gold : ink.green}${on.repeat(full)}${ink.none}${DIM}${off.repeat(n - full)}${PLAIN}`
     },
-    /** state: on (confirmed), attention, linked (not confirmed, so never green), off or secret. Leave two cells for it. */
+    /** state: on (confirmed), attention, leftover (harmless, can be tidied), linked (not confirmed, so never green), off, secret, or quiet (nothing to say). Leave two cells for it. */
     dot(state) {
       const [glyph, ascii, tone] = DOTS[state], t = utf8 ? glyph : ascii
       return tone ? `${ink[tone]}${t}${ink.none}` : `${DIM}${t}${PLAIN}`

@@ -13,12 +13,12 @@ const age = (ms, unit) => { const d = daysSince(ms); return d < 1 ? 'today' : `$
 const shortAge = ms => age(ms, (n, unit) => n + { day: 'd', week: 'w', month: 'mo' }[unit])
 const longAge = ms => age(ms, plural)
 
-// ── Badges. Coral is reserved for an exposed key. ──
+// ── Kinds of findings: the mark on a row, and the words beside it where there is room. Coral is reserved for an exposed key. ──
 export const BADGE = {
-  security: { text: 'SECURITY', color: 'coral' },
-  waste: { text: 'WASTE', color: 'gold' },
-  changes: { text: 'CHANGES', color: 'gold' },
-  cleanup: { text: 'CLEANUP', color: 'wood' },
+  security: { text: 'Exposed key', dot: 'secret' },
+  waste: { text: 'Loaded early', dot: 'attention' },
+  changes: { text: 'Only on this Mac', dot: 'attention' },
+  cleanup: { text: 'Quick tidy-up', dot: 'leftover' },
 }
 export const BADGE_ORDER = ['security', 'waste', 'changes', 'cleanup']
 
@@ -35,7 +35,7 @@ export const SCOPE = {
 
 // ── Around the page: numbers in the header, titles of frames, and what the bean says on the first screen ──
 export const HEAD = { keys: n => plural(n, 'key'), check: n => `${n} to check`, tools: n => plural(n, 'tool') }
-export const FRAME = { sweep: 'Worth a sweep', home: 'Your setup', fix: 'Fix', undo: 'Undo' }
+export const FRAME = { sweep: 'Worth a sweep', home: 'Housekeeping', overview: 'Overview', fix: 'Fix', undo: 'Undo', more: n => `${n} more` }
 export const MASCOT = {
   secret: n => n === 1 ? 'Found a key sitting out in the open.' : `Found ${n} keys sitting out in the open.`,
   attention: n => `${plural(n, 'little spot')} worth a quick sweep.`,
@@ -44,7 +44,6 @@ export const MASCOT = {
 
 export const LABEL = {
   attention: 'Needs attention',
-  browse: 'Browse',
   allClear: 'Nothing needs your attention',
   related: 'Related',
   empty: 'Nothing here',
@@ -190,24 +189,18 @@ export const MEMORY = {
   maybe: 'Linked, not confirmed to load',
   unknownSize: 'Size not measured',
   failed: 'Could not measure this. Press r to try again.',
+  smaller: n => plural(n, 'smaller skill'),
 }
 
 // ── Groups inside lists ──
 export const GROUP = {
   manualSkills: 'Only when you ask',
   autoSkills: 'The AI can start these',
-  pluginsOff: tool => `Turned off in ${tool}`,
-  pluginsOn: tool => `Turned on in ${tool}`,
-  pluginsUnstated: tool => `On or off not stated in ${tool}`,
   onlyHere: 'Only on this Mac',
   synced: 'Synced online',
   emptyProjects: 'Empty projects',
   unknown: 'Could not check',
   stillChecking: 'Still checking',
-  hooks: (tool, what) => `${tool}  ${what}`,
-  scripts: 'script files',
-  extensions: 'extensions',
-  plugins: 'plugins',
 }
 
 export const LISTS = {
@@ -233,7 +226,15 @@ export const TAG = {
   age: shortAge,
   mentioned: 'found in its description',
   missingFolder: 'folder missing',
+  on: 'on',
   off: 'off',
+  notStated: 'on or off not stated',
+  early: 'early',
+  notInClaude: 'not in Claude Code',
+  leftover: 'leftover',
+  notUsed: 'not used',
+  openKey: 'key in plain text',
+  loaded: n => `${plural(n, 'skill')} loaded`,
   loads: n => `loads ${plural(n, 'manual-only skill')}`,
   linked: n => `${n} linked`,
   from: s => `from ${s}`,
@@ -283,6 +284,7 @@ export const HOOK_MOMENT = {
   Notification: 'when the AI notifies you',
   Interrupt: 'when you stop the AI',
 }
+export const HOOK_KIND = { script: 'script file', extension: 'extension', plugin: 'plugin' } // what is not run by a setting
 export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it') : HOOK_MOMENT[event] || ''
 
 export const FACT = {
@@ -383,6 +385,9 @@ const FILE_ROLE_RULES = [
   [/\/(?:CLAUDE|AGENTS|GEMINI)\.md$/, 'Instructions your AI tools read in this project.'],
 ]
 export const fileRole = p => FILE_ROLE[p] || FILE_ROLE_RULES.find(([re]) => re.test(p))?.[1] || (p.endsWith('/SKILL.md') ? 'The instructions inside this skill.' : 'A file used by your AI tools.')
+
+/** One or two words for what a file holds, beside its path. */
+export const fileKind = p => /\.md$/.test(p) ? 'instructions' : /mcp[\w-]*\.json$|^~\/\.claude\.json$/.test(p) ? 'MCP servers' : /\.sh$/.test(p) ? 'script' : /skill-lock\.json$/.test(p) ? 'skill record' : /\/hooks\.json$/.test(p) ? 'hooks' : 'settings'
 
 // ── Findings: glance title (6 words or fewer), one-line summary, explain ──
 const UNTIL_YOU_CONFIRM = 'Nothing changes until you confirm.'
