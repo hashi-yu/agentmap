@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -1236,4 +1237,99 @@ test('a Codex plugin is off only when its settings say so, whatever section come
   assert.deepEqual(codex(JSON.parse(cli('--json'))), want)
   assert.deepEqual(codex(JSON.parse(cli('--disabled', '--json'))), [['off', false]])
   assert.match(cli('--all'), /unsaid .*not stated/)
+})
+
+// ---- shipped plugin index: Node walk with find parity and symlink/error safety ----
+const sha1Text = text => crypto.createHash('sha1').update(text).digest('hex')
+function shippedHome(name) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `mamemop-shipped-${name}-`))
+  const at = (...p) => path.join(root, ...p)
+  const put = (rel, text) => { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.writeFileSync(at(rel), text) }
+  const marker = at('find-ran')
+  fs.mkdirSync(at('bin'), { recursive: true })
+  fs.writeFileSync(at('bin/find'), `#!/bin/sh\necho "$@" >> ${JSON.stringify(marker)}\necho /bogus/SKILL.md\n`)
+  fs.chmodSync(at('bin/find'), 0o755)
+  const index = () => {
+    const tmp = fs.mkdtempSync(at('tmp-'))
+    const script = `const C = await import(${JSON.stringify(new URL('../src/collect.mjs', import.meta.url).href)}); console.log(JSON.stringify(C.shippedIndex()))`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: root, env: { HOME: root, TMPDIR: tmp, PATH: at('bin') }, encoding: 'utf8', timeout: 15000,
+    })
+    assert.equal(r.error, undefined, String(r.error))
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(fs.existsSync(marker), false, 'shippedIndex must not spawn find')
+    const all = JSON.parse(r.stdout)
+    return Object.fromEntries(Object.entries(all).filter(([, v]) => v.path.startsWith(root + path.sep)))
+  }
+  return { root, at, put, index, end: () => fs.rmSync(root, { recursive: true, force: true }) }
+}
+
+test('shippedIndex finds the same SKILL.md files as find, without node_modules or followed symlinks', () => {
+  const h = shippedHome('parity')
+  try {
+    const bodies = { alpha: 'alpha body\n', beta: 'beta body\n', gamma: 'gamma body\n', delta: 'delta body\n', upper: 'upper body\n', linked: 'linked body\n' }
+    h.put('.claude/plugins/one/SKILL.md', bodies.alpha)
+    h.put('.claude/plugins/nested/deep/SKILL.md', bodies.beta)
+    h.put('.claude/plugins/nested/deeper/web/SKILL.md', bodies.gamma)
+    h.put('.claude/plugins/upper/NODE_MODULES/SKILL.md', bodies.upper)
+    h.put('.claude/plugins/node_modules/pkg/SKILL.md', 'ignored\n')
+    h.put('.claude/plugins/nested/node_modules/x/SKILL.md', 'ignored\n')
+    h.put('.claude/plugins/one/other.md', 'not a skill\n')
+    h.put('.claude/plugins/dirnamed/SKILL.md/child.txt', 'directory named SKILL.md\n')
+    h.put('.codex/plugins/two/SKILL.md', bodies.delta)
+    h.put('.codex/plugins/copy/SKILL.md', bodies.alpha)
+    h.put('external-target.md', bodies.linked)
+    h.put('outside/SKILL.md', 'outside body\n')
+    fs.mkdirSync(h.at('.claude/plugins/links'), { recursive: true })
+    fs.symlinkSync(h.at('external-target.md'), h.at('.claude/plugins/links/SKILL.md'))
+    fs.symlinkSync(h.at('external-target.md'), h.at('.claude/plugins/links/alias.md'))
+    fs.symlinkSync(h.at('outside'), h.at('.claude/plugins/links/outside'))
+    fs.symlinkSync('.', h.at('.claude/plugins/links/loop'))
+    fs.mkdirSync(h.at('.claude/plugins/broken'), { recursive: true })
+    fs.symlinkSync('/no/such/target/SKILL.md', h.at('.claude/plugins/broken/SKILL.md'))
+    fs.mkdirSync(h.at('.claude/plugins/self'), { recursive: true })
+    fs.symlinkSync('SKILL.md', h.at('.claude/plugins/self/SKILL.md'))
+    assert.deepEqual(h.index(), {
+      [sha1Text(bodies.alpha)]: { path: h.at('.claude/plugins/one/SKILL.md') },
+      [sha1Text(bodies.beta)]: { path: h.at('.claude/plugins/nested/deep/SKILL.md') },
+      [sha1Text(bodies.gamma)]: { path: h.at('.claude/plugins/nested/deeper/web/SKILL.md') },
+      [sha1Text(bodies.upper)]: { path: h.at('.claude/plugins/upper/NODE_MODULES/SKILL.md') },
+      [sha1Text(bodies.linked)]: { path: h.at('.claude/plugins/links/SKILL.md') },
+      [sha1Text(bodies.delta)]: { path: h.at('.codex/plugins/two/SKILL.md') },
+    })
+  } finally { h.end() }
+})
+
+test('shippedIndex survives missing roots, unreadable folders, FIFOs and symlinked plugin roots', () => {
+  const h = shippedHome('errors')
+  const denied = h.at('.claude/plugins/denied')
+  try {
+    assert.deepEqual(h.index(), {}, 'missing plugin roots are ignored')
+    h.put('.claude/plugins/ok/SKILL.md', 'ok body\n')
+    h.put('.claude/plugins/denied/SKILL.md', 'denied body\n')
+    fs.chmodSync(denied, 0o000)
+    const fifo = h.at('.claude/plugins/fifo/SKILL.md')
+    fs.mkdirSync(path.dirname(fifo), { recursive: true })
+    const mkfifo = spawnSync('/usr/bin/mkfifo', [fifo], { encoding: 'utf8' })
+    if (mkfifo.status === 0) {
+      fs.mkdirSync(h.at('.claude/plugins/fifolink'), { recursive: true })
+      fs.symlinkSync(fifo, h.at('.claude/plugins/fifolink/SKILL.md'))
+    }
+    const got = h.index()
+    const expected = { [sha1Text('ok body\n')]: { path: h.at('.claude/plugins/ok/SKILL.md') } }
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      expected[sha1Text('denied body\n')] = { path: h.at('.claude/plugins/denied/SKILL.md') }
+    }
+    assert.deepEqual(got, expected)
+    const h2 = shippedHome('root-symlink')
+    try {
+      h2.put('real/SKILL.md', 'real body\n')
+      fs.mkdirSync(h2.at('.claude'), { recursive: true })
+      fs.symlinkSync(h2.at('real'), h2.at('.claude/plugins'))
+      assert.deepEqual(h2.index(), {}, 'a symlinked plugin root is not followed, like find -P')
+    } finally { h2.end() }
+  } finally {
+    try { fs.chmodSync(denied, 0o755) } catch {}
+    h.end()
+  }
 })

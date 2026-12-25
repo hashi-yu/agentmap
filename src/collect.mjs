@@ -204,13 +204,43 @@ function frontmatter(file) {
   return fields
 }
 
+// Same files as `find <root> -name SKILL.md -not -path '*/node_modules/*'`, without spawning find.
+// Symlinks are not followed (except a SKILL.md link to a regular file), and unreadable trees end quietly.
+function findSkillFiles(root) {
+  const files = []
+  let rootStat
+  try { rootStat = fs.lstatSync(root) } catch { return files }
+  if (!rootStat.isDirectory()) return files
+  const stack = [{ path: root, dir: true }]
+  while (stack.length) {
+    const item = stack.pop()
+    if (!item.dir) {
+      try {
+        if (fs.statSync(item.path).isFile() && !item.path.includes('/node_modules/')) files.push(item.path)
+      } catch {}
+      continue
+    }
+    let entries
+    try { entries = fs.readdirSync(item.path, { withFileTypes: true }) } catch { continue }
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i]
+      const p = path.join(item.path, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') stack.push({ path: p, dir: true })
+      } else if (entry.name === 'SKILL.md') {
+        stack.push({ path: p, dir: false })
+      }
+    }
+  }
+  return files
+}
+
 // sha1 of every SKILL.md shipped by a plugin store or app bundle, to spot verbatim copies.
-function shippedIndex() {
+export function shippedIndex() {
   return cached('origin', 24, () => {
     const index = {}
     for (const root of [home('.claude/plugins'), home('.codex/plugins'), '/Applications/Orca.app']) {
-      if (!exists(root)) continue
-      for (const file of run('find', [root, '-name', 'SKILL.md', '-not', '-path', '*/node_modules/*']).split('\n').filter(Boolean)) {
+      for (const file of findSkillFiles(root)) {
         try { index[sha1(file)] ||= { path: file } } catch {}
       }
     }
