@@ -466,6 +466,8 @@ export const collectHooks = () => ({ rows: hookRows(), apps: appRows({ sizes: fa
 export const collectApps = () => ({ rows: appRows() })
 
 // ---- things nobody uses any more ----
+export const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
+
 export function collectUnused() {
   const skills = skillIndex(), counts = usage(), rows = []
   for (const s of skills) if (!counts[s.name]) rows.push({ kind: 'skill', name: s.name, source: s.source, path: s.path })
@@ -476,7 +478,7 @@ export function collectUnused() {
   const projects = [...codexConfig.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => m[1])
   for (const p of projects) if (!exists(p)) rows.push({ kind: 'project', name: tilde(p), agent: 'codex' })
   // Names only: the values are never read out of the settings object.
-  for (const key of Object.keys(settings.env || {})) if (/KEY|TOKEN|SECRET/.test(key)) rows.push({ kind: 'secret', name: key, file: '~/.claude/settings.json' })
+  for (const key of Object.keys(settings.env || {})) if (SECRET_KEY.test(key)) rows.push({ kind: 'secret', name: key, file: '~/.claude/settings.json' })
   return { rows, totals: { skills: skills.length, projects: projects.length, pluginStoreSize: dirSize(home('.claude/plugins')) } }
 }
 

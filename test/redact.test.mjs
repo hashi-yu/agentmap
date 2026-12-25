@@ -225,6 +225,35 @@ function isolatedCli() {
   return { root, run, cache, file: path.join(cache, 'snapshot.json') }
 }
 
+test('audit, unused and status agree on plaintext env keys without printing values', () => {
+  const { root, run } = isolatedCli()
+  const names = ['CREDENTIAL', 'DB_PASSWORD', 'token']
+  const env = Object.fromEntries(names.map(name => [name, secret()]))
+  fs.mkdirSync(path.join(root, '.claude'))
+  fs.writeFileSync(path.join(root, '.claude/settings.json'), JSON.stringify({ env: { ...env, REGION: 'east' } }))
+  const audit = JSON.parse(run('audit', '--json')).filter(r => r.category === 'secret')
+  const unused = JSON.parse(run('unused', '--json')).filter(r => r.kind === 'secret')
+  const status = JSON.parse(run('status', '--json'))
+  assert.deepEqual(audit.map(r => r.summary).sort(), names.map(name => `plaintext env key ${name} in ~/.claude/settings.json`))
+  assert.equal(status.summary.secrets, names.length)
+  assert.deepEqual(unused.map(r => r.name).sort(), names)
+  const row = status.rows.find(r => r.area === 'unused')
+  assert.equal(row.count, names.length)
+  assert.match(row.detail, /, 3 plaintext secrets$/)
+})
+
+test('status adds plaintext secrets to the unused breakdown only when present', () => {
+  const { root, run } = isolatedCli()
+  const detail = '0 unused skills, 0 dead projects, 0 disabled Claude plugins'
+  const unused = () => JSON.parse(run('status', '--json')).rows.find(r => r.area === 'unused')
+  assert.equal(unused().detail, detail)
+  fs.mkdirSync(path.join(root, '.claude'), { recursive: true })
+  fs.writeFileSync(path.join(root, '.claude/settings.json'), JSON.stringify({ env: { API_KEY: secret() } }))
+  const row = unused()
+  assert.equal(row.count, 1)
+  assert.equal(row.detail, detail + ', 1 plaintext secret')
+})
+
 test('secret headers, assignments and flags mask the entire URL in MCP commands', () => {
   const url = 'https://h/glpat-' + 'a'.repeat(20) + '/TAILcanary'
   for (const value of [url, url + '?token=private', url + '#access_token=private']) {
