@@ -2,7 +2,7 @@
   <br>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="mamemop" width="320">
+    <img src="assets/logo-light.svg" alt="mamemop" width="340">
   </picture>
   <br><br>
   <p><b>See and tidy every AI coding agent setup on your Mac.</b></p>
