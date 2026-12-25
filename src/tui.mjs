@@ -142,7 +142,7 @@ export function runTui({ color = true } = {}) {
     const s = state
     if (scope === 'global') return s
     const own = list => list.filter(x => x.scope === 'repo'), hooks = own(s.hooks)
-    const part = { ...s, hooks, skills: s.skills.filter(k => k.inProject).map(k => ({ ...k, ...k.inProject })), missingClaudeSkills: [], plugins: own(s.plugins), mcp: own(s.mcp), configFiles: own(s.configFiles), brokenLinks: own(s.brokenLinks), secretKeys: own(s.secretKeys), deadProjects: [],
+    const part = { ...s, hooks, skills: s.skills.filter(k => k.inProject).map(k => ({ ...k, ...k.inProject, loaded: {} })), missingClaudeSkills: [], plugins: own(s.plugins), mcp: own(s.mcp), configFiles: own(s.configFiles), brokenLinks: own(s.brokenLinks), secretKeys: own(s.secretKeys), deadProjects: [],
       apps: s.apps.map(a => ({ ...a, wrote: a.wrote.filter(h => h.scope === 'repo') })).filter(a => a.wrote.length).map(a => ({ ...a, hooks: a.wrote.length, plugins: 0 })), worktrees: s.worktrees.filter(w => w.isCurrentRepo) }
     const used = new Set([...hooks, ...part.plugins, ...part.mcp, ...part.configFiles].map(x => x.agent).concat(part.skills.flatMap(k => Object.keys(k.linked).filter(a => k.linked[a]))))
     return { ...part, agents: s.agents.filter(a => used.has(a.id)) }
@@ -696,7 +696,7 @@ export function runTui({ color = true } = {}) {
       if (r.gap) { if (afterBlock) blockH--; else out.push(line()); afterBlock = false; continue } // the block already ends in a blank
       afterBlock = false
       if (r.h) out.push({ ...line(clean(r.h), CYAN + BOLD), heading: true })
-      else if (r.note) out.push(line('  ' + clean(r.note), DIM))
+      else if (r.note) out.push(...wrap(clean(r.note), w - 2).map(l => line('  ' + l, DIM)))
       else {
         const sel = r.id === v.sel, label = clean(r.label), below = overflows(r, tagCol), sub = below ? clean(r.tag) : r.sub
         if (sel) a = out.length
@@ -706,7 +706,8 @@ export function runTui({ color = true } = {}) {
         if (sel) b = out.length
       }
     }
-    if (!v.rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
+    if (!v.rows.length && scope === 'repo' && ['cat', 'list', 'agent'].includes(n.kind)) out.push(...wrap(T.SCOPE.emptyPage, w - 2).map(l => line('  ' + l, DIM)))
+    else if (!v.rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
     // Scroll as if Explain were closed, then only as far as needed to show the block: the list moves as little as possible.
     let start = Math.max(0, Math.min(a - Math.floor(h / 2), out.length - blockH - h))
     start = Math.min(a, Math.max(start, b - h))
@@ -856,9 +857,15 @@ export function runTui({ color = true } = {}) {
     else if (!leaf() && top().filter) top().filter = ''
     else if (stack.length > 1) stack.pop()
   }
-  function switchScope() { // always lands on the top screen of the other scope, with nothing left over
+  // The page stays open in the other scope, and view() keeps the cursor on its item. Lists and tools have a page in both scopes, even an empty one.
+  // An item that is neither in the new scope nor linked from the page below it closes, with everything opened from it.
+  function switchScope() {
     scope = scope === 'repo' ? 'global' : 'repo'
-    stack.splice(0, stack.length, { id: 'top', sel: null, filter: '', scroll: 0 })
+    const leadsTo = r => /^(find|folder):/.test(r.id) ? node(r.id).go : r.id
+    const targets = rows => itemsOf(rows).map(leadsTo), listed = new Set(targets(searchAll('')))
+    const gone = stack.findIndex(({ id }, i) => i > 0 && !['cat', 'list', 'agent'].includes(node(id).kind) && !listed.has(id) && !targets(node(stack[i - 1].id).rows()).includes(id))
+    if (gone < 0) return
+    stack.length = gone
     typing = explaining = false
   }
   function back() { // Left always leaves the page, as the footer says
