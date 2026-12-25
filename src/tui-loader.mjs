@@ -6,10 +6,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { AGENTS, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest } from './collect.mjs'
+import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
-import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool, tomlGet } from './mcp.mjs'
+import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
 
 const execFileAsync = promisify(execFile)
 // Browsing must not touch a repository: no index refresh, no fsmonitor daemon.
@@ -80,15 +80,6 @@ function withIds(list, idOf) {
 }
 
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
-
-/** What [[skills.config]] in Codex's own settings says: [{ path | name, enabled }]. `path` is a SKILL.md. Like Codex, skips an entry with both or neither. */
-function codexSkillRules(sections) {
-  return sections.filter(s => s.name === 'skills.config').flatMap(({ lines }) => {
-    const file = tomlGet(lines, 'path'), name = String(tomlGet(lines, 'name') ?? '').trim(), enabled = tomlBool(lines, 'enabled')
-    if (enabled == null || !file === !name) return []
-    return [{ enabled, ...(name ? { name } : { path: realOf(path.resolve(home('.codex'), fromTilde(String(file)))) }) }]
-  })
-}
 
 /** Phase 1: a synchronous snapshot from file reads alone. No subprocess. Items are tagged scope 'global' or 'repo'. */
 export function loadPhase1({ cwd = process.cwd() } = {}) {
@@ -175,10 +166,10 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   }
   const skills = [...byReal.values()].sort((a, b) => a.name.localeCompare(b.name))
   const globalOff = claudeSettings.skillOverrides || {}, repoOff = Object.assign({}, globalOff, ...repoClaude.map(c => c.doc.skillOverrides))
-  const codexRules = codexSkillRules(codexSections)
+  const disabled = codexDisabled(codexSections)
   for (const s of skills) {
-    const real = realOf(fromTilde(s.path)), file = realOf(path.join(real, 'SKILL.md'))
-    const offInCodex = codexRules.findLast(r => (r.name ? r.name === ownNames.get(real) : r.path === file))?.enabled === false
+    const real = realOf(fromTilde(s.path))
+    const offInCodex = disabled(ownNames.get(real), real)
     for (const [place, off] of [[s, globalOff], [s.inProject, repoOff]]) {
       if (!place) continue
       for (const a of AGENTS) place.linked[a.id] ||= false
@@ -353,7 +344,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     configFiles,
   }
   const saved = loadWarmCache('codex-native')
-  if (Array.isArray(saved?.value.skills)) applyCodex(state, saved.value.skills, saved.value.checkedAt || saved.at)
+  if (Array.isArray(saved?.value.skills)) applyCodex(state, saved.value.skills.filter(safeCodexSkill), saved.value.checkedAt || saved.at)
   return state
 }
 
@@ -553,7 +544,7 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
     ;(async () => {
       try {
         const { stdout } = await execFileAsync('codex', ['debug', 'prompt-input', 'x'], { cwd: os.tmpdir(), timeout: 15000, maxBuffer: 1 << 24 })
-        const names = [...stdout.replace(/\\n/g, '\n').matchAll(/- ([A-Za-z0-9:_-]+): [^\n]*?\(file: r\d[^)]+\)/g)].map(m => m[1])
+        const names = parseCodexSkills(stdout)
         if (!names.length) throw new Error('no skills in output')
         const checkedAt = Date.now()
         applyCodex(state, names, checkedAt)
