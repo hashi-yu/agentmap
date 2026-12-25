@@ -160,7 +160,7 @@ test('redactInline covers commands, URLs and descriptions', () => {
   assert.equal(stripAnsiControls('\x1b[31mred\x1b[0m\x07 \u202eok'), 'red ok')
 })
 
-function hookCli() {
+function isolatedCli() {
   const root = fs.mkdtempSync(path.join(home, 'hooks-'))
   const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const run = (...args) => {
@@ -173,8 +173,73 @@ function hookCli() {
   return { root, run, cache, file: path.join(cache, 'snapshot.json') }
 }
 
+test('secret headers, assignments and flags mask the entire URL in MCP commands', () => {
+  const url = 'https://h/glpat-' + 'a'.repeat(20) + '/TAILcanary'
+  for (const value of [url, url + '?token=private', url + '#access_token=private']) {
+    for (const command of [`curl -H "X-Token: ${value}"`, `API_KEY=${value}`, `server --token ${value}`]) {
+      const config = JSON.stringify({ mcpServers: { demo: { command } } })
+      const shown = JSON.parse(preview('app/.mcp.json', config).text).mcpServers.demo.command
+      const expected = command.replace(value, REDACTED)
+      assert.deepEqual([redactInline(command), shown], [expected, expected])
+    }
+  }
+})
+
+test('MCP query and fragment secrets include the tail after a token-shaped prefix', () => {
+  const value = 'glpat-' + 'a'.repeat(20) + '/TAILcanary'
+  for (const suffix of ['?token=', '?v=1#token=', '?token=VALUE#access_token=', '?v=1&sig=']) {
+    const url = 'https://h/mcp' + suffix.replace('VALUE', value) + value
+    const expected = 'https://h/mcp' + suffix.replace('VALUE', REDACTED) + REDACTED
+    const config = JSON.stringify({ mcpServers: { demo: { url } } })
+    const shown = JSON.parse(preview('app/.mcp.json', config).text).mcpServers.demo.url
+    assert.deepEqual([redactInline(url), shown], [expected, expected])
+  }
+})
+
+test('MCP targets hide path credentials in listings, previews and both sides of a diff', () => {
+  const { root, run, file } = isolatedCli()
+  run('diff')
+  const baseline = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const host = 'https://example.org'
+  baseline.state.mcp.old = `${host}/%67lpat-${secret()}/sse`
+  fs.writeFileSync(file, JSON.stringify(baseline))
+
+  const paths = ['mcp', 'sse', 'v1', 'api/v2/mcp', 'openai-compatible-endpoint-name', 'openai_compatible_endpoint_name', 'hello%20world']
+  const tokens = [
+    ...['github_pat_', 'glpat-', 'AIza', 'npm_', 'hf_', 'ghp_'].map(prefix => prefix + 'a'.repeat(20)),
+    'AKIA' + 'B'.repeat(16), 'aB3' + 'x'.repeat(21),
+    `eyJ${secret()}.${secret()}.${secret()}`, `%67lpat-${secret()}`, '%61B3' + 'x'.repeat(21), 'route%2FaB3' + 'x'.repeat(21),
+  ]
+  const mcpServers = {
+    embedded: { command: `node proxy wss://example.org/team's/%67lpat-${secret()}/mcp` },
+    slack: { url: `https://hooks.slack.com/services/T00000000/B00000000/${secret()}` },
+    login: { url: `https://user:${secret()}@example.org/mcp?other=${secret('aB3')}#${secret('aB3')}` },
+  }
+  paths.forEach((p, i) => { mcpServers['safe' + i] = { url: host + '/' + p } })
+  tokens.forEach((t, i) => { mcpServers['private' + i] = { url: `${host}/api/${t}/mcp` } })
+  const config = JSON.stringify({ mcpServers })
+  fs.writeFileSync(path.join(root, '.mcp.json'), config)
+  const rows = JSON.parse(run('mcp', '--json'))
+  const targets = Object.fromEntries(rows.map(r => [r.name, r.target]))
+  paths.forEach((p, i) => assert.equal(targets['safe' + i], host + '/' + p))
+  tokens.forEach((_, i) => assert.equal(targets['private' + i], `${host}/api/${REDACTED}/mcp`))
+  assert.equal(targets.embedded, `node proxy wss://example.org/team's/${REDACTED}/mcp`)
+  assert.ok(!targets.slack.includes('T00000000'))
+  assert.equal(targets.login, host + '/mcp?…')
+  for (const out of [run('mcp', '--all'), run('json'), preview('app/.mcp.json', config).text]) {
+    for (const token of tokens) assert.ok(!out.includes(token), token)
+    assert.ok(out.includes(paths[4]))
+  }
+  run('status')
+  const diff = JSON.parse(run('diff', '--json')).rows.filter(r => r.kind === 'mcp')
+  assert.ok(diff.some(r => r.before === `${host}/${REDACTED}/sse`))
+  assert.ok(diff.some(r => r.after === `${host}/api/${REDACTED}/mcp`))
+  run('diff', '--save')
+  assertClean(fs.readFileSync(file, 'utf8'), 'MCP snapshot')
+})
+
 test('CLI hook commands are redacted before truncation, including app rows and diff snapshots', () => {
-  const { root, run, cache, file } = hookCli()
+  const { root, run, cache, file } = isolatedCli()
   const put = (file, ...commands) => {
     const hooks = commands.map(command => ({ type: 'command', command }))
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
@@ -215,7 +280,7 @@ test('CLI hook commands are redacted before truncation, including app rows and d
 })
 
 test('legacy hook migration keeps pending directory app removals until diff --save', () => {
-  const { root, run, cache, file } = hookCli()
+  const { root, run, cache, file } = isolatedCli()
   const dir = path.join(root, '.paseo')
   fs.mkdirSync(dir)
   run('diff')

@@ -61,6 +61,21 @@ const SHAPES = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?/g,
 ]
 
+// Inspect decoded segments, but keep the original spelling of public routes.
+// Mask the entire segment so an opaque JWT header cannot leave its payload visible.
+function redactUrl(origin, rest, hide) {
+  const opaque = /(?:^|[^\w-])(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{24,}/
+  if (/(?:\/\/|@)hooks\.slack\.com(?::\d+)?$/i.test(origin)) {
+    try { if (/^\/services\//i.test(decodeURIComponent(rest))) return origin + '/' + hide(REDACTED) }
+    catch { return origin + '/' + hide(REDACTED) }
+  }
+  return origin + rest.replace(/([/?&#=])([^/?&#=]+)/g, (m, separator, raw) => {
+    let value
+    try { value = decodeURIComponent(raw) } catch { return separator + hide(REDACTED) }
+    return opaque.test(value) || SHAPES.some(shape => value.search(shape) >= 0) ? separator + hide(REDACTED) : m
+  })
+}
+
 function redactFlags(out, hide) {
   // Consume a value only for a secret flag. A switch like --verbose may precede --token.
   let start = 0, flags = ''
@@ -93,16 +108,6 @@ function scrub(text, { names = true } = {}) {
   const hide = (...keep) => { hits++; return keep.join('') }
   const done = value => value.includes(REDACTED)
   let out = stripAnsiControls(text)
-    .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, url => url.replace(/\/(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{24,}/g, () => hide('/', REDACTED))) // a private link: the address is the key
-    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
-    // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
-    .replace(/[?&#;][\w.-]{1,60}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
-      // A semicolon may introduce a secret, but never ends a secret value.
-      for (const m of param.matchAll(/(?:^[?&#;]|;)([\w.-]{1,60})=/g)) {
-        if (isSecretName(m[1]) || /^(?:sig|signature|code|password)$/i.test(m[1])) return hide(param.slice(0, m.index + m[0].length), REDACTED)
-      }
-      return param
-    })
     .replace(/(\bAuthorization["']?\s*[:=]\s*["']?)([^\r\n"']+)/gi, (m, head, value) => done(value) ? m : hide(head, REDACTED))
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, (m, scheme) => hide(scheme, ' ', REDACTED))
     .replace(/((?:^|\s)(?:-H|--header)(?:\s+|=)["'][^:"']+:\s*)([^"']*)/g, (m, head, value) => done(value) ? m : hide(head, REDACTED))
@@ -123,6 +128,18 @@ function scrub(text, { names = true } = {}) {
       })
     if (named) out = out.replace(FALLBACK, (m, op, gap) => done(m) ? m : hide(op, gap, `"${REDACTED}"`))
   }
+  // Mask whole values before URL segments so a partial marker cannot hide a secret suffix.
+  out = out
+    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s@"'<>]+)@/gi, (m, scheme) => hide(scheme, REDACTED, '@'))
+    // An apostrophe inside a query value is data. Keep closing quotes at word boundaries.
+    .replace(/[?&#;][\w.-]{1,60}=(?:[^&#\s"'<>]|'(?![,;)|}\]]*(?:[&#\s"<>]|$)))+/g, param => {
+      // A semicolon may introduce a secret, but never ends a secret value.
+      for (const m of param.matchAll(/(?:^[?&#;]|;)([\w.-]{1,60})=/g)) {
+        if (isSecretName(m[1]) || /^(?:sig|signature|code|password)$/i.test(m[1])) return hide(param.slice(0, m.index + m[0].length), REDACTED)
+      }
+      return param
+    })
+    .replace(/\b((?:https?|wss?):\/\/(?:<REDACTED>@)?[^/?#\s"'<>]*)((?:[^\s"'<>]|<REDACTED>|'(?=\S))*)/gi, (m, origin, rest) => redactUrl(origin, rest, hide))
   for (const shape of SHAPES) out = out.replace(shape, () => hide(REDACTED))
   return { text: out, hits }
 }
