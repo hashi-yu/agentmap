@@ -313,6 +313,16 @@ class App:
                 self.key(k)
         raise RuntimeError(f'{want} not found on {self.st["frame"]}')
 
+    def home(self):
+        """The first row of the top screen, from any page."""
+        while self.st['page'] != 'top':
+            self.key(LEFT)
+        last = None
+        while self.st['sel'] != last:
+            last = self.st['sel']
+            self.key(UP)
+        return self
+
     def text(self):
         return self.P.text()
 
@@ -613,13 +623,14 @@ def real_upgrades(cols, rows):
             ok('a project file says where it comes from', any(a.st['page'].endswith('/' + p) for p in repo_cfgs) and f'This project ({name})' in a.text() and f'This project: {name}' in a.text())
         else:
             ok('Config Files excludes global settings in project scope', '~/.claude/settings.json' not in a.text())
-        a.key(TAB)
-        ok('Tab from a subpage returns to the same first screen', a.text() == before and a.st['page'] == 'top')
+        page = a.st['page']; a.key(TAB)
+        ok('Tab from a subpage stays on it', a.st['scope'] == 'global' and a.st['page'] == page != 'top', a.st['page'])
+        a.home(); ok('and Left leads back to the same first screen', a.text() == before, a.text())
         a.type('/' + name).key(TAB)
-        ok('Tab while typing clears the search', a.st['scope'] == 'repo' and not a.st['filter'] and not a.st['typing'] and a.st['page'] == 'top')
-        a.goto('cat:worktrees').key(ENTER)
+        ok('Tab while typing keeps the search', a.st['scope'] == 'repo' and a.st['filter'] == name and a.st['typing'] and a.st['page'] == 'top')
+        a.key(ESC).goto('cat:worktrees').key(ENTER)
         ok('Worktrees holds only this project', a.st['items'] >= 1 and a.st['sel'].endswith('/' + name))
-        a.keys(TAB)
+        a.key(TAB).home()
 
         # search over everything (using items discovered dynamically on this machine)
         a.type('/')
@@ -927,6 +938,82 @@ FINDING_KINDS = {'secret', 'codex', 'changes', 'claude-missing', 'hook', 'folder
 CATEGORIES = {'agents', 'memory', 'skills', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees', 'files'}
 
 
+def scope_toggle(cols, rows):
+    """Tab changes the scope of the page that is open: the page, the selected item and the search stay when they can."""
+    tag, out = f'scope toggle {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-scope-{cols}'))
+    before, skill = fingerprint(home), 'skill:~/projects/app/.claude/skills/app-skill'
+    session = lambda cwd: App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=cwd)
+    at = lambda a: (a.st['scope'], a.st['page'], a.st['sel'])
+    says = lambda a, words: words in re.sub(r'\s+', ' ', ' '.join(a.list_rows()))
+    EMPTY = 'Nothing here belongs to this project alone. Your global settings still apply.'
+    with session(os.path.join(home, 'projects/app')) as a:
+        a.ready()
+        for c in sorted(CATEGORIES):
+            a.home().goto('cat:' + c).key(ENTER).key(TAB); there = at(a)[:2]; a.key(TAB)
+            ok(f'{c}: Tab stays on the page, both ways', there == ('repo', 'cat:' + c) and at(a)[:2] == ('global', 'cat:' + c), (there, at(a)))
+        a.home().goto('cat:mcp'); a.key(TAB); ok('the first screen keeps its selection', at(a) == ('repo', 'top', 'cat:mcp'), at(a)); a.key(TAB)
+
+        # the selected item
+        a.home().goto('cat:skills').key(ENTER).goto(skill); was = a.text(); a.key(TAB)
+        ok('an item in both scopes stays selected', at(a) == ('repo', 'cat:skills', skill) and a.st['items'] == 1 and 'This project: app > Skills' in a.text(), a.text()); snapshot(a, 'scope-skills')
+        a.key(TAB); ok('and back again the screen is the same', a.text() == was, a.text())
+        a.goto('skill:~/.agents/skills/auto-one', UP).key(TAB)
+        ok('an item of the other scope only gives way to the first row', at(a) == ('repo', 'cat:skills', skill), at(a))
+        a.key(SPACE).key(TAB); ok('Explain stays open with its item', a.explained() and at(a) == ('global', 'cat:skills', skill), a.text())
+        a.key(SPACE).type('/app-sk').key(TAB)
+        ok('a search inside a list stays', at(a) == ('repo', 'cat:skills', skill) and a.st['filter'] == 'app-sk' and a.st['typing'], a.st); a.keys(ESC, TAB)
+
+        # pages of one item
+        a.key(ENTER).key(TAB); ok('the page of an item in both scopes stays', at(a)[:2] == ('repo', skill), at(a))
+        a.goto('file:').key(ENTER); page = a.st['page']; a.key(TAB)
+        ok('so does a file opened from it', page.endswith('/SKILL.md') and at(a)[:2] == ('global', page), at(a))
+        a.key(LEFT); one = a.st['page']; a.key(LEFT); two = a.st['page']; a.key(LEFT)
+        ok('Left then goes back one page at a time', (one, two, a.st['page']) == (skill, 'cat:skills', 'top'), (one, two))
+        a.goto('cat:skills').key(ENTER).goto('skill:~/.agents/skills/auto-one').key(ENTER).key(SPACE).key(TAB)
+        ok('the page of a global item closes to its list', at(a) == ('repo', 'cat:skills', skill) and not a.st['explain'], (at(a), a.text()))
+        a.key(LEFT); ok('and Left leaves that list', a.st['page'] == 'top'); a.key(TAB)
+        a.goto('cat:skills').key(ENTER).goto('skill:~/.agents/skills/auto-one').key(ENTER).goto('file:').key(ENTER).key(TAB)
+        ok('a file opened from a global item closes with it', at(a) == ('repo', 'cat:skills', skill), at(a)); a.key(TAB)
+        a.home().goto('cat:files').key(ENTER).goto('file:~/.codex/config.toml').key(ENTER).key(TAB)
+        ok('a global file closes to Config Files', at(a)[:2] == ('repo', 'cat:files') and a.st['items'] > 0, at(a)); a.key(TAB)
+        a.home().goto('find:folders').key(ENTER).key(TAB)
+        ok('a list with nothing in the project stays, and says so', at(a) == ('repo', 'list:codex/folders', None) and says(a, EMPTY), a.text())
+        a.key(LEFT); ok('and Left leaves it', a.st['page'] == 'top'); a.key(TAB)
+        a.home().goto('find:codex').key(ENTER).key(TAB)
+        ok('what Codex loads elsewhere is not claimed for the project', at(a) == ('repo', 'list:codex/manual', None) and says(a, EMPTY), a.text()); a.key(TAB)
+
+        # AI Tools and what is below them
+        a.home().goto('cat:agents').key(ENTER).goto('agent:claude-code').key(ENTER).key(TAB)
+        ok('the page of a tool stays', at(a)[:2] == ('repo', 'agent:claude-code') and a.st['items'] > 0, at(a))
+        a.goto('memory:tool/').key(ENTER).key(TAB); ok('so does its Chat Memory', at(a)[:2] == ('global', 'memory:tool/claude-code'), at(a))
+
+        # searching everything
+        a.home().type('/manual').key(TAB)
+        ok('a search without matches in the project says so', a.st['scope'] == 'repo' and a.st['typing'] and a.st['items'] == 0 and 'Nothing matches "manual"' in a.text(), a.text())
+        a.key(TAB); ok('and has its matches back', a.st['items'] > 0 and a.st['filter'] == 'manual', a.text())
+        a.key(ENTER).goto('skill:').key(ENTER).key(TAB)
+        ok('a global item found by searching closes to the search', a.st['page'] == 'top' and a.st['filter'] == 'manual' and a.st['items'] == 0, a.text())
+        a.keys(LEFT, TAB); ok('and Left ends it', a.st['page'] == 'top' and not a.st['filter'])
+        ok('q exits 0', a.finish() == 0)
+        out.update(a.verdicts(tag))
+    with session(TMP) as a:  # a folder with nothing of its own: every page is empty
+        a.ready()
+        for c in sorted(CATEGORIES):
+            a.home().goto('cat:' + c).key(ENTER).key(TAB); whole = says(a, EMPTY); snapshot(a, 'scope-empty-' + c)
+            ok(f'{c}: an empty page stays and says why in full', at(a) == ('repo', 'cat:' + c, None) and whole and '…' not in '\n'.join(a.list_rows()), a.text())
+            a.key(SPACE); ok(f'{c}: Explain still works there', a.st['explain'] and a.st['page'] == 'cat:' + c and HEADINGS[0] in a.text(), a.text())
+            a.keys(SPACE, ENTER, DOWN, LEFT); ok(f'{c}: Left leaves it', at(a) == ('repo', 'top', 'cat:' + c), at(a)); a.key(TAB)
+        a.home().goto('cat:agents').key(ENTER).goto('agent:codex').key(ENTER).key(TAB)
+        ok('a tool without anything of the project stays and says so', at(a) == ('repo', 'agent:codex', None) and says(a, EMPTY), a.text()); snapshot(a, 'scope-empty-codex')
+        a.key(LEFT); ok('and Left leads to AI Tools', at(a) == ('repo', 'cat:agents', None), at(a))
+        ok('q exits 0', a.finish() == 0)
+        out.update(a.verdicts(tag + ', empty'))
+    ok('0 changes under HOME, including .git', fingerprint(home) == before)
+    return out, {}, {}
+
+
 def mock_walk(cols, rows):
     """Open every page that can be reached, and Explain on every row of every page."""
     tag = f'mock HOME {cols}x{rows}'
@@ -959,7 +1046,7 @@ def mock_walk(cols, rows):
                     raise RuntimeError(f'going back from below {page} landed on {a.st["page"]} {a.st["sel"]}, not {last}')
                 a.key(DOWN)
         visit()
-        a.key(TAB); all_pages, all_sels, pages, sels = pages, sels, set(), set()
+        a.key(TAB).home(); all_pages, all_sels, pages, sels = pages, sels, set(), set()
         visit(); repo_pages, repo_sels = set(pages), set(sels)
         for q in ('e', 'mcp'):  # nearly everything, in both scopes: Explain and open each result
             for _ in range(2):
@@ -1108,7 +1195,7 @@ def linked_skills(cols, rows):
             a.goto('skill:~/.agents/skills/auto-one').key(ENTER)
             ok(f'a skill {tool} loads says so', re.search(r'Claude Code, Codex: loads it|Codex, Claude Code: loads it', flat()), a.text())
             a.keys(ESC, ESC, ESC)
-        a.key(TAB).goto('cat:agents').key(ENTER).goto('agent:claude-code').key(ENTER)
+        a.home().key(TAB).goto('cat:agents').key(ENTER).goto('agent:claude-code').key(ENTER)
         ok('in a project, an answer from outside it confirms nothing', '1 linked (not confirmed)' in flat() and ' loaded' not in flat(), a.text())
         a.goto('list:claude-code/linked').key(ENTER)
         ok('in a project, only its own skills are listed', names() == ['app-skill'], a.text())
@@ -1143,13 +1230,16 @@ def linked_skills(cols, rows):
     write(settings, json.dumps({**json.loads(read(settings)), 'skillOverrides': {'auto-one': False}}))
     with session() as a:
         a.ready()
+        a.goto('find:codex').key(ENTER).key(TAB)
+        ok('Tab on what Codex loads does not claim a global skill linked into the project', a.st['page'] == 'list:codex/manual' and a.st['items'] == 0, a.text())
+        a.key(TAB).home()
         ok('a link inside one project does not hide that Claude Code misses the skill elsewhere', "Claude Code can't see 2 skills" in a.text(), a.text())
         a.goto('cat:agents').key(ENTER).goto('agent:claude-code')
         ok('links and settings of a project leave the global count alone', row() == '> Claude Code 6 linked', row())
         a.key(ENTER); ok('and the global number of skills turned off', '6 linked, 1 off (not confirmed)' in flat(), a.text())
         a.goto('list:claude-code/linked').key(ENTER).goto('skill:~/.agents/skills/auto-one').key(ENTER)
         ok('a skill only this project turns off is still linked globally', re.search(r'^    Claude Code +linked\b', a.text(), re.M), a.text())
-        a.key(TAB).goto('cat:agents').key(ENTER)
+        a.home().key(TAB).goto('cat:agents').key(ENTER)
         ok('in a project, tools without a link there are not listed', not re.search(r'^  (?:  |> )(?:pi|Antigravity)\b', a.text(), re.M), a.text())
         a.goto('agent:codex', UP); ok('in a project, Codex does not claim links from outside it', row() == '> Codex', row())
         a.goto('agent:opencode'); ok('in a project, opencode counts what it reads there', row() == '> opencode 3 linked', row())
@@ -1308,7 +1398,7 @@ def chat_memory(cols, rows):
         a.ready().goto('cat:memory').key(ENTER)
         ok('a tool that reads nothing is not under By tool', [i for i, _ in walk_rows() if i == 'memory:tool/antigravity'] == [], a.text())
         a.key(LEFT).goto('cat:agents').key(ENTER).goto('agent:antigravity').key(ENTER)
-        ok('its own page says none, and offers no empty list', re.search(r'Chat memory +none', a.text()) and 'breakdown' not in a.text(), a.text())
+        ok('its own page says none, and offers no empty list', re.search(r'Chat memory +none', a.text()) and 'breakdown' not in a.text() and 'Nothing here' not in a.text(), a.text())
         a.finish(); out.update(a.verdicts(f'{tag}, nothing read'))
     os.rename(os.path.join(tmp, 'GEMINI.md'), at('.gemini/GEMINI.md')); os.rename(os.path.join(tmp, 'skills'), at('.agents/skills'))
     ok('codex was not started', codex_calls() == calls)
@@ -1670,7 +1760,7 @@ def mcp_servers(cols, rows):
                 a.key(LEFT).key(DOWN)
             ok(f'{id_} leads to its file, its tool and the other places it is set up in, and nowhere else', got == below, got)
             a.key(LEFT)
-        a.key(TAB).goto('cat:mcp').key(ENTER); own = a.st['items']
+        a.home().key(TAB).goto('cat:mcp').key(ENTER); own = a.st['items']
         ok('This project shows only its own servers', own == 8 and 'Cursor' in a.text() and 'cursor-web' not in a.text(), (own, a.text()))
         code = a.finish()
         ok('q exits 0', code == 0)
@@ -2137,6 +2227,7 @@ SCENARIO_DOCS = {
     'real_upgrades': '80x24 and 160x45 (--size picks one): scope, search and work only on this Mac',
     'mock_upgrades': '80x24 and 160x45 (--size picks one): worktree, skill-use and source states in mock HOME',
     'linked_skills': '80x24 and 160x45 (--size picks one): linked vs loaded skills per tool',
+    'scope_toggle': '80x24 and 160x45 (--size picks one): Tab keeps the page, the selected item and the search; empty pages say so',
     'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
     'mcp_servers': '80x24 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
     'mcp_differs': '80x24 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
@@ -2217,6 +2308,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('scope_search', 'scope, search, work only on this Mac, tools per skill', [
             task(fn.__name__, fn, c, r, size=(c, r))
             for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in sizes
+        ]),
+        group('scope_toggle', 'Tab keeps the page', [
+            task('scope_toggle', scope_toggle, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('chat_memory', 'chat memory', [
             task('chat_memory', chat_memory, c, r, size=(c, r)) for c, r in sizes
