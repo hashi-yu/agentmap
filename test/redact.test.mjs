@@ -173,6 +173,46 @@ function hookCli() {
   return { root, run, cache, file: path.join(cache, 'snapshot.json') }
 }
 
+test('MCP targets hide path credentials in listings, previews and both sides of a diff', () => {
+  const { root, run, file } = hookCli()
+  run('diff')
+  const baseline = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const host = 'https://example.org'
+  baseline.state.mcp.old = `${host}/%67lpat-${secret()}/sse`
+  fs.writeFileSync(file, JSON.stringify(baseline))
+
+  const paths = ['mcp', 'sse', 'v1', 'api/v2/mcp', 'openai-compatible-endpoint-name', 'openai_compatible_endpoint_name', 'hello%20world']
+  const tokens = [
+    ...['github_pat_', 'glpat-', 'AIza', 'npm_', 'hf_', 'ghp_'].map(prefix => prefix + 'a'.repeat(20)),
+    'AKIA' + 'B'.repeat(16), 'aB3' + 'x'.repeat(21),
+    `eyJ${secret()}.${secret()}.${secret()}`, `%67lpat-${secret()}`, '%61B3' + 'x'.repeat(21),
+  ]
+  const mcpServers = {
+    slack: { url: `https://hooks.slack.com/services/T00000000/B00000000/${secret()}` },
+    login: { url: `https://user:${secret()}@example.org/mcp?other=${secret('aB3')}#${secret('aB3')}` },
+  }
+  paths.forEach((p, i) => { mcpServers['safe' + i] = { url: host + '/' + p } })
+  tokens.forEach((t, i) => { mcpServers['private' + i] = { url: `${host}/api/${t}/mcp` } })
+  const config = JSON.stringify({ mcpServers })
+  fs.writeFileSync(path.join(root, '.mcp.json'), config)
+  const rows = JSON.parse(run('mcp', '--json'))
+  const targets = Object.fromEntries(rows.map(r => [r.name, r.target]))
+  paths.forEach((p, i) => assert.equal(targets['safe' + i], host + '/' + p))
+  tokens.forEach((_, i) => assert.equal(targets['private' + i], `${host}/api/${REDACTED}/mcp`))
+  assert.ok(!targets.slack.includes('T00000000'))
+  assert.equal(targets.login, host + '/mcp?…')
+  for (const out of [run('mcp', '--all'), run('json'), preview('app/.mcp.json', config).text]) {
+    for (const token of tokens) assert.ok(!out.includes(token), token)
+    assert.ok(out.includes(paths[4]))
+  }
+  run('status')
+  const diff = JSON.parse(run('diff', '--json')).rows.filter(r => r.kind === 'mcp')
+  assert.ok(diff.some(r => r.before === `${host}/${REDACTED}/sse`))
+  assert.ok(diff.some(r => r.after === `${host}/api/${REDACTED}/mcp`))
+  run('diff', '--save')
+  assertClean(fs.readFileSync(file, 'utf8'), 'MCP snapshot')
+})
+
 test('CLI hook commands are redacted before truncation, including app rows and diff snapshots', () => {
   const { root, run, cache, file } = hookCli()
   const put = (file, ...commands) => {
