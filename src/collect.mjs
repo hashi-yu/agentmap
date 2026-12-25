@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { parseTomlSections, tomlBool, tomlGet } from './mcp.mjs'
 import { redactInline } from './redact.mjs'
 
 const HOME = os.homedir()
@@ -248,7 +249,23 @@ export function shippedIndex() {
   })
 }
 
-function skillIndex() {
+/** Match the last valid [[skills.config]] rule by skill name or exact SKILL.md path. */
+export function codexDisabled(sections) {
+  const fromTilde = p => p.startsWith('~') ? home(p.slice(1)) : p
+  const rules = sections.filter(s => s.name === 'skills.config').flatMap(({ lines }) => {
+    const file = tomlGet(lines, 'path'), name = String(tomlGet(lines, 'name') ?? '').trim(), enabled = tomlBool(lines, 'enabled')
+    if (enabled == null || !file === !name) return []
+    return [{ enabled, ...(name ? { name } : { path: realOf(path.resolve(home('.codex'), fromTilde(String(file)))) }) }]
+  })
+  return (name, dir) => {
+    if (!rules.length) return false
+    const file = realOf(path.join(dir, 'SKILL.md'))
+    return rules.findLast(r => (r.name ? r.name === name : r.path === file))?.enabled === false
+  }
+}
+
+function skillIndex(disabledRows) {
+  const disabled = disabledRows && codexDisabled(parseTomlSections(readText(home('.codex/config.toml'))))
   const lock = readJson(home('.agents/.skill-lock.json')).skills || {}
   const shipped = shippedIndex()
   const sourceOf = (name, real) => {
@@ -259,14 +276,19 @@ function skillIndex() {
     if (copy) return { kind: 'plugin-copy', ref: tilde(path.dirname(copy.path)), record: null }
     return isInStandardSkillDir(real) ? { kind: 'local', ref: null, record: null } : { kind: 'unknown', ref: null, record: null }
   }
-  const byRealPath = new Map()
+  const byRealPath = new Map(), ownNames = new Map()
   for (const dir of SKILL_DIRS) for (const name of list(home(dir))) {
     const p = home(dir, name)
     if (!exists(path.join(p, 'SKILL.md'))) continue
     const real = fs.realpathSync(p)
     if (!byRealPath.has(real)) {
-      const userOnly = frontmatter(path.join(real, 'SKILL.md'))['disable-model-invocation'] === 'true'
+      const fm = frontmatter(path.join(real, 'SKILL.md')), userOnly = fm['disable-model-invocation'] === 'true'
+      if (disabled) ownNames.set(real, fm.name || name)
       byRealPath.set(real, { name, path: tilde(real), source: sourceOf(name, real), created: day(fs.statSync(real).birthtimeMs), mode: userOnly ? 'user' : 'auto', links: [] })
+    }
+    if (disabled && (dir === '.agents/skills' || dir === '.codex/skills')) {
+      const row = byRealPath.get(real)
+      if (disabled(ownNames.get(real), real)) disabledRows.add(row)
     }
     if (fs.lstatSync(p).isSymbolicLink()) byRealPath.get(real).links.push(tilde(p))
   }
@@ -323,20 +345,41 @@ function askAgents() { // launches each agent once; costs tokens
   return answers
 }
 
-function codexNative() { // Codex can print its own prompt input, so no model call is needed
+const nativeFile = path.join(CACHE, 'codex-native.json')
+const probes = new Map()
+function probeCodex() {
   if (!onPath('codex')) return null
-  const text = run('codex', ['debug', 'prompt-input', 'x'], { cwd: os.tmpdir() }).replace(/\\n/g, '\n')
-  return {
-    roots: [...text.matchAll(/`(r\d+)` = `([^`]+)`/g)].map(m => m[2]),
-    skills: [...text.matchAll(/- ([A-Za-z0-9:_-]+): [^\n]*?\(file: r\d[^)]+\)/g)].map(m => m[1]),
+  const r = spawnSync('codex', ['debug', 'prompt-input', 'x'], {
+    cwd: os.tmpdir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 1 << 24,
+  })
+  const text = r.status === 0 && !r.error ? r.stdout.replace(/\\n/g, '\n') : ''
+  const skills = [...text.matchAll(/- ([A-Za-z0-9:_-]+): [^\n]*?\(file: r\d[^)]+\)/g)].map(m => m[1])
+  if (!skills.length) return { how: 'failed', reason: 'no parsable answer', skills: null }
+  try { fs.writeFileSync(nativeFile, JSON.stringify({ checkedAt: Date.now(), skills })) } catch { /* still usable in this process */ }
+  return { how: 'native', skills }
+}
+
+function codexNative(ask) {
+  if (ask) {
+    const key = JSON.stringify([os.homedir(), os.tmpdir(), process.env.CODEX_HOME, process.env.PATH])
+    if (!probes.has(key)) probes.set(key, probeCodex())
+    return probes.get(key)
   }
+  // Match the TUI's 24-hour cache, including older entries without checkedAt.
+  const stat = fs.statSync(nativeFile, { throwIfNoEntry: false })
+  if (stat && Date.now() - stat.mtimeMs <= 24 * 3600e3) {
+    const skills = readJson(nativeFile)?.skills
+    if (Array.isArray(skills) && skills.every(n => typeof n === 'string')) return { how: 'native', skills }
+  }
+  return null
 }
 
 // how: 'native' (read without a model) | 'asked' (the agent answered) | 'failed' | null (never asked)
 function agentsLoaded(ask) {
   const answers = ask ? askAgents() : readJson(path.join(CACHE, 'ask.json'))
   return AGENTS.map(agent => {
-    if (agent.id === 'codex') { const native = codexNative(); return native ? { ...agent, how: 'native', ...native } : { ...agent, how: null, skills: null } }
+    if (agent.id === 'codex') return { ...agent, how: null, skills: null, ...codexNative(ask) }
     const answer = answers[agent.name]
     if (!answer) return { ...agent, how: null, skills: null }
     if (Array.isArray(answer.skills)) return { ...agent, how: 'asked', at: answer.at, skills: answer.skills }
@@ -347,10 +390,17 @@ function agentsLoaded(ask) {
 const baseName = name => name.split(':').pop() // plugin skills are listed as plugin:skill
 
 export function collectSkills({ ask = false } = {}) {
-  const index = skillIndex(), agents = agentsLoaded(ask), counts = usage()
+  const agents = agentsLoaded(ask), codex = agents.find(a => a.id === 'codex')
+  const disabled = new Set(), index = skillIndex(codex.skills && disabled), counts = usage()
+  if (disabled.size) {
+    const on = new Set(index.filter(s => !disabled.has(s)).map(s => s.name))
+    const off = new Set([...disabled].map(s => s.name))
+    codex.skills = codex.skills.filter(n => on.has(baseName(n)) || !off.has(baseName(n)))
+  }
   const rows = index.map(s => {
     const loaded = {}
     for (const a of agents) loaded[a.id] = a.skills ? a.skills.map(baseName).includes(s.name) : null
+    if (disabled.has(s)) loaded.codex = false
     return { ...s, uses: counts[s.name] || 0, loaded }
   })
   const names = new Set(rows.map(r => r.name)), userOnly = new Set(rows.filter(r => r.mode === 'user').map(r => r.name))
