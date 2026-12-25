@@ -61,10 +61,10 @@ ${GROUPS.map(group => `${bold(group.title)}${group.note ? dim('  ' + group.note)
 
 ${bold('Options')}
 ${Object.entries({ ...LIST_FLAGS, ...GLOBAL_FLAGS }).map(flagLine).join('\n')}
-${flagLine(['apply', { help: 'clean, fix, backup: execute instead of previewing' }])}
 
-  With no filter, sort or limit a command prints a summary dashboard.
-  With any of them, or --all, it prints a table. --json prints data.
+  With no filter and no --all, --sort, --reverse or --limit, a command prints a summary dashboard.
+  With any of them, it prints a table. --json prints data.
+  --apply is not a global flag: it is accepted by clean, fix and backup only.
 
 ${bold('Examples')}
   mamemop                               browse it all interactively
@@ -91,7 +91,9 @@ ${bold('Usage')}
   if (cmd.notes) console.log('\n' + cmd.notes.map(line => '  ' + line).join('\n'))
   if (filters.length) console.log(`\n${bold('Filters')}\n${filters.map(flagLine).join('\n')}`)
   if (cmd.sorts) console.log(`\n${bold('Sort keys')}\n  ${Object.keys(cmd.sorts).join(', ')}${cmd.defaultSort ? dim(`   default: ${cmd.defaultSort}`) : ''}`)
-  console.log(`\n${bold('Options')}\n${[...own, ...Object.entries({ ...(cmd.filters ? LIST_FLAGS : {}), ...GLOBAL_FLAGS })].map(flagLine).join('\n')}`)
+  const options = [...own, ...Object.entries({ ...(cmd.filters ? LIST_FLAGS : {}), ...GLOBAL_FLAGS })]
+    .filter(([flag]) => !(cmd.hiddenOptions || []).includes(flag))
+  console.log(`\n${bold('Options')}\n${options.map(flagLine).join('\n')}`)
 }
 
 function main(argv) {
