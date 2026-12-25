@@ -3,6 +3,7 @@
 // clean and fix are list commands over a plan: the same rule, plus --apply to execute the selected rows.
 import path from 'node:path'
 import os from 'node:os'
+import { redactInline } from './redact.mjs'
 import { AGENTS, APP_STATES, LINK_DIR_AGENT, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
 import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
@@ -10,8 +11,17 @@ import { redactInline } from './redact.mjs'
 import { runTui } from './tui.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
+// Mask complete values before clipping or adding colour. Selection and mutations use the originals.
+const singleLine = text => redactInline(text).replace(/[\n\t]/g, ' ')
+function forOutput(value) {
+  if (typeof value === 'string') return singleLine(value)
+  if (Array.isArray(value)) return value.map(forOutput)
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, forOutput(item)]))
+  return value
+}
+
 export class CliError extends Error {}
-export const fail = message => { throw new CliError(message) }
+export const fail = message => { throw new CliError(singleLine(message)) }
 
 const agentId = value => (AGENTS.find(a => a.id === value || a.abbr.toLowerCase() === value) || fail(`unknown agent "${value}" (use ${AGENTS.map(a => a.abbr.toLowerCase()).join(', ')})`)).id
 const oneOf = values => value => values.includes(value) ? value : fail(`unknown value "${value}" (use ${values.join(', ')})`)
@@ -778,7 +788,7 @@ function applyPlan(name, rows, opts) {
   stat('failed', failed.length ? red(failed.length) : dim(0))
   if (failed.length) {
     heading('FAILED')
-    for (const r of failed) finding('bad', `${r.target}: ${r.error || 'unknown error'}`)
+    for (const r of forOutput(failed)) finding('bad', `${r.target}: ${r.error || 'unknown error'}`)
   }
   heading('ROLLBACK')
   if (!id) return note(rows.length ? 'nothing was changed, so no backup was written' : `nothing to ${name}: no changes, no backup`)
@@ -860,14 +870,15 @@ const exportGrid = rows => grid([
 ], rows)
 
 function backupRestore(opts) {
-  const id = opts.restore, apply = !!opts.apply
-  const result = guard(() => restoreBackup({ id, apply }))
+  const apply = !!opts.apply
+  const result = guard(() => restoreBackup({ id: opts.restore, apply }))
+  const id = singleLine(opts.restore)
   const rows = result.rows.map(r => ({ ...r, path: tilde(r.path) }))
   if (opts.json) return jsonOut({ applied: result.applied, id: result.id, backupDir: result.backupDir, rows })
   title('backup', `restore ${id} · ${plural(rows.length, 'path')}${apply ? '' : ' · nothing changed'}`, apply ? green('RESTORED') : DRY_RUN())
   heading(apply ? 'RESTORED' : 'RESTORE PREVIEW', apply ? 'each path is back to its state before the change' : 'what --apply would put back')
-  restoreGrid(rows)
-  if (apply) return footer(`done — ${plural(rows.length, 'path')} restored from ${tilde(result.backupDir)}`)
+  restoreGrid(forOutput(rows))
+  if (apply) return footer(`done — ${plural(rows.length, 'path')} restored from ${singleLine(tilde(result.backupDir))}`)
   heading('SAFETY')
   note('restore overwrites the current state of these paths and does not take a new backup')
   console.log(`\n  ${yellow('dry-run')} — nothing changed · run mamemop backup --restore ${id} --apply to execute`)
@@ -878,7 +889,7 @@ function backupExport(opts) {
   if (opts.json) return jsonOut(result)
   title('backup', `${plural(result.rows.length, 'file')} written`, green('EXPORTED'))
   heading('EXPORTED', 'secrets redacted, credential files excluded')
-  exportGrid(result.rows)
+  exportGrid(forOutput(result.rows))
   heading('SAVED TO')
   field('path', tilde(result.backupDir))
   field('id', result.id)
@@ -886,7 +897,7 @@ function backupExport(opts) {
 }
 
 function backupOverview(opts) {
-  const backups = guard(() => listBackups()), preview = guard(() => createExportBackup())
+  const backups = forOutput(guard(() => listBackups())), preview = guard(() => createExportBackup())
   if (opts.json) return jsonOut({ backupRoot: BACKUP_ROOT, backups, exportPreview: preview.rows })
   title('backup', `${backups.length} saved · export preview`)
   heading('SAVED BACKUPS', tilde(BACKUP_ROOT))
@@ -900,7 +911,7 @@ function backupOverview(opts) {
     { head: 'SIZE', get: r => human(r.size), right: true },
   ], backups)
   heading('EXPORT PREVIEW', 'what mamemop backup --apply will save')
-  exportGrid(preview.rows)
+  exportGrid(forOutput(preview.rows))
   note(`${human(preview.rows.reduce((sum, r) => sum + r.bytes, 0))} in ${plural(preview.rows.length, 'file')} · secrets are redacted: env values and MCP env/header values become <REDACTED>`)
   note('credential files are excluded: no auth, token or keychain file is ever copied')
   const rollbacks = backups.filter(r => r.kind === 'rollback')
@@ -926,7 +937,7 @@ export const LIST_FLAGS = {
   reverse: { help: 'reverse the order' },
   limit: { arg: '<n>', help: 'keep the first n rows' },
 }
-const jsonOut = value => console.log(JSON.stringify(value, null, 1))
+const jsonOut = value => console.log(JSON.stringify(forOutput(value), null, 1))
 
 // Checks every filter, sort and limit value before anything is collected, then returns the row selector.
 function selector(spec, opts) {
@@ -955,13 +966,13 @@ function runList(name, spec, opts) {
   if (spec.apply && opts.apply) return spec.apply(rows, opts)
   if (opts.json) return jsonOut(spec.json ? spec.json(data, rows, tableMode) : rows)
   if (!tableMode) {
-    spec.dashboard(data)
+    spec.dashboard(forOutput(data))
     const filters = Object.entries(spec.filters).map(([flag, f]) => `--${flag}${f.arg ? ' ' + f.arg : ''}`).join(' ')
     footer(`table: --all   sort: --sort ${Object.keys(spec.sorts).join('|')}   help: mamemop ${name} --help`)
     console.log(dim(`  filter: ${filters}`))
     return spec.hint ? console.log('  ' + spec.hint()) : undefined
   }
-  table(spec.columns, rows)
+  table(spec.columns, forOutput(rows))
   if (spec.legend && rows.length && process.stdout.isTTY) console.log('\n' + spec.legend())
   if (spec.tableNote) console.log('\n' + spec.tableNote())
 }
@@ -969,8 +980,19 @@ function runList(name, spec, opts) {
 const list = (name, spec) => ({ ...spec, run: (args, opts) => runList(name, spec, opts) })
 
 // `json` keeps the original six keys untouched and adds the newer inventories next to them.
+function inventoryWithMaskedUsage() {
+  const data = collectAll()
+  // Usage is keyed by skill name. Combine counts when masked names coincide.
+  const usage = Object.create(null)
+  for (const [name, count] of Object.entries(data.usage)) {
+    const key = singleLine(name)
+    usage[key] = (usage[key] || 0) + count
+  }
+  return { ...data, usage }
+}
+
 const everything = () => ({
-  ...collectAll(),
+  ...inventoryWithMaskedUsage(),
   here: collectHere(),
   worktrees: collectWorktrees(),
   plugins: collectPlugins(),
@@ -1002,7 +1024,7 @@ export const COMMANDS = {
     run([name], opts) {
       const { row, similar } = collectSkill(name)
       if (!row) fail(`no skill named "${name}"${similar.length ? ` (similar: ${similar.join(', ')})` : ''}`)
-      opts.json ? jsonOut(row) : skillView(row)
+      opts.json ? jsonOut(row) : skillView(forOutput(row))
     },
   },
   hooks: list('hooks', hooks),

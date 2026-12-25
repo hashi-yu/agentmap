@@ -976,3 +976,53 @@ test('export skips credential links and refuses to write a partial preview', () 
     assert.ok(!fs.existsSync(h.at('.mamemop-backups')))
   } finally { h.end() }
 })
+
+test('CLI and JSON mask names before clipping and keep real paths for apply and restore', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(home, 'paths-')))
+  const cwd = path.join(root, 'repo-' + secret('ghp_'))
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const env = { HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const run = (...args) => {
+    const out = execFileSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf8' })
+    assertClean(out, args[0])
+    assert.doesNotMatch(out, /\t|\nINJECT/)
+    return out
+  }
+  const put = (file, text = '') => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, text)
+  }
+  const skills = path.join(root, '.claude', 'skills')
+  const project = path.join(cwd, '.claude')
+  const controls = '\x1b[31m\x07\x9b\r\t\nINJECT'
+  const name = 'demo-' + secret('ghp_') + controls
+  const link = path.join(skills, 'broken-' + secret('ghp_') + controls)
+  const target = path.join(root, 'missing-' + secret('ghp_'))
+  put(path.join(project, 'file-' + secret('ghp_') + controls))
+  put(path.join(project, 'skills', 'local-' + secret('ghp_') + controls, 'SKILL.md'))
+  put(path.join(root, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { ['demo@market-' + secret('ghp_')]: true } }))
+  put(path.join(root, '.codex', 'config.toml'), `[projects."${root}/dead-${secret('ghp_')}"]\n`)
+  put(path.join(root, 'mamemop-cache', 'usage.json'), JSON.stringify({ [secret('ghp_')]: 1, [secret('ghp_')]: 2 }))
+  execFileSync('git', ['init', '-q', '-b', 'topic/' + secret('ghp_')], { cwd, env })
+  run('diff', '--save')
+  put(path.join(skills, name, 'SKILL.md'), '---\nname: demo\n---\n')
+  put(path.join(skills, 'ordinary skill', 'SKILL.md'))
+  fs.symlinkSync(target, link)
+
+  for (const command of ['skills', 'unused', 'here', 'audit', 'clean', 'plugins', 'worktrees', 'diff']) {
+    assert.match(run(command, '--all'), /<REDACTED>/)
+    assert.match(run(command, '--json'), /<REDACTED>/)
+  }
+  for (const command of ['status', 'clean', 'here']) assert.match(run(command), /<REDACTED>/)
+  assert.match(run('skills', '--grep', 'ghp_'), /demo-<REDACTED>/)
+  assert.match(run('skill', name), /demo-<REDACTED>/)
+  const data = JSON.parse(run('json'))
+  assert.equal(data.usage[REDACTED], 3)
+  assert.ok(data.skills.some(row => row.path === '~/' + path.join('.claude', 'skills', 'ordinary skill')))
+  assert.ok(data.worktrees.rows.some(row => row.branch === 'topic/' + REDACTED))
+  assert.ok(data.unused.rows.some(row => row.name === '~/dead-' + REDACTED))
+  const result = JSON.parse(run('clean', '--kind', 'broken-symlink', '--apply', '--json'))
+  assert.throws(() => fs.lstatSync(link), { code: 'ENOENT' })
+  run('backup', '--restore', result.backupId, '--apply')
+  assert.equal(fs.readlinkSync(link), target)
+})
