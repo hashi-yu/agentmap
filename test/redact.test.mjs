@@ -173,6 +173,17 @@ function isolatedCli() {
   return { root, run, cache, file: path.join(cache, 'snapshot.json') }
 }
 
+test('MCP query and fragment secrets include the tail after a token-shaped prefix', () => {
+  const value = 'glpat-' + 'a'.repeat(20) + '/TAILcanary'
+  for (const suffix of ['?token=', '?v=1#token=', '?token=VALUE#access_token=', '?v=1&sig=']) {
+    const url = 'https://h/mcp' + suffix.replace('VALUE', value) + value
+    const expected = 'https://h/mcp' + suffix.replace('VALUE', REDACTED) + REDACTED
+    const config = JSON.stringify({ mcpServers: { demo: { url } } })
+    const shown = JSON.parse(preview('app/.mcp.json', config).text).mcpServers.demo.url
+    assert.deepEqual([redactInline(url), shown], [expected, expected])
+  }
+})
+
 test('MCP targets hide path credentials in listings, previews and both sides of a diff', () => {
   const { root, run, file } = isolatedCli()
   run('diff')
@@ -188,6 +199,7 @@ test('MCP targets hide path credentials in listings, previews and both sides of 
     `eyJ${secret()}.${secret()}.${secret()}`, `%67lpat-${secret()}`, '%61B3' + 'x'.repeat(21), 'route%2FaB3' + 'x'.repeat(21),
   ]
   const mcpServers = {
+    embedded: { command: `node proxy wss://example.org/team's/%67lpat-${secret()}/mcp` },
     slack: { url: `https://hooks.slack.com/services/T00000000/B00000000/${secret()}` },
     login: { url: `https://user:${secret()}@example.org/mcp?other=${secret('aB3')}#${secret('aB3')}` },
   }
@@ -199,6 +211,7 @@ test('MCP targets hide path credentials in listings, previews and both sides of 
   const targets = Object.fromEntries(rows.map(r => [r.name, r.target]))
   paths.forEach((p, i) => assert.equal(targets['safe' + i], host + '/' + p))
   tokens.forEach((_, i) => assert.equal(targets['private' + i], `${host}/api/${REDACTED}/mcp`))
+  assert.equal(targets.embedded, `node proxy wss://example.org/team's/${REDACTED}/mcp`)
   assert.ok(!targets.slack.includes('T00000000'))
   assert.equal(targets.login, host + '/mcp?…')
   for (const out of [run('mcp', '--all'), run('json'), preview('app/.mcp.json', config).text]) {
