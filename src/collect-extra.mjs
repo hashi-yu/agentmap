@@ -44,10 +44,17 @@ function git(args, { timeout = 3000 } = {}) {
   if (r.error || r.status !== 0) return { ok: false, stdout: '' }
   return { ok: true, stdout: r.stdout || '' }
 }
-function projectRoot(cwd) {
-  const abs = path.resolve(cwd)
+const projectRootCache = new Map()
+export function clearProjectRootCache() {
+  projectRootCache.clear()
+}
+export function projectRoot(cwd) {
+  const abs = path.resolve(cwd || process.cwd())
+  if (projectRootCache.has(abs)) return { abs, repoRoot: projectRootCache.get(abs) }
   const r = git(['-C', abs, 'rev-parse', '--show-toplevel'], { timeout: 2000 })
-  return { abs, repoRoot: r.ok && r.stdout.trim() ? r.stdout.trim() : null }
+  const repoRoot = r.ok && r.stdout.trim() ? r.stdout.trim() : null
+  projectRootCache.set(abs, repoRoot)
+  return { abs, repoRoot }
 }
 
 // Shared conventions from collect.mjs (SKILL_DIRS is not exported there).
