@@ -613,6 +613,38 @@ more = [
   } finally { h.end() }
 })
 
+for (const args of [[], ['--apply'], ['--json'], ['--apply', '--json']]) {
+  test(`backup ${args.join(' ')} skips invalid Claude settings without leaking secrets`, () => {
+    const h = changeHome('invalid-settings')
+    try {
+      const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+      const apply = args.includes('--apply')
+      const invalid = args.includes('--json') ? `{"env":{"OTHER":${secret('ghp_')}}}` : `{"env":{"OTHER":"${secret()}",}}`
+      h.put('.claude/settings.json', invalid)
+      const { status, stdout, stderr } = spawnSync(process.execPath, [cli, 'backup', ...args], {
+        cwd: h.homeDir, env: { HOME: h.homeDir, TMPDIR: h.homeDir }, encoding: 'utf8',
+      })
+      assertClean(stdout + stderr, 'backup output')
+      assert.equal(status, 0)
+      assert.match(stderr, /skipped ~\/\.claude\/settings\.json.*invalid JSON.*secret/i)
+      assert.doesNotMatch(stdout, /\.claude\/settings\.json/)
+      assert.match(stdout, /\.codex\/config\.toml/)
+      if (args.includes('--json')) JSON.parse(stdout)
+      const root = h.at('.mamemop-backups')
+      assert.equal(fs.existsSync(root), apply)
+      if (!apply) return
+      const dir = path.join(root, fs.readdirSync(root)[0])
+      assert.ok(!fs.existsSync(path.join(dir, 'files', 'claude-settings.json')))
+      assert.doesNotMatch(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'), /\.claude\/settings\.json/)
+      assert.match(fs.readFileSync(path.join(dir, 'files', 'codex-config.toml'), 'utf8'), /model = "gpt"/)
+      for (const rel of fs.readdirSync(root, { recursive: true })) {
+        const file = path.join(root, rel)
+        if (fs.statSync(file).isFile()) assertClean(fs.readFileSync(file, 'utf8'), rel)
+      }
+    } finally { h.end() }
+  })
+}
+
 test('backup --apply scrubs every export while rollback restores the original bytes', () => {
   const h = changeHome('export')
   try {
