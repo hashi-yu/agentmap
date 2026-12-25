@@ -12,8 +12,8 @@
 <rect x="143.4" y="116" width="389" height="22" rx="3" fill="#e6edf3"/>
 <text x="33.2" y="132" textLength="9.6" fill="#56d4dd" class="b">&gt;</text>
 <text x="52.4" y="132" textLength="76.8" fill="#ff7b72" class="b">SECURITY</text>
-<text x="148.4" y="132" textLength="326.4" fill="#12171f">Plaintext API key in settings.json</text>
-<text x="599.6" y="132" textLength="326.4" fill="#e6edf3" class="b">Plaintext API key in settings.json</text>
+<text x="148.4" y="132" textLength="374.4" fill="#12171f">DEMO_API_KEY is plaintext in settings.…</text>
+<text x="599.6" y="132" textLength="403.2" fill="#e6edf3" class="b">DEMO_API_KEY is plaintext in settings.json</text>
 <text x="52.4" y="176" textLength="48" fill="#e3b341">WASTE</text>
 <text x="148.4" y="176" textLength="307.2" fill="#e6edf3">Codex loads 3 manual-only skills</text>
 <text x="599.6" y="176" textLength="144" fill="#e6edf3" class="b">What this means</text>
