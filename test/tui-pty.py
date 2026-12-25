@@ -66,12 +66,12 @@ def cp_width(ch, amb):
 
 
 class Screen:
-    """Cell-accurate VT100 subset: CUP, EL, ED, SGR (ignored), DEC private modes. A cell is [text, width 2|1|0, frame]."""
+    """Cell-accurate VT100 subset: CUP, EL, ED, SGR (only its background), DEC private modes. A cell is [text, width 2|1|0, frame, background]."""
 
     def __init__(self, rows, cols, amb, modern):
         self.amb, self.modern = amb, modern
         self.overflow = self.split = self.frames = self.fid = self.st = 0
-        self.par, self.zwj = '', False
+        self.par, self.zwj, self.bg = '', False, None
         self.resize(rows, cols)
 
     def resize(self, rows, cols):
@@ -103,7 +103,7 @@ class Screen:
             return
         self._kill(r, c + 1, c + 1, c + 2)
         self.g[r][c][1] = 2
-        self.g[r][c + 1] = ['', 0, self.fid]
+        self.g[r][c + 1] = ['', 0, self.fid, self.bg]
         self.c += 1
 
     def put(self, ch):
@@ -131,9 +131,9 @@ class Screen:
             self.overflow += 1  # autowrap is off, so the character would be clipped
             return
         self.erase(self.r, self.c, self.c + w)
-        self.g[self.r][self.c] = [ch, w, self.fid]
+        self.g[self.r][self.c] = [ch, w, self.fid, self.bg]
         if w == 2:
-            self.g[self.r][self.c + 1] = ['', 0, self.fid]
+            self.g[self.r][self.c + 1] = ['', 0, self.fid, self.bg]
         self.last = (self.r, self.c)
         self.c += w
 
@@ -146,6 +146,17 @@ class Screen:
                 self.frames += fin == 'l'
             return
         ps = [int(x) if x.isdigit() else 0 for x in par.split(';')] if par else [0]
+        if fin == 'm':
+            while ps:
+                p = ps.pop(0)
+                if p in (38, 48):
+                    n = ps[:5 if ps[:1] == [2] else 2][1:]; del ps[:len(n) + 1]
+                    self.bg = n if p == 48 else self.bg
+                elif 40 <= p <= 47 or 100 <= p <= 107:
+                    self.bg = [p]
+                elif p in (0, 49):
+                    self.bg = None
+            return
         if fin == 'H':
             self.r, self.c = min(max(ps[0], 1), self.rows) - 1, min(max(ps[1] if len(ps) > 1 else 1, 1), self.cols) - 1
             self.last, self.zwj = None, False
@@ -356,6 +367,12 @@ class App:
     def text(self):
         return '\n'.join(self.unmarked(''.join(self.cells(r)).rstrip()) for r in range(self.st['rows']))
 
+    def bean(self):
+        """The rows with the bean and its mop: half blocks or colours behind the text, or the drawing made of letters."""
+        drawn = [r for r in range(self.st['rows']) if any(c and (c[3] or c[0] in tuple('▀▄█')) for c in self.P.g[r])]
+        top = next((r for r in range(self.st['rows']) if '.------.' in self.P.row_text(r)), None)
+        return drawn or ([] if top is None else [top, top + 1, top + 2])
+
     def goto_first(self):
         while self.st['index'] > 0:
             self.key(PGUP)
@@ -398,6 +415,11 @@ class App:
                     after = [c for c in range(b + sc.amb, min(f['x'] + f['w'] + 1, st['cols'])) if at(r, c).strip()]
                     if at(r, a) + at(r, b) != want or after:
                         self.flag('frames', sc.row_text(r))
+        BEAN_W, BEAN_H = 18, 8  # the only place where anything but the terminal's own background may show
+        for sc in self.scr.values():
+            stray = [(r, c) for r, cells in enumerate(sc.g) for c, x in enumerate(cells) if x and x[3] and not (st['stacked'] and 2 <= c < 2 + BEAN_W and st['bodyTop'] <= r < st['bodyTop'] + BEAN_H)]
+            if stray:
+                self.flag('background only behind the bean', stray[:5])
         if st['cols'] >= 60:
             if st['page'] == 'top' and not st['typing'] and ('Tab all Mac' if st['scope'] == 'repo' else 'Tab this ') not in foot:
                 self.flag('footer', 'no Tab hint on the top screen: ' + foot)
@@ -470,7 +492,7 @@ class App:
     def verdicts(self, tag):
         """What must be true of the whole session, once it is over."""
         out = {f'{tag}: 0 overflows and 0 split characters in 3 width models ({self.P.frames} frames)': not any(s.overflow + s.split for s in self.scr.values())}
-        for rule in ('frames', 'footer', 'list above, view below', 'heading alone on the last row', 'one blank row after Explain'):
+        for rule in ('frames', 'footer', 'background only behind the bean', 'list above, view below', 'heading alone on the last row', 'one blank row after Explain'):
             b = self.bad.get(rule, [])
             out[f'{tag}: rule "{rule}" holds on every screen{"  " + str(b[:3]) if b else ""}'] = not b
         hits = leaked(self.secrets, self.raw)
@@ -527,8 +549,8 @@ def real_scenario(cols, rows):
         a.key(BKSP)
         ok('Left and Backspace retrace every step to the same item', back and a.st['page'] == 'top' and a.st['sel'].startswith('find:codex'))
         before = a.text()
-        a.type('jkhlgGbv123?')
-        ok('vim, layout and "?" keys do nothing', a.text() == before)
+        a.type('jkhlgGbv123')
+        ok('vim and layout keys do nothing', a.text() == before)
 
         # PageUp and PageDown on a long list
         a.goto('cat:skills').key(ENTER)
@@ -1008,7 +1030,6 @@ def shell(cols, rows):
     before, app = fingerprint(home), os.path.join(home, 'projects/app')
     clean = os.path.join(TMP, f'clean-home-{cols}-{rows}'); os.makedirs(clean, exist_ok=True)
     utf, ansi, plain = {'LC_ALL': 'en_US.UTF-8'}, {'LC_ALL': 'C'}, {'NO_COLOR': '1', 'LC_ALL': 'en_US.UTF-8'}
-    BEAN = {True: '▗▟', False: '.------.'}
     for name, env, told in (('width unknown', utf, None), ('one cell', utf, 1), ('two cells', utf, 2), ('NO_COLOR', plain, 1), ('outside UTF-8', ansi, None)):
         t_, solid = f'{name}: ', '-' if env is ansi else '─' if told == 1 else '╌'
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
@@ -1016,7 +1037,7 @@ def shell(cols, rows):
             head = a.P.row_text(0)
             ok(t_ + 'the header has the brand, the numbers and the scope', re.match(r'  mamemop +4 keys(?: · |, )\d+ to check(?: · |, )5 tools +This Mac$', re.sub('·  +', '· ', head)), head)
             ok(t_ + 'the first frame is titled, and gives its room to the list', 'Worth a sweep' in a.P.row_text(a.st['bodyTop'] - 1), t)
-            ok(t_ + 'the bean says what it found, inside that frame and beside the rows', BEAN[name not in ('NO_COLOR', 'outside UTF-8')] in t.split('Overview')[0] and '4 keys sitting out' in t.split('Overview')[0], t)
+            ok(t_ + 'the bean says what it found, inside that frame and beside the rows', len(a.bean()) == (3 if name in ('NO_COLOR', 'outside UTF-8') else 8) and all(a.st['frames'][0]['y'] < r < a.st['frames'][1]['y'] - 1 for r in a.bean()) and '4 keys sitting out' in t.split('Overview')[0], t)
             lines = [a.P.row_text(r) for r in (1, rows - 2)] if rows >= 30 else []
             ok(t_ + 'lines run from edge to edge under the header and over the footer', all(l == solid * cols for l in lines), lines)
             a.goto('cat:skills').key(ENTER); t = a.text()
@@ -1027,7 +1048,7 @@ def shell(cols, rows):
             a.home().key(TAB).goto('cat:memory').key(ENTER); a.home(); a.key(TAB)
             code, raw = a.finish(), bytes(a.raw)
             ok(t_ + 'q exits 0', code == 0)
-            ok(t_ + 'no background colour', not re.search(rb'\x1b\[(?:[0-9;]*;)?4[0-8](?:;[0-9;]*)?m', raw))
+            ok(t_ + 'the bean has its own colours, and none when they are not allowed', (b'48;5;113' in raw) == (name not in ('NO_COLOR', 'outside UTF-8')), raw[:300])
             ok(t_ + 'colour only when allowed', bool(COLOR_SGR.search(raw)) == ('NO_COLOR' not in env))
             ok(t_ + 'the brand is green and plain', ('NO_COLOR' in env) != (b'\x1b[1m\x1b[38;5;113mmame\x1b[39mmop' in raw))
             ok(t_ + 'what is only linked is never green', not re.search(rb'38;5;113m[^\x1b]*linked', raw))
@@ -1036,7 +1057,7 @@ def shell(cols, rows):
             out.update(a.verdicts(f'{tag}, {name}'))
     with App(cols, rows, home=clean, tmpdir=os.path.join(TMP, f'clean-tmp-{cols}-{rows}'), secrets={}, env=utf, cwd=clean) as a:
         a.ready(); t = a.text(); snapshot(a, 'shell-tidy')
-        ok('with nothing to do the bean is happy', 'All tidy on this Mac.' in t and 'Housekeeping' in t and 'Worth a sweep' not in t and 'to check' not in a.P.row_text(0) and '^  ^' in t, t)
+        ok('with nothing to do the bean is happy', 'All tidy on this Mac.' in t and 'Housekeeping' in t and 'Worth a sweep' not in t and 'to check' not in a.P.row_text(0) and len(a.bean()) == 8, t)
         a.finish(); out.update(a.verdicts(tag + ', tidy'))
     ok('0 changes under HOME, including .git', fingerprint(home) == before)
     return out, {}, {}
@@ -1056,12 +1077,11 @@ def list_design(cols, rows):
     ASCII = dict(zip('●▲△◇○·!', '*^-~o.!'))
     for name, env, told in (('one cell', utf, 1), ('two cells', utf, 2), ('NO_COLOR', {**utf, 'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
         t_, dot = f'{name}: ', (lambda d: ASCII[d]) if env.get('LC_ALL') == 'C' else (lambda d: d)
-        bean = '▗▟' if name in ('one cell', 'two cells') else '.------.'
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
             a.ready(); t = a.text(); snapshot(a, 'design-top-' + name.replace(' ', '-'))
             boxes = a.st['frames']; title = lambda f: a.P.row_text(f['y'])[f['x']:f['x'] + f['w']]
             ok(t_ + 'the first screen is what is worth a sweep, then the overview' + (' and the selected row' if wide else ''), a.st['stacked'] and ' Worth a sweep ' in title(boxes[0]) and boxes[0]['w'] == cols and ' Overview ' in title(boxes[1]) and boxes[1]['y'] == boxes[0]['y'] + boxes[0]['h'], t)
-            at = [r for r in range(rows) if bean in a.P.row_text(r)]
+            at = a.bean()
             ok(t_ + 'the bean is inside the first frame', at and all(boxes[0]['y'] < r < boxes[0]['y'] + boxes[0]['h'] - 1 for r in at), t)
             shown = [l for l in a.list_rows() if re.match(r'  [ >] (AI Tools|Chat Memory|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files) ', l)]
             ok(t_ + 'all 9 categories are in view, without a filter for tools', len(shown) == 9 and not re.search(r'All +Claude Code +Codex', t), shown)
@@ -1086,7 +1106,7 @@ def list_design(cols, rows):
                     if not m or m[1] not in [dot(d) for d in ASCII] or cp_width(m[1], a.P.amb) + len(m[2]) != (3 if name == 'two cells' else 2):
                         bad.append(row)
                     got[last] = (m[1], re.sub(r'\s+', ' ', m[3])) if m else ('', row)
-                    if bean in a.text():
+                    if a.bean():
                         bad.append('bean')
                     a.key(DOWN)
                 pages[c] = bad; rows_of[c] = got
@@ -1283,7 +1303,7 @@ def mock_upgrades(cols, rows):
             a.goto(f'skill:~/.agents/skills/{n}').key(ENTER)
             t = re.sub(r'\s+', ' ', a.text())
             left = re.sub(r'\s+', ' ', ' '.join(a.list_rows()))  # the list of tools can wrap
-            ok(f'skill "{n}" says {rx.split(": ")[1]}', re.search(rx, left) and 'All projects (global)' in t, a.text())
+            ok(f'skill "{n}" says {rx.split(": ")[1]}', re.search(rx, left) and 'Scope' not in t, a.text())
             a.key(ESC)
         for n, want in (('.agents/skills/demo', 'skills command ('), ('.agents/skills/auto-one', 'added directly'), ('tools/pack/skills/from-package', 'package (@acme/pack@1.2.0)'), ('tools/checkout/skills/from-git', 'Git (https://github.com/acme/checkout.git)'), ('tools/loose/from-nowhere', 'unknown')):
             a.goto('skill:~/' + n).key(ENTER)
@@ -1801,6 +1821,128 @@ def changes(cols, rows):
     return out, {}, {}
 
 
+def inspector(cols, rows):
+    """What stands beside or below a list about any kind of item: the same parts in the same order, built from redacted text."""
+    tag, out = f'inspector {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:1200]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-inspector-{cols}-{rows}'))
+    at, wide = lambda rel: os.path.join(home, rel), cols >= 110
+
+    def c(label):
+        secrets['inspector ' + label] = hashlib.sha256(('inspector ' + label).encode()).hexdigest()[:32]
+        return secrets['inspector ' + label]
+    write(at('.claude/start-hook.sh'), f'#!/bin/sh\n# Says hello. password: {c("script remark")}\n\nexport API_KEY={c("script export")}\nsay_hello() {{\n  curl -H "Authorization: Bearer {c("script header")}" https://me:{c("script login")}@example.com\n}}\nlater() {{\n  run --token {c("script flag")}\n}}\nsay_hello\n')
+    write(at('.codex/plain.sh'), f'#!/bin/sh\nexport PLAIN_TOKEN={c("plain export")}\necho ready\n')
+    write(at('.pi/agent/extensions/tidy.ts'), f'// Keeps notes tidy.\nconst apiKey: string = "{c("extension literal")}"\nexport default function tidyNotes(pi) {{}}\n')
+    write(at('.agents/skills/guide/SKILL.md'), f'---\nname: guide\ndescription: Helps with guides.\n---\n# Guide title\n\n## api_key={c("skill heading")}\n\npassword: {c("skill body")}\n')
+    write(at('projects/app/opencode.jsonc'), f'// token: {c("jsonc comment")}\n{{ "theme": "dark", "mcp": {{ "own": {{ "type": "remote", "url": "https://x:{c("jsonc url")}@example.com" }} }} }}\n')
+    long_ = '\n'.join(f'[projects."/no/such/{i}"]\ntrust_level = "trusted"' for i in range(300))
+    write(at('.codex/config.toml'), read(at('.codex/config.toml')) + long_ + f'\n[late]\nlate_token = "{c("late toml")}"\n')
+    before, app = fingerprint(home), at('projects/app')
+    RULE = '[\u2500\u254c-]{3,}'
+    want = {  # row: (what it says first, its facts, what is in it, its path)
+        ('skills', 'skill:~/.agents/skills/guide'): (r"Claude Code can't see it Codex|. Claude Code can't see it", ['Starts when you ask or the AI decides', 'Where it works'], ('In this file', r'5 Guide title 2 lines', r'7 api_key=<REDACTED> 4 lines'), '~/.agents/skills/guide'),
+        ('mcp', 'mcp:~/.claude.json#home-tool'): (r'On, differs elsewhere Claude\b', ['Connects to run', 'Setting names HOME_TOOL_KEY, PLAIN'], ('Set up in', r'Claude Code \.claude\.json, all projects', r'Claude Code \.mcp\.json, this project', 'different program, arguments, settings, status'), '~/.claude.json'),
+        ('mcp', 'mcp:~/.codex/config.toml#remote'): (r'On Codex\b', ['Connects to https://<REDACTED>@mcp.example.com'], ('Set up in', r'Codex config\.toml, all projects'), '~/.codex/config.toml'),
+        ('files', 'file:~/.claude/settings.json'): (r'Exposed key Claude\b', [r'Length 75 lines, 15 values hidden'], ('Sections inside', r'7 env 3 entries', r'hooks 4 entries', r'Single settings: model, apiKeyHelper'), '~/.claude/settings.json'),
+        ('files', 'file:~/.codex/config.toml'): (r'Settings Codex\b', ['values hidden'], ('Sections inside', r'mcp_servers 2 entries', r'projects 302 entries', r'late 1 entry', r'Single settings: model, api_token'), '~/.codex/config.toml'),
+        ('files', 'file:~/projects/app/.codex/config.toml'): (r'Settings Codex\b', ['Scope This project (app)'], ('Sections inside', r'1 mcp_servers 1 entry'), '~/projects/app/.codex/config.toml'),
+        ('mcp', 'mcp:~/projects/app/opencode.jsonc#own'): (r'On opencode\b', ['Connects to https://<REDACTED>@example.com', 'Scope This project (app)'], ('Set up in', r'opencode opencode\.jsonc, this project'), '~/projects/app/opencode.jsonc'),
+        ('hooks', 'hook:claude-code:SessionStart'): (r'On Claude\b', ['Runs when a chat starts', 'Script ~/.claude/start-hook.sh'], ('In this file', r'Says hello\. password: <REDACTED>', r'5 say_hello 3 lines', r'8 later 5 lines'), '~/.claude/settings.json'),
+        ('hooks', 'hook:codex:script:plain.sh'): (r'Not used Codex\b', ['Runs no setting uses it'], ('In this file', r'2 export PLAIN_TOKEN=<REDACTED>', r'3 echo ready'), '~/.codex/plain.sh'),
+        ('plugins', 'plugin:pi:tidy.ts'): (r'On pi\b', [], ('In this file', r'Keeps notes tidy\.', r'3 tidyNotes 2 lines'), '~/.pi/agent/extensions/tidy.ts'),
+        ('plugins', 'plugin:claude-code:offplugin'): (r'Off Claude\b', ['Source market'], (), '~/.claude/settings.json'),
+        ('agents', 'agent:codex'): (r'Loads 3 manual-only skills', ['Skills 4 loaded, 3 of them manual-only', 'Chat memory'], ('Set up in', r'~/\.codex/config\.toml', 'Biggest first'), None),
+        ('memory', 'memory:tool/codex'): (r'(?:Confirmed|Some of it may not load)', ['Chat memory', 'Instructions'], ('Biggest first', r'~/\.codex/AGENTS\.md \d+ bytes'), None),
+    }
+    flat = lambda t: re.sub(r'\s+', ' ', t)
+    for name, env, told in (('one cell', None, 1), ('two cells', None, 2), ('NO_COLOR', {'NO_COLOR': '1'}, 1)):
+        t_ = name + ': '
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
+            a.ready()
+            for (cat, id_), (first, facts, inside, path) in want.items():
+                if not wide and cat in ('files', 'memory'):  # there these pages are the text itself, and the list itself
+                    continue
+                a.home().goto('cat:' + cat).key(ENTER).goto(id_)
+                if not wide:  # there an item is read on its own page, or in the Read view
+                    a.key(ENTER)
+                box = a.st['pane'] if wide else a.st['lists'][0]
+                shown = [a.unruled(l).rstrip() for l in a.region(box)]; snapshot(a, f'inspector-{name.replace(" ", "-")}-' + re.sub(r'\W+', '-', id_))
+                filled = [l for l in shown if l.strip()]; t = flat(' '.join(shown))
+                ok(f'{t_}{id_} starts with its state and its tools', re.search(first, flat(' '.join(filled[:2]))), shown)
+                ok(f'{t_}{id_} has its facts', all(f.replace(' ', '') in t.replace(' ', '') for f in facts), t)
+                ok(f'{t_}{id_} leaves out what goes without saying', 'All projects (global)' not in t and '\u2026' not in t and not re.search(r'\b0 (?:values|secrets)|Nothing needed', t), t)
+                ok(f'{t_}{id_} is whole, without shouting or brackets', not re.search(r'\b(?:FACTS|INSIDE|SAFETY|KEY SETTINGS|PREVIEW)\b|\[(?:ON|OFF|SECRET)\]', t), t)
+                if wide or not cat in ('skills', 'mcp', 'agents'):
+                    ok(f'{t_}{id_} says what is in it, under a heading with a line', all(re.search(p if i else re.escape(p), t) for i, p in enumerate(inside)) and (not inside or re.search(rf'^ +{inside[0]} {RULE}', '\n'.join(a.region(box)), re.M)), shown)
+                if wide and path:
+                    ok(f'{t_}{id_} ends with its path, on the last row', shown[-1].strip() == path, shown)
+                elif path:
+                    ok(f'{t_}{id_} has its path on one row', any(l.strip() == path for l in shown), shown)
+            if not wide:  # the same parts below the list
+                for cat, id_ in (('files', 'file:~/.codex/config.toml'), ('hooks', 'hook:codex:script:plain.sh'), ('skills', 'skill:~/.agents/skills/guide'), ('mcp', 'mcp:~/.codex/config.toml#remote')):
+                    a.home().goto('cat:' + cat).key(ENTER)
+                    while a.st['view'] != 'read':
+                        a.key(b'v')
+                    t = a.goto(id_, UP if a.st['index'] else DOWN).pane()
+                    ok(f'{t_}{id_}: Read says what is in it, below the list', a.st['split'] and ('In this file' in t if cat == 'skills' else 'PLAIN_TOKEN=<REDACTED>' in t if cat == 'hooks' else 'Sections inside' in t) and '\u2026' not in t, t)
+            code, raw = a.finish(), bytes(a.raw)
+            ok(t_ + 'q exits 0, and colour is used only when allowed', code == 0 and bool(COLOR_SGR.search(raw)) == (env is None))
+            words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
+            ok(t_ + '0 banned words', not words, words)
+            out.update(a.verdicts(f'{tag}, {name}'))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
+def key_help(cols, rows):
+    """? opens every key and mark over the page, ? Esc and Left close it, and while searching ? is a character."""
+    tag, out = f'key help {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-help-{cols}-{rows}'))
+    before = fingerprint(home)
+    KEYS = ['Move, or scroll a file', 'Open', 'Back to the page before', 'Close, clear the search, or go back', 'Explain the selected row', 'Next view of a list', 'Search', 'Only this project, or all of this Mac', 'Preview a fix. Nothing changes until you confirm', 'Undo the last fix', 'Refresh, and ask Codex', 'Quit',
+            'On, or confirmed', 'Worth a look', 'Linked, not confirmed', 'Can be tidied up', 'Off, or not in use', 'Key in plain text']
+    for name, env, told in (('one cell', None, 1), ('two cells', None, 2), ('NO_COLOR', {'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
+        t_ = name + ': '
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env=env, ambiguous=told) as a:
+            a.ready(); foot = lambda: a.P.row_text(rows - 1)
+
+            def over(where):
+                was, spot = a.text(), (a.st['page'], a.st['sel'], a.st['explain'], a.st['view'], a.st['filter'])
+                ok(f'{t_}{where}: the footer names ?, whole', re.search(r'\? (?:all )?keys +q quit$', foot()) and '\u2026' not in foot(), foot())
+                for close in (b'?', ESC, LEFT):
+                    a.key(b'?'); t = a.pane()
+                    ok(f'{t_}{where}: every key and mark is there, whole', a.st['page'] == 'help' and a.st['fits'] and all(k in t for k in KEYS) and '? or Esc close' in foot(), a.text())
+                    a.keys(SPACE, b'v', TAB, b'f', b'r', DOWN)
+                    ok(f'{t_}{where}: no other key acts below it', a.st['page'] == 'help' and a.pane() == t, a.text())
+                    a.key(close)
+                    ok(f'{t_}{where}: {close!r} closes it, and nothing else', a.text() == was and (a.st['page'], a.st['sel'], a.st['explain'], a.st['view'], a.st['filter']) == spot, a.text())
+            over('the first screen'); snapshot(a.key(b'?'), 'help-' + name.replace(' ', '-')); a.key(b'?')
+            a.goto('cat:skills').key(ENTER).key(DOWN); over('a list')
+            a.key(SPACE); over('Explain'); a.key(SPACE)
+            a.key(b'v'); over('a view'); a.keys(b'v', b'v', b'v', ENTER); over('the page of an item')
+            a.goto('file:').key(ENTER); over('a file'); a.keys(LEFT, LEFT)
+            a.type('/man'); a.key(b'?')
+            ok(t_ + 'while searching, ? is typed', a.st['typing'] and a.st['filter'] == 'man?' and a.st['page'] == 'cat:skills', a.st)
+            a.keys(BKSP, ENTER); over('a finished search'); a.keys(ESC, LEFT)
+            a.type('/?'); ok(t_ + 'and also while searching everything', a.st['filter'] == '?' and a.st['page'] == 'top', a.st); a.key(ESC)
+            ok(t_ + 'Left still leads back from there', a.st['page'] == 'top' and not a.st['filter'])
+            a.key(b'?'); code = a.finish(); raw = bytes(a.raw)
+            ok(t_ + 'q quits from the help', code == 0)
+            ok(t_ + 'colour only when allowed', bool(COLOR_SGR.search(raw)) == ('NO_COLOR' not in (env or {})))
+            words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
+            ok(t_ + '0 banned words', not words, words)
+            out.update(a.verdicts(f'{tag}, {name}'))
+    with App(40, 12, home=home, tmpdir=tmp, secrets=secrets) as a:
+        a.ready().key(b'?'); more = not a.st['fits']; seen = a.text()
+        for _ in range(40):
+            a.key(DOWN); seen += a.text()
+        ok('on a tiny terminal it scrolls to its end', more and 'scroll' in seen and 'Key in plain text' in seen and a.key(b'?').st['page'] == 'top', a.text()); a.finish()
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
 def finding_titles(cols, rows):
     """Several plaintext keys and broken shortcuts: every row names its own, on the list and in search."""
     tag, out = f'finding titles {cols}x{rows}', {}
@@ -1914,19 +2056,19 @@ def mcp_servers(cols, rows):
         ok('every server is listed once', len(items) == len(set(items)) == a.st['items'] == 18, items)
 
         for id_, name, facts, below in (
-                ('mcp:~/.cursor/mcp.json#cursor-web', 'Cursor', ['Connects to https://<REDACTED>@cursor-web.example.com', 'CURSOR_WEB_KEY', 'All projects (global)'], ['file:~/.cursor/mcp.json#mcpServers']),
-                ('mcp:~/.cursor/mcp.json#cursor-tool', 'Cursor', ['Status Off', 'Connects to npx'], ['file:~/.cursor/mcp.json#mcpServers']),
+                ('mcp:~/.cursor/mcp.json#cursor-web', 'Cursor', ['Connects to https://<REDACTED>@cursor-web.example.com', 'CURSOR_WEB_KEY', 'On Cursor'], ['file:~/.cursor/mcp.json#mcpServers']),
+                ('mcp:~/.cursor/mcp.json#cursor-tool', 'Cursor', ['Off Cursor', 'Connects to npx'], ['file:~/.cursor/mcp.json#mcpServers']),
                 ('mcp:~/projects/app/.cursor/mcp.json#cursor-own', 'Cursor', ['This project (app)'], ['file:~/projects/app/.cursor/mcp.json#mcpServers']),
-                ('mcp:~/.config/opencode/opencode.json#open-tool', 'opencode', ['Status Off', 'Connects to npx'], ['file:~/.config/opencode/opencode.json#mcp', 'agent:opencode']),
-                ('mcp:~/projects/app/opencode.jsonc#open-own', 'opencode', ['Status On', 'This project (app)'], ['file:~/projects/app/opencode.jsonc', 'agent:opencode']),
+                ('mcp:~/.config/opencode/opencode.json#open-tool', 'opencode', ['Off opencode', 'Connects to npx'], ['file:~/.config/opencode/opencode.json#mcp', 'agent:opencode']),
+                ('mcp:~/projects/app/opencode.jsonc#open-own', 'opencode', ['On opencode', 'This project (app)'], ['file:~/projects/app/opencode.jsonc', 'agent:opencode']),
                 ('mcp:~/.gemini/config/mcp_config.json#gravity-web', 'Antigravity', ['Connects to https://<REDACTED>@gravity-web.example.com'], ['file:~/.gemini/config/mcp_config.json#mcpServers', 'agent:antigravity']),
-                ('mcp:~/projects/app/.pi/mcp.json#pi-web', 'pi', ['Status Off', 'Connects to https://<REDACTED>@pi-web.example.com', 'This project (app)'], ['file:~/projects/app/.pi/mcp.json#mcpServers', 'agent:pi', 'mcp:~/.pi/agent/mcp.json#pi-web']),
-                ('mcp:~/.claude.json#claude-own', 'Claude Code', ['File ~/.claude.json', 'This project (app)'], ['agent:claude-code'])):
+                ('mcp:~/projects/app/.pi/mcp.json#pi-web', 'pi', ['Off, differs elsewhere pi', 'Connects to https://<REDACTED>@pi-web.example.com', 'This project (app)'], ['file:~/projects/app/.pi/mcp.json#mcpServers', 'agent:pi', 'mcp:~/.pi/agent/mcp.json#pi-web']),
+                ('mcp:~/.claude.json#claude-own', 'Claude Code', ['On Claude', '~/.claude.json', 'This project (app)'], ['agent:claude-code'])):
             a.goto(id_, UP).key(SPACE)
             ok(f'Explain for {id_}', a.explained() and f'lets {name} use' in a.pane(), a.pane())
             a.keys(SPACE, ENTER); snapshot(a, 'mcp-' + re.sub(r'\W+', '-', id_))
             t = flat(a)
-            ok(f'{id_} opens with its facts', a.st['page'] == id_ and all(a.says(x) for x in [f'Tool {name}', *facts]) and 'plain-argument' not in t, t)
+            ok(f'{id_} opens with its facts', a.st['page'] == id_ and all(a.says(x) for x in facts) and 'plain-argument' not in t, t)
             got = []
             for _ in range(a.st['items']):
                 got.append(a.st['sel']); a.key(ENTER)
@@ -2174,9 +2316,9 @@ def tool_files(cols, rows):
         a.key(ESC).goto('cat:plugins').key(ENTER); snapshot(a, 'tool-files-plugins'); plugins = ids()
         ok('Plugins holds each extension and plugin once', sum(p.startswith('plugin:pi:') for p in plugins) == 5 and [p.split('@')[0] for p in plugins if p.startswith('plugin:opencode:')] == ['plugin:opencode:plug.js'] and len(plugins) == len(set(plugins)), plugins)
         a.goto('plugin:codex:quiet', UP).key(SPACE); ok('Explain for a plugin that does not say', a.explained() and 'do not say whether it is on or off' in a.pane(), a.text())
-        a.keys(SPACE, ENTER); ok('its page says so too', 'Status Not stated' in flat() and 'Status Off' not in flat(), a.text())
+        a.keys(SPACE, ENTER); ok('its page says so too', 'On or off not stated Codex' in flat() and 'Off Codex' not in flat(), a.text())
         a.key(LEFT); ok('and so does its row', re.search(r'quiet +on or off not stated', a.text()), a.text())
-        a.goto('plugin:codex:codexoff', UP).key(ENTER); ok('one that says off is off', 'Status Off' in flat(), a.text())
+        a.goto('plugin:codex:codexoff', UP).key(ENTER); ok('one that says off is off', 'Off Codex' in flat(), a.text())
         a.keys(LEFT, LEFT).goto('cat:apps').key(ENTER).goto('app:herdr').key(SPACE)
         ok('Explain works for an app that added an extension', a.explained() and 'Press Enter to see what it added.' in a.pane(), a.text())
         a.keys(SPACE, ENTER); ok('an app still owns the extension it added', 'Plugins 1' in flat() and 'herdr-state.ts' in a.text(), a.text())
@@ -2508,6 +2650,8 @@ SCENARIO_DOCS = {
     'tool_files': '80x24 and 160x45 (--size picks one): add-ons, shared skills, instructions and what is off, per tool',
     'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
     'views': '80x24 and 160x45 (--size picks one): v shows Overview, Read, Tools and Memory of a row, redacted, beside or below the list',
+    'inspector': '80x24, 110x30 and 160x45 (--size picks one): state, facts, structure and path of every kind of item, redacted, at both widths and NO_COLOR',
+    'key_help': '80x24, 110x30 and 160x45 (--size picks one): ? opens every key, ? Esc and Left close it, and searching can type it',
     'finding_titles': '80x24 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
     'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
     'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize keeps item and Explain',
@@ -2611,6 +2755,12 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('views', 'v: views of the selected row', [
             task('views', views, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('inspector', 'what stands beside a list, for every kind of item', [
+            task('inspector', inspector, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+        ]),
+        group('key_help', '?: every key', [
+            task('key_help', key_help, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
         ]),
         group('finding_titles', 'repeated findings name their key or skill', [
             task('finding_titles', finding_titles, c, r, size=(c, r)) for c, r in sizes

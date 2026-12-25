@@ -31,9 +31,10 @@ function draw(pieces, cols, rows, wide) {
   }
   return grid
 }
-/** Everything a theme can draw, as one string. */
-const everything = (theme, opts) => [...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', count: '1 of 2' }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', attention: true }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, joint: 2 }), theme.rule(0, 0, 40)].map(p => p.s + p.t)
-  .concat(theme.brand, theme.pair('a', 'b', 4), theme.bar(0.5, 20), theme.bar(0.5, 20, { heavy: true }), ...['on', 'attention', 'leftover', 'linked', 'off', 'secret', 'quiet'].map(theme.dot), ...['secret', 'attention', 'tidy'].flatMap(m => renderMascot(m, opts).rows)).join('')
+/** Everything a theme can draw but the bean, as one string. */
+const everything = theme => [...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', count: '1 of 2' }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', attention: true }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, joint: 2 }), theme.rule(0, 0, 40)].map(p => p.s + p.t)
+  .concat(theme.brand, theme.pair('a', 'b', 4), theme.bar(0.5, 20), theme.bar(0.5, 20, { heavy: true }), ...['on', 'attention', 'leftover', 'linked', 'off', 'secret', 'quiet'].map(theme.dot)).join('')
+const MOODS = ['secret', 'attention', 'tidy'], beans = opts => MOODS.flatMap(m => renderMascot(m, opts).rows).join('')
 
 test('the palette is the one of the logo, with plain colours where there are only 16', () => {
   const { ink } = createTheme()
@@ -44,16 +45,19 @@ test('the palette is the one of the logo, with plain colours where there are onl
 
 test('no background colour anywhere, and without colour no colour code at all', () => {
   for (const depth of [4, 8, 24]) {
-    const all = everything(createTheme({ depth, measure }), { depth })
+    const all = everything(createTheme({ depth, measure }))
     assert.match(all, COLOR)
     assert.doesNotMatch(all, BACKGROUND)
   }
   for (const utf8 of [true, false]) {
     const theme = createTheme({ color: false, utf8, measure })
-    assert.doesNotMatch(everything(theme, { color: false, ascii: !utf8 }), COLOR)
+    assert.doesNotMatch(everything(theme), COLOR)
+    assert.doesNotMatch(beans({ color: false, ascii: !utf8 }), /\x1b/)
     assert.ok(Object.values(theme.ink).every(code => code === ''))
   }
-  for (const file of ['tui.mjs', 'tui-theme.mjs', 'tui-copy.mjs']) assert.doesNotMatch(fs.readFileSync(`${ROOT}/src/${file}`, 'utf8'), /48;[25]|x1b\[4[0-8]m/, file)
+  const source = file => fs.readFileSync(`${ROOT}/src/${file}`, 'utf8')
+  for (const file of ['tui.mjs', 'tui-copy.mjs', 'tui-preview.mjs']) assert.doesNotMatch(source(file), /48;[25]|x1b\[4[0-8]m/, file)
+  assert.equal(source('tui-theme.mjs').split('// ── The bean and its mop ──')[0].match(/48;5|x1b\[4[0-8]m/), null)
 })
 
 test('frames keep their corners and walls in place, one or two cells wide', () => {
@@ -77,7 +81,7 @@ test('frames keep their corners and walls in place, one or two cells wide', () =
 
 test('outside UTF-8 everything is ASCII, and frames end on the last cell', () => {
   const theme = createTheme({ utf8: false })
-  assert.match(bare(everything(theme, { ascii: true })), /^[\x20-\x7e]+$/)
+  assert.match(bare(everything(theme)) + beans({ ascii: true }), /^[\x20-\x7e]+$/)
   const grid = draw(theme.frame({ x: 0, y: 0, w: 20, h: 3, title: 'Skills' }), 20, 3, 1).map(r => r.join(''))
   assert.deepEqual(grid, ['+- Skills ---------+', '|                  |', '+------------------+'])
   assert.deepEqual([{}, { LANG: 'en_US.UTF-8' }, { LANG: 'C.utf8' }, { LANG: 'C' }, { LANG: 'en_US.UTF-8', LC_ALL: 'POSIX' }].map(isUtf8), [true, true, true, false, false])
@@ -119,21 +123,50 @@ test('a selected row loses its colours and nothing else', () => {
 
 test('the bean has 3 moods, and its words never touch it', () => {
   const says = { secret: 'Found a key sitting out in the open.', attention: '1 little spot worth a quick sweep.', tidy: 'All tidy on this Mac.' }, seen = new Set()
-  for (const [mood, say] of Object.entries(says)) for (const [opts, height] of [[{}, 4], [{ color: false }, 3], [{ ascii: true }, 3]]) {
+  for (const [mood, say] of Object.entries(says)) for (const [opts, height, widths] of [[{ ambiguous: 1 }, 8, [1]], [{ ambiguous: 2 }, 8, [1, 2]], [{ color: false }, 3, [1, 2]], [{ ascii: true }, 3, [1, 2]]]) {
     const bean = renderMascot(mood, opts)
     assert.equal(bean.say, say)
     assert.equal(bean.rows.length, height)
     seen.add(bean.rows.join('\n'))
     if (height === 3) assert.match(bean.rows.join(''), /^[\x20-\x7e]+$/)
-    assert.doesNotMatch(bean.rows.map(bare).join(''), AMBIGUOUS)
-    for (const wide of [1, 2]) for (const [cols, rows] of SIZES) {
-      const grid = draw(bean.rows.flatMap((t, row) => [{ row, x: 2, t }, { row, x: 2 + bean.width, t: say }]), cols, rows, wide)
-      bean.rows.forEach((_, r) => { assert.equal(grid[r].slice(2 + bean.width).join('').trim(), say); assert.equal(grid[r][1 + bean.width], ' ') })
+    if (opts.ambiguous === 2) assert.match(bean.rows.map(bare).join(''), /^ +$/) // blanks are one cell in every terminal
+    for (const wide of widths) for (const [cols, rows] of SIZES) {
+      const grid = draw(bean.rows.flatMap((t, row) => [{ row, x: 2, t }, { row, x: 3 + bean.width, t: say }]), cols, rows, wide)
+      bean.rows.forEach((_, r) => { assert.equal(grid[r].slice(3 + bean.width).join('').trim(), say); assert.equal(grid[r][2 + bean.width], ' ') })
     }
   }
-  assert.equal(seen.size, 6)
+  assert.equal(seen.size, 9)
   assert.equal(renderMascot('secret', { n: 2 }).say, 'Found 2 keys sitting out in the open.')
   assert.equal(renderMascot('attention', { n: 6 }).say, '6 little spots worth a quick sweep.')
+})
+
+/** The pixels a terminal would show for rows of half blocks: colour numbers, or null where its own background is. */
+function pixels(rows) {
+  return rows.flatMap(row => {
+    let ink = null, fill = null
+    const up = [], down = []
+    for (const [, code, ch] of row.matchAll(/\x1b\[([\d;]*)m|([\s\S])/g)) {
+      if (code != null) for (const [c, n] of code.matchAll(/[34]8;5;(\d+)|39|49/g)) { if (c[0] === '3') ink = n ? +n : null; else fill = n ? +n : null }
+      else { up.push({ '▀': ink, '█': ink }[ch] ?? fill); down.push({ '▄': ink, '█': ink }[ch] ?? fill) }
+    }
+    assert.deepEqual([ink, fill], [null, null], 'a row ends in the colours of the terminal')
+    return [up, down]
+  })
+}
+
+test('the bean is the one of the logo, pixel by pixel, and see-through around it', () => {
+  const svg = fs.readFileSync(`${ROOT}/assets/logo-dark.svg`, 'utf8'), body = pixels(renderMascot('attention').rows)
+  assert.deepEqual([body.length, ...new Set(body.map(r => r.length))], [16, 18])
+  for (const hex of ['#8bd450', '#d4ffb8', '#14301a', '#ff9aa2', '#c98b4b', '#ffb454', '#ffffff', '#aebccd']) assert.ok(svg.includes(hex), hex)
+  assert.deepEqual(new Set(body.flat()), new Set([null, 113, 193, 22, 217, 173, 215, 255, 251])) // the same 8 colours, and nothing behind them
+  assert.deepEqual(body[8].map(c => c ?? 0), [...Array(5).fill(113), 22, 22, ...Array(7).fill(113), 0, 0, 0, 0]) // the arm that holds the mop
+  const face = mood => { const p = pixels(renderMascot(mood).rows); return p.flatMap((r, y) => r.flatMap((c, x) => c === 22 ? [[x, y]] : [])) }
+  assert.deepEqual(face('secret'), [[3, 6], [7, 6], [3, 7], [7, 7], [5, 8]])
+  assert.deepEqual(face('attention'), [[4, 6], [7, 6], [5, 8], [6, 8]])
+  assert.deepEqual(face('tidy'), [[3, 6], [4, 6], [6, 6], [7, 6], [5, 8]])
+  assert.deepEqual(MOODS.map(m => pixels(renderMascot(m).rows).flat().filter(c => c === 87).length), [2, 0, 0]) // only a worried bean sweats
+  assert.deepEqual([[1, 2], [0, 3], [2, 3], [1, 4]].map(([x, y]) => pixels(renderMascot('tidy').rows)[y][x]), [193, 193, 193, 193])
+  assert.doesNotMatch(beans({ depth: 4 }), /[34]8;5/)
 })
 
 test('the package holds the theme, and no tests', () => {

@@ -6,6 +6,7 @@
 export const APP_NAME = 'mamemop'
 
 export const TOOL = { shared: 'Shared', cursor: 'Cursor' } // everything else uses the tool's own name
+export const SHORT_TOOL = { 'claude-code': 'Claude' } // in a row of several tools
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
 const linkedCount = (n, off) => `${n} linked${off ? `, ${off} off` : ''}`
 const daysSince = ms => { const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5; return Math.max(0, day(new Date()) - day(new Date(ms))) } // calendar days
@@ -26,7 +27,8 @@ export const BADGE_ORDER = ['security', 'waste', 'changes', 'cleanup']
 export const SCOPE = {
   mac: 'This Mac',
   here: p => `This ${p.inRepo ? 'project' : 'folder'}: ${p.name}`,
-  fact: (repo, p) => repo ? `This ${p.inRepo ? 'project' : 'folder'} (${p.name})` : 'All projects (global)',
+  fact: p => `This ${p.inRepo ? 'project' : 'folder'} (${p.name})`,
+  global: 'All projects (global)',
   globalOnly: 'Uses global settings only',
   noFolders: 'Not a Git project',
   emptyPage: 'Nothing here belongs to this project alone. Your global settings still apply.',
@@ -35,7 +37,7 @@ export const SCOPE = {
 
 // ── Around the page: numbers in the header, titles of frames, and what the bean says on the first screen ──
 export const HEAD = { keys: n => plural(n, 'key'), check: n => `${n} to check`, tools: n => plural(n, 'tool') }
-export const FRAME = { sweep: 'Worth a sweep', home: 'Housekeeping', overview: 'Overview', fix: 'Fix', undo: 'Undo', more: n => `${n} more` }
+export const FRAME = { sweep: 'Worth a sweep', home: 'Housekeeping', overview: 'Overview', fix: 'Fix', undo: 'Undo', keys: 'Keys', more: n => `${n} more` }
 export const MASCOT = {
   secret: n => n === 1 ? 'Found a key sitting out in the open.' : `Found ${n} keys sitting out in the open.`,
   attention: n => `${plural(n, 'little spot')} worth a quick sweep.`,
@@ -137,6 +139,8 @@ export const EXPLAIN_HEADINGS = { means: 'What this means', matters: 'Why it mat
 export const FOOTER = {
   move: ['↑↓ move', '↑↓ move'],
   scroll: ['↑↓ scroll', '↑↓ scroll'],
+  keys: ['? keys', '? all keys'],
+  closeKeys: ['? or Esc close', '? or Esc close'],
   open: ['Enter open', 'Enter or → open'],
   back: ['← back', 'Esc or ← back'],
   backOnly: ['← back', '← back'], // while Esc does something else
@@ -146,7 +150,6 @@ export const FOOTER = {
   scopeProject: ['Tab this project', 'Tab this project'],
   scopeFolder: ['Tab this folder', 'Tab this folder'],
   scopeAll: ['Tab all Mac', 'Tab all Mac'],
-  refresh: ['r refresh', 'r refresh'],
   view: ['v next view', 'v next view'],
   quit: ['q quit', 'q quit'],
   fix: ['f fix', 'f preview fix'],
@@ -158,6 +161,40 @@ export const FOOTER = {
   endTyping: ['Enter done', 'Enter done'],
   clear: ['Esc clear', 'Esc clear'],
   clearSearch: ['Esc clear search', 'Esc clear search'],
+}
+
+// ── The page that ? opens: every key, and what the marks beside the rows mean. ──
+export const KEYS = [
+  ['↑ ↓', 'Move, or scroll a file'],
+  ['Enter →', 'Open'],
+  ['←', 'Back to the page before'],
+  ['Esc', 'Close, clear the search, or go back'],
+  ['Space', 'Explain the selected row'],
+  ['v', 'Next view of a list: Overview, Read, Tools, Memory'],
+  ['/', 'Search'],
+  ['Tab', 'Only this project, or all of this Mac'],
+  ['f', 'Preview a fix. Nothing changes until you confirm'],
+  ['u', 'Undo the last fix'],
+  ['r', 'Refresh, and ask Codex which skills it loads'],
+  ['q', 'Quit'],
+]
+export const asciiKey = key => ({ '↑ ↓': 'Up Down', 'Enter →': 'Enter', '←': 'Left' })[key] || key
+export const MARKS = {
+  heading: 'Marks',
+  rows: [['on', 'On, or confirmed'], ['linked', 'Linked, not confirmed'], ['off', 'Off, or not in use'], ['attention', 'Worth a look'], ['leftover', 'Can be tidied up'], ['secret', 'Key in plain text']],
+}
+
+// ── What an item says first about itself, beside its dot. By kind of item, then by dot. ──
+export const STATUS = {
+  skill: { on: 'Loaded', attention: 'Loaded early', leftover: "Claude Code can't see it", linked: 'Linked', off: 'Not in use' },
+  hook: { on: 'On', quiet: 'Script file', unused: 'Not used', gone: 'Left by a removed app' },
+  onOff: { on: 'On', off: 'Off', quiet: 'On or off not stated' },
+  differs: on => `${on ? 'On' : 'Off'}, differs elsewhere`,
+  memory: { on: 'Confirmed', linked: 'Some of it may not load', quiet: 'Not measured' },
+  notConfirmed: 'Not confirmed',
+  worktree: { attention: 'Only on this Mac', on: 'Synced online', quiet: 'Nothing to send' },
+  unknown: 'Could not check',
+  standing: { on: 'Read when a chat starts', linked: 'Linked' },
 }
 
 // ── Categories ──
@@ -289,7 +326,7 @@ export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no 
 
 export const FACT = {
   starts: 'Starts', used: 'Used', added: 'Added', folder: 'Folder', runs: 'Runs', tool: 'Tool', addedBy: 'Added by',
-  file: 'File', status: 'Status', hooks: 'Hooks', version: 'Version', source: 'Source', project: 'Project', connects: 'Connects to', settings: 'Setting names',
+  file: 'File', status: 'Status', script: 'Script', length: 'Length', hooks: 'Hooks', version: 'Version', source: 'Source', project: 'Project', connects: 'Connects to', settings: 'Setting names',
   branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', scope: 'Scope', works: 'Where it works', copyOf: 'Copy of', where: 'Where', name: 'Name', count: 'Count', skills: 'Skills', checked: 'Checked', memory: 'Chat memory',
 }
 export const VALUE = {
@@ -312,7 +349,6 @@ export const VALUE = {
   online: (hasRemote, commits, other) => commits == null || hasRemote == null ? 'could not check' : !hasRemote ? `None (${commits ? plural(commits, 'local commit') : 'no commits yet'})`
     : !commits ? 'Up to date' : `${plural(commits, 'commit')} not sent${other === commits ? ', on other branches' : other ? `, ${other} on other branches` : ''}`,
   age: longAge,
-  on: 'On', off: 'Off', notStated: 'Not stated',
   none: 'none', noFolders: 'None found', counting: 'checking…',
   filesChanged: n => (n == null ? 'could not check' : n ? plural(n, 'file') : 'None'),
   skillsLoaded: (total, manual) => `${total} loaded, ${manual} of them manual-only`,
@@ -326,7 +362,6 @@ export const PREVIEW = {
   position: (i, n) => `Line ${i} of ${n}`,
   part: key => `Only the "${key}" part is shown.`,
   hidden: n => `${plural(n, 'value')} hidden for safety.`,
-  nothingHidden: 'Nothing needed hiding.',
   short: n => `Only the first ${n} lines are shown.`,
   missing: 'This file cannot be read.',
 }
@@ -335,10 +370,16 @@ export const PREVIEW = {
 export const VIEW = {
   names: { overview: 'Overview', read: 'Read', tools: 'Tools', memory: 'Memory' },
   outline: 'In this file',
+  sections: 'Sections inside',
+  entries: n => plural(n, 'entry', 'entries'),
+  atLeastEntries: n => `${n}+ entries`,
+  singles: names => `Single settings: ${names}`,
+  andMore: n => `and ${n} more`,
+  length: (lines, hidden) => `${lines}${hidden ? `, ${plural(hidden, 'value')} hidden` : ''}`,
   text: 'Text',
   lines: n => plural(n, 'line'),
   atLeast: n => `${n}+ lines`,
-  moreHeadings: n => `and ${plural(n, 'more heading')}`,
+  moreItems: n => `and ${n} more`,
   cut: n => `Long file: only its first ${plural(n, 'line')} are covered here.`,
   readOn: 'Press Enter to read all of it.',
   readCut: 'Press Enter to read those lines.',
@@ -408,7 +449,7 @@ export const FINDINGS = {
     title: d => `Codex loads ${plural(d.n, 'manual-only skill')}`,
     explain: d => ({
       means: `${d.n} skills are meant to run only when you ask. Codex reads their descriptions in every chat anyway.`,
-      matters: 'Wasted chat memory. Every chat starts fuller, leaving less room for your work. Not a security risk.',
+      matters: 'Wasted chat memory. Every chat starts fuller, leaving less room for your work.',
       todo: 'Press Enter to see the skills. Turn off the ones you never use in Codex.',
     }),
   },
@@ -417,7 +458,7 @@ export const FINDINGS = {
     title: d => d.here ? 'Work exists only on this Mac' : `Work in ${plural(d.n, 'project')} exists only here`,
     explain: d => ({
       means: `${d.here ? 'This project has' : `${plural(d.n, 'project')} ${d.n === 1 ? 'has' : 'have'}`} unsaved edits, or commits not sent as of last contact with a server.`,
-      matters: 'This work has no copy on GitHub or another online server. If this Mac fails or a folder is deleted, it may be gone. Not a security risk.',
+      matters: 'This work has no copy on GitHub or another online server. If this Mac fails or a folder is deleted, it may be gone.',
       todo: 'Press Enter to see the folders. Commit the edits you want to keep, then send them to a server such as GitHub.',
       hint: 'mamemop worktrees',
     }),
@@ -427,7 +468,7 @@ export const FINDINGS = {
     title: d => `Claude Code can't see ${plural(d.n, 'skill')}`,
     explain: d => ({
       means: `${plural(d.n, 'skill')} ${d.n === 1 ? 'is' : 'are'} in your shared skills folder, but without a shortcut for Claude Code.`,
-      matters: `Claude Code cannot use ${d.n === 1 ? 'it' : 'them'}, even when you ask by name. Other tools may still work. Not a security risk.`,
+      matters: `Claude Code cannot use ${d.n === 1 ? 'it' : 'them'}, even when you ask by name. Other tools may still work.`,
       todo: d.fix ? `Press f to preview adding the shortcuts. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see which ones.',
       hint: 'mamemop fix --kind missing-link',
     }),
@@ -437,7 +478,7 @@ export const FINDINGS = {
     title: d => (d.n === 1 ? `Leftover ${d.plugins ? 'plugin' : 'hook'} from removed app (${d.app})` : `${d.n} leftover ${!d.plugins ? 'hooks' : d.plugins === d.n ? 'plugins' : 'items'} from ${d.app}`),
     explain: d => ({
       means: `The ${d.app} app is not installed, but ${d.n === 1 ? 'a script it added is' : `${d.n} scripts it added are`} still on this Mac.`,
-      matters: d.unused ? 'Harmless clutter. No hook setting uses it, and it is not a security risk by itself.' : 'Mostly clutter, but your AI tools may still try to run it. Not a security risk by itself.',
+      matters: d.unused ? 'Harmless clutter. No hook setting uses it.' : 'Mostly clutter, but your AI tools may still try to run it.',
       todo: d.fix ? `Press Enter to see what is left, or f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see what is left. If you no longer use the app, you can delete the file.',
       hint: 'mamemop hooks',
     }),
@@ -447,7 +488,7 @@ export const FINDINGS = {
     title: d => `${plural(d.n, 'deleted folder')} in Codex config`,
     explain: d => ({
       means: `Codex remembers ${plural(d.total, 'project folder')}. ${d.n} of them no longer ${d.n === 1 ? 'exists' : 'exist'}.`,
-      matters: 'Harmless clutter. It makes the file longer but does not fill up your chats or create a security risk.',
+      matters: 'Harmless clutter. It makes the file longer, but does not fill up your chats.',
       todo: d.fix ? `Press Enter to see the folders, or f to preview removing them. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the folders. You can remove their entries from config.toml.',
       hint: 'mamemop unused',
     }),
@@ -457,7 +498,7 @@ export const FINDINGS = {
     title: d => `${plural(d.n, 'disabled plugin')} still listed`,
     explain: d => ({
       means: `${plural(d.n, 'plugin')} ${d.n === 1 ? 'is' : 'are'} turned off but still in your settings.`,
-      matters: 'Harmless clutter. A plugin that is off does not run, fill up your chats, or create a security risk.',
+      matters: 'Harmless clutter. A plugin that is off does not run or fill up your chats.',
       todo: d.fix ? `Press Enter to see them, or f to preview removing the ones that are not installed. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see them. Uninstall the ones you will not turn on again.',
       hint: 'mamemop plugins',
     }),
@@ -467,7 +508,7 @@ export const FINDINGS = {
     title: d => d.name ? `Broken skill shortcut: ${d.name}` : 'Skill shortcut points to nothing',
     explain: d => ({
       means: `The shortcut ${d.name} points to a skill folder that no longer exists.`,
-      matters: 'Harmless clutter. Your AI tools skip it. It is not a security risk.',
+      matters: 'Harmless clutter. Your AI tools skip it.',
       todo: d.fix ? `Press f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the shortcut. You can delete it if you do not need the skill.',
       hint: 'mamemop audit',
     }),
@@ -478,30 +519,30 @@ export const FINDINGS = {
 export const EXPLAIN = {
   'cat:agents': () => ({
     means: 'These are the AI coding tools this app knows about.',
-    matters: 'Each skill a tool loads uses a little chat memory every time. That is a cost, not a security risk.',
+    matters: 'Each skill a tool loads uses a little chat memory every time.',
     todo: 'Press Enter to pick a tool and see what it loads.',
   }),
   'cat:memory': () => ({
     means: 'Your AI tools read these when a chat starts. A chat only gets those of its own tool, as shown under By tool. In the other lists each item is counted once for all tools.',
-    matters: 'The more is read at the start, the less room is left for your work. That is a cost, not a security risk.',
+    matters: 'The more is read at the start, the less room is left for your work.',
     todo: 'Press Enter to pick a tool or one of the biggest items. Shorten long instructions, and turn off what you never use.',
     hint: 'mamemop bloat',
   }),
   'memory:tool': d => ({
     means: `This is what ${d.name} reads when a chat starts. Other tools are not counted.${d.inProject ? ' It covers only what belongs to this project. Your global settings add to it.' : ''}${d.shared ? ` ${d.name} has no global AGENTS.md, so it shares Claude Code\'s CLAUDE.md.` : ''}`,
-    matters: `The more it reads, the less room is left for your work.${d.upTo ? ' Some skills may not load, so the real size can be smaller.' : ''}${d.servers ? ' MCP servers add more, but their size is not known here.' : ''} That is a cost, not a security risk.`,
+    matters: `The more it reads, the less room is left for your work.${d.upTo ? ' Some skills may not load, so the real size can be smaller.' : ''}${d.servers ? ' MCP servers add more, but their size is not known here.' : ''}`,
     todo: 'Press Enter to see what it reads, biggest first. Shorten long instructions, and turn off what you never use.',
     hint: 'mamemop bloat',
   }),
   'memory:instruction': () => ({
     means: 'Standing instructions are files of notes for your AI tools. A tool reads its whole file when a chat starts.',
-    matters: 'Long files leave less room for your work in every chat. That is a cost, not a security risk.',
+    matters: 'Long files leave less room for your work in every chat.',
     todo: 'Press Enter to see the files, then open one to read it. Shorten what the AI does not need every time.',
     hint: 'mamemop bloat --kind instruction',
   }),
   'memory:skill': () => ({
     means: 'Only the name and description of a skill are read when a chat starts. The rest is read when the skill runs.',
-    matters: 'One skill takes little room, but many of them add up in every chat. That is a cost, not a security risk.',
+    matters: 'One skill takes little room, but many of them add up in every chat.',
     todo: 'Press Enter to see the skills, longest description first. Turn off the ones you never use.',
     hint: 'mamemop bloat --kind skill',
   }),
@@ -513,7 +554,7 @@ export const EXPLAIN = {
   }),
   'cat:skills': () => ({
     means: 'A skill is a set of written instructions an AI tool can follow. Some start only when you ask.',
-    matters: 'Each skill a tool loads uses a little chat memory every time. That is a cost, not a security risk.',
+    matters: 'Each skill a tool loads uses a little chat memory every time.',
     todo: 'Press Enter to browse. Use / to find one by name.',
   }),
   'cat:hooks': () => ({
@@ -540,7 +581,7 @@ export const EXPLAIN = {
   }),
   'cat:worktrees': () => ({
     means: 'A worktree is a working folder of a Git project. One project can have several.',
-    matters: 'Work that was never sent to a server such as GitHub exists only on this Mac. Not a security risk.',
+    matters: 'Work that was never sent to a server such as GitHub exists only on this Mac.',
     todo: 'Press Enter to see the folders. Work found only on this Mac comes first.',
   }),
   'cat:files': () => ({
@@ -552,15 +593,15 @@ export const EXPLAIN = {
     means: d.checked ? `${d.name} loads ${plural(d.total, 'skill')} in each chat. ${d.manual} of them ${d.manual === 1 ? 'is' : 'are'} meant to run only when you ask.`
       : `${d.name} has ${plural(d.linked, 'linked skill')}${d.off ? `, and ${d.off} more turned off in settings` : ''}. Being linked does not confirm which skills load in a chat.`,
     matters: !d.checked ? 'Without a confirmed list, wasted chat memory cannot be measured. It does not mean something is wrong.'
-      : d.manual ? 'Wasted chat memory. Manual-only skills take up room before you need them. Not a security risk.' : 'Nothing is wasted here, and this is not a security risk.',
+      : d.manual ? 'Wasted chat memory. Manual-only skills take up room before you need them.' : 'Nothing is wasted here.',
     todo: d.codex && !d.checked ? 'Press r to check. This starts Codex briefly, and Codex may update its own cache.' : 'Press Enter to see its skills, hooks and settings files.',
     hint: !d.checked && !d.codex && !d.inProject ? 'mamemop skills --ask' : null,
   }),
   skill: d => ({
     means: `${d.manual ? 'This skill is meant to run only when you ask for it by name.' : 'You can ask for this skill, and the AI can also start it when it seems useful.'}${d.missing ? " Claude Code can't see it, because it has no shortcut to it." : d.off ? ' It is turned off in Claude Code settings.' : ''}`,
-    matters: d.manual && d.codex ? 'Wasted chat memory. Codex loads its description in every chat anyway. Not a security risk.'
-      : d.manual ? 'No known waste: no tool is recorded as loading it early. Not a security risk.'
-        : 'Its description uses a little chat memory in every chat. That is normal, and not a security risk.',
+    matters: d.manual && d.codex ? 'Wasted chat memory. Codex loads its description in every chat anyway.'
+      : d.manual ? 'No known waste: no tool is recorded as loading it early.'
+        : 'Its description uses a little chat memory in every chat. That is normal.',
     todo: d.fix ? `Press f to preview adding a shortcut. ${UNTIL_YOU_CONFIRM}` : 'Press Enter, then open SKILL.md to read its instructions.',
     hint: d.missing ? 'mamemop fix --kind missing-link' : null,
   }),
@@ -574,12 +615,12 @@ export const EXPLAIN = {
     means: d.state === 'installed' ? `${d.app} is installed${d.hooks || d.plugins ? ` and added ${[d.hooks && plural(d.hooks, 'hook'), d.plugins && plural(d.plugins, 'plugin')].filter(Boolean).join(' and ')} to your AI tools` : ''}.`
       : d.state === 'missing' ? `${d.app} is not in your Applications folder, but some of its ${d.folders ? 'files' : d.plugins ? d.hooks ? 'hooks and plugins' : 'plugins' : 'hooks'} are still here.`
         : d.state === 'checking' ? `This app is still checking whether ${d.app} is running.` : `${d.app} is running, but it is not in your Applications folder.`,
-    matters: d.state === 'missing' ? 'Harmless clutter in most cases. Not a security risk by itself.' : 'What it added runs with your permissions while you use your AI tools. That is fine for an app you trust.',
+    matters: d.state === 'missing' ? 'Harmless clutter in most cases.' : 'What it added runs with your permissions while you use your AI tools. That is fine for an app you trust.',
     todo: d.hooks || d.plugins ? 'Press Enter to see what it added.' : 'If you no longer use it, you can delete its folder.',
   }),
   plugin: d => ({
     means: `${d.name} is a plugin for ${d.tool}. ${d.enabled === null ? 'Its settings do not say whether it is on or off.' : `It is turned ${d.enabled ? 'on' : 'off'}.`}`,
-    matters: d.enabled === null ? 'If it is on, it can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : d.enabled ? 'It can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : 'Harmless clutter. It does not run, fill up your chats, or create a security risk.',
+    matters: d.enabled === null ? 'If it is on, it can add skills, hooks or services, which may use chat memory.' : d.enabled ? 'It can add skills, hooks or services, which may use chat memory.' : 'Harmless clutter. It does not run or fill up your chats.',
     todo: d.fix ? `Press f to preview removing it from settings. ${UNTIL_YOU_CONFIRM}` : d.enabled || d.enabled === null ? 'Press Enter to see the settings file that lists it.' : 'Press Enter to see where it is listed. Uninstall it if you do not need it.',
     hint: 'mamemop plugins',
   }),
@@ -591,50 +632,50 @@ export const EXPLAIN = {
   }),
   worktree: d => ({
     means: `${d.isMain ? 'This is the main folder of a Git project.' : 'This is an extra working copy of a Git project.'}${d.commits ? d.hasRemote ? ` ${plural(d.commits, 'commit')} ${d.commits === 1 ? 'was' : 'were'} not sent as of last contact${d.other ? `, ${d.other === d.commits ? '' : `${d.other} of them `}on branches not open here` : ''}.` : ` It has ${plural(d.commits, 'commit')} and no online copy.` : ''}${d.changed ? ` ${plural(d.changed, 'file')} ${d.changed === 1 ? 'has' : 'have'} edits not yet committed.` : ''}`,
-    matters: d.commits ? 'Saved work here has no copy on GitHub or another online server. If this Mac fails or this folder is deleted, it may be gone. Not a security risk.'
-      : d.changed ? 'These edits have no copy on GitHub or another online server. If this Mac fails or this folder is deleted, they may be gone. Not a security risk.'
+    matters: d.commits ? 'Saved work here has no copy on GitHub or another online server. If this Mac fails or this folder is deleted, it may be gone.'
+      : d.changed ? 'These edits have no copy on GitHub or another online server. If this Mac fails or this folder is deleted, they may be gone.'
         : d.unknown ? 'This app could not check whether everything here is online, so do not assume it is.'
-          : d.hasRemote ? 'Everything saved here had an online copy as of last contact. Not a security risk.' : 'Harmless. There is no saved work here yet.',
+          : d.hasRemote ? 'Everything saved here had an online copy as of last contact.' : 'Harmless. There is no saved work here yet.',
     todo: d.commits && d.changed ? 'Commit the edits you want to keep, then send your commits to a server such as GitHub.' : d.commits ? 'Send the commits you want to keep to a server such as GitHub.'
       : d.changed ? 'Look at the edits, then commit the ones you want to keep and send them to a server such as GitHub.' : d.unknown ? 'Open the folder and check it yourself before you delete anything.' : d.isMain ? 'Nothing to do.' : 'Remove this copy if you are done with it.',
     hint: 'mamemop worktrees',
   }),
   file: d => ({
     means: d.role,
-    matters: d.skill ? 'A tool reads this when the skill runs. Longer files use more chat memory. Not a security risk by itself.'
+    matters: d.skill ? 'A tool reads this when the skill runs. Longer files use more chat memory.'
       : d.secret ? 'Security risk. It holds an API key as readable text, so any program that can read it can use the key.'
-        : d.standing ? 'All of it is read when a chat starts, so a long file leaves less room for your work. Not a security risk.'
+        : d.standing ? 'All of it is read when a chat starts, so a long file leaves less room for your work.'
         : 'Your AI tools depend on it. It is not clutter, and being listed does not mean something is wrong.',
     todo: d.open ? 'Use ↑ and ↓ to read it. Private values are hidden here.' : 'Press Enter to read it. Private values are hidden here.',
   }),
   folder: d => ({
     means: 'Codex remembers this project folder, but the folder no longer exists.',
-    matters: 'Harmless clutter. It does not fill up your chats or create a security risk.',
+    matters: 'Harmless clutter. It does not fill up your chats.',
     todo: d.fix ? `Press f to preview removing it from config.toml. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to open config.toml. You can remove the entry for this folder.',
   }),
   'list:manual': d => ({
     means: `These skills are meant to run only when you ask, but ${d.tool} loads them in every chat.`,
-    matters: 'Wasted chat memory. They take up room before you need them. Not a security risk.',
+    matters: 'Wasted chat memory. They take up room before you need them.',
     todo: 'Press Enter to see the skills. Turn off the ones you never use.',
   }),
   'list:skills': d => ({
     means: `These are all the skills ${d.tool} knows about when a chat starts.`,
-    matters: 'Each description uses a little chat memory. That is a cost, not a security risk.',
+    matters: 'Each description uses a little chat memory.',
     todo: 'Press Enter to see the skills.',
   }),
   'list:linked': d => ({
     means: `These skills are in folders ${d.tool} reads. That does not confirm which ones load in a chat.`,
-    matters: 'A skill that loads uses a little chat memory. That is a cost, not a security risk.',
+    matters: 'A skill that loads uses a little chat memory.',
     todo: 'Press Enter to see a skill and which tools can use it.',
   }),
   'list:off': d => ({
     means: `These skills are in folders ${d.tool} reads, but they are turned off in its settings.`,
-    matters: 'Harmless. A skill that is off does not fill up your chats or create a security risk.',
+    matters: 'Harmless. A skill that is off does not fill up your chats.',
     todo: 'Press Enter to see a skill and which tools can use it.',
   }),
   'list:missing': () => ({
     means: 'These skills are in your shared skills folder, but without a shortcut for Claude Code.',
-    matters: 'Claude Code cannot use them, even when you ask by name. Not a security risk.',
+    matters: 'Claude Code cannot use them, even when you ask by name.',
     todo: 'Press Enter to see a skill and which tools can use it.',
     hint: 'mamemop fix --kind missing-link',
   }),
