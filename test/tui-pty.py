@@ -1365,7 +1365,7 @@ def changes(cols, rows):
         ('deleted Codex folders', ['find:folders'], ['Remove 2 deleted folders from Codex config', '/no/such/folder/one', '/no/such/folder/two', '~/.codex/config.toml'], lambda: '/no/such' not in read(config) and 'enabled = false' in read(config) and secrets['toml args'] in read(config), gone('deleted folder'), True),
         ('one deleted Codex folder', ['cat:agents', 'agent:codex', 'list:codex/folders', 'folder:/no/such/folder/two'], ['Remove 1 deleted folder from Codex config', '/no/such/folder/two'], lambda: 'folder/two' not in read(config) and 'folder/one' in read(config), lambda t: '1 deleted folder in' in t, True),
         ('disabled plugin', ['find:plugins'], ['Remove 1 disabled plugin from settings', 'offplugin@market', '1 other item here cannot be fixed'], lambda: off() == {'onplugin@market': True} and json.loads(read(settings))['env']['OPENCODE_API_KEY'] == secrets['settings env key'], lambda t: '1 disabled plugin still' in t, True),
-        ('broken shortcut', ['find:shortcut'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost', 'Claude Code, opencode'], lambda: not os.path.lexists(f'{skills}/ghost'), gone('Skill shortcut points'), False),
+        ('broken shortcut', ['find:shortcut'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost', 'Claude Code, opencode'], lambda: not os.path.lexists(f'{skills}/ghost'), gone('Broken skill shortcut'), False),
         ('leftover script', ['cat:hooks', 'hook:codex:script:plain.sh'], ['Delete 1 leftover script', '~/.codex/plain.sh', 'No Codex setting uses this'], lambda: not os.path.exists(at('.codex/plain.sh')) and os.path.exists(at('.codex/herdr-helper.sh')), lambda t: True, True),
     ] + ([] if takt else [('hook of a removed app', ['find:hook:takt'], ['Delete 1 leftover script', '~/.codex/takt-notify.sh'], lambda: not os.path.exists(at('.codex/takt-notify.sh')), gone('(takt)'), True)])
     if takt:
@@ -1531,6 +1531,56 @@ def changes(cols, rows):
         end('settings in a Git folder')
     ban = sorted({b.pattern for t in seen for b in BANNED if b.search(t)})
     ok(f'0 banned words on {len(seen)} preview and result screens', len(seen) > 20 and not ban, ban)
+    return out, {}, {}
+
+
+def finding_titles(cols, rows):
+    """Several plaintext keys and broken shortcuts: every row names its own, on the list and in search."""
+    tag, out = f'finding titles {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    root = os.path.join(TMP, f'titles-{cols}')
+    home, tmp = os.path.join(root, 'home'), os.path.join(root, 'tmp')
+    app, skills = os.path.join(home, 'projects/app'), os.path.join(home, '.claude/skills')
+    rng = random.Random(45)
+    keys, names, project_keys = ['EXAMPLE_API_KEY', 'OTHER_TOKEN'], ['old-lint', 'old-review', 'old-deploy'], ['GITHUB_PERSONAL_ACCESS_TOKEN', 'LOCAL_API_KEY']
+    secrets = {k: ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32)) for k in keys + project_keys}
+    write(os.path.join(home, '.claude/settings.json'), json.dumps({'env': {k: secrets[k] for k in keys}}))
+    write(os.path.join(app, '.claude/settings.local.json'), json.dumps({'env': {k: secrets[k] for k in project_keys}}))
+    os.makedirs(skills); os.makedirs(tmp)
+    for n in names:
+        os.symlink(f'../../.agents/skills/{n}', os.path.join(skills, n))
+    subprocess.run(['git', 'init', '-q', '-b', 'main', app], check=True, capture_output=True, env=dict(CLEAN_ENV, HOME=home, GIT_CONFIG_GLOBAL='/dev/null'))
+    before = fingerprint(home)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready()
+        selected_row = lambda: next((l for l in a.list_rows() if l.startswith('  > ')), '')
+
+        def titles(kind):
+            rows_, last = [], None
+            a.goto(kind, UP)
+            while a.st['sel'].startswith(kind) and a.st['sel'] != last:
+                last = a.st['sel']
+                rows_.append(re.sub(r'^  > [A-Z]+ +', '', selected_row()))
+                a.key(DOWN)
+            return rows_
+
+        def named(shown):  # project keys, in order: the whole name, then as much of the file name as fits
+            wholes = [f'{k} is plaintext in settings.local.json' for k in project_keys]
+            return len(shown) == len(wholes) and all(t == w or t.endswith('…') and w.startswith(t[:-1]) and ' is plaintext in s' in t for t, w in zip(shown, wholes))
+        got = titles('find:secret:')
+        ok('each plaintext key has a row that names it', got[:2] == [f'{k} is plaintext in settings.json' for k in keys] and named(got[2:]), got)
+        got = titles('find:shortcut:')
+        ok('each broken shortcut has a row that names it', sorted(got) == sorted(f'Broken skill shortcut: {n}' for n in names), got)
+        for name, title in ((keys[1], f'{keys[1]} is plaintext in settings.json'), (names[1], f'Broken skill shortcut: {names[1]}')):
+            a.type('/' + name.lower()).key(ENTER)
+            ok(f'search finds the finding for {name} and shows its name', a.st['sel'].startswith('find:') and title in selected_row(), a.text())
+            a.key(ESC)
+        a.key(TAB)
+        got = titles('find:secret:')
+        ok('a long key name stays whole; only the file name may be cut', named(got), got)
+        ok('q exits 0', a.finish() == 0)
+        out.update(a.verdicts(tag))
+    ok('0 changes under HOME', fingerprint(home) == before)
     return out, {}, {}
 
 
@@ -1750,6 +1800,7 @@ SCENARIO_DOCS = {
     'linked_skills': '80x24 and 160x45 (--size picks one): linked vs loaded skills per tool',
     'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
     'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
+    'finding_titles': '80x24 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
     'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
     'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize keeps item and Explain',
     'restore': '--size (default 80x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
@@ -1828,6 +1879,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('changes', 'fix, preview and undo', [
             task('changes', changes, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('finding_titles', 'repeated findings name their key or skill', [
+            task('finding_titles', finding_titles, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('other_sizes', 'other sizes and live resize', [
             task('real_sizes', real_sizes, c, r, size=(c, r)) for c, r in other_sizes

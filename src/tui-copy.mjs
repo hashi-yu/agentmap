@@ -335,7 +335,8 @@ const UNTIL_YOU_CONFIRM = 'Nothing changes until you confirm.'
 export const FINDINGS = {
   secret: {
     badge: 'security',
-    title: d => `Plaintext API key in ${d.file || 'settings.json'}`,
+    // The name goes first, so a narrow row cuts the file name. "API key: NAME" would be hidden as if NAME were the value.
+    title: d => d.key ? `${d.key} is plaintext in ${d.file || 'settings.json'}` : `Plaintext API key in ${d.file || 'settings.json'}`,
     explain: d => ({
       means: `The key ${d.key} is written as readable text in ${d.project ? 'a settings file of this project' : "Claude Code's settings file"}.`,
       matters: `Security risk. Anyone or any program that can read this file can use the key.${d.project ? ' That includes people you share the project with.' : ''}`,
@@ -404,7 +405,7 @@ export const FINDINGS = {
   },
   shortcut: {
     badge: 'cleanup',
-    title: () => 'Skill shortcut points to nothing',
+    title: d => d.name ? `Broken skill shortcut: ${d.name}` : 'Skill shortcut points to nothing',
     explain: d => ({
       means: `The shortcut ${d.name} points to a skill folder that no longer exists.`,
       matters: 'Harmless clutter. Your AI tools skip it. It is not a security risk.',

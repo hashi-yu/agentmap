@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { safeReadPreview, redactInline, isBlockedCredentialFile, stripAnsiControls, REDACTED } from '../src/redact.mjs'
+import { FINDINGS } from '../src/tui-copy.mjs'
 
 const modeOf = p => fs.lstatSync(p).mode & 0o777
 const MIN = 6 // a leak is any 6 characters of a secret in a row
@@ -1080,4 +1081,27 @@ test('CLI and JSON mask names before clipping and keep real paths for apply and 
   assert.throws(() => fs.lstatSync(link), { code: 'ENOENT' })
   run('backup', '--restore', result.backupId, '--apply')
   assert.equal(fs.readlinkSync(link), target)
+})
+
+test('finding titles name the key or skill, and still pass through the gate', () => {
+  const key = FINDINGS.secret.title, shortcut = FINDINGS.shortcut.title
+  for (const name of ['EXAMPLE_API_KEY', 'OTHER_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'GITHUB_PERSONAL_ACCESS_TOKEN', 'DB_PASS_KEY']) {
+    const title = key({ key: name, file: 'settings.local.json' })
+    assert.equal(title, `${name} is plaintext in settings.local.json`)
+    assert.equal(redactInline(title), title)
+  }
+  for (const name of ['old-lint', 'token-counter', 'api-key-rotation', '日本語']) {
+    const title = shortcut({ name })
+    assert.equal(title, `Broken skill shortcut: ${name}`)
+    assert.equal(redactInline(title), title)
+  }
+  for (const missing of [undefined, null, '']) {
+    assert.equal(key({ key: missing }), 'Plaintext API key in settings.json')
+    assert.equal(shortcut({ name: missing }), 'Skill shortcut points to nothing')
+  }
+  for (const title of [name => key({ key: name }), name => shortcut({ name })]) {
+    const shown = redactInline(title('\x1b[31m' + secret('ghp_') + '\x07\u202e'))
+    assertClean(shown, 'finding title')
+    assert.ok(shown.includes(REDACTED) && !shown.includes('\u202e'), shown)
+  }
 })
