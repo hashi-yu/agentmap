@@ -1848,6 +1848,30 @@ def same_names(cols, rows):
     return out, {}, {}
 
 
+def names_in_column(cols, rows):
+    """A longer name beside them moves the tags to the right: the files of same-named servers must still be readable."""
+    tag, out = f'names in a column {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-column-{cols}'))
+    app = os.path.join(home, 'projects/sample-app1'); os.makedirs(os.path.join(app, '.git'))
+    for rel, name in (('.claude/settings.json', 'docs'), ('.claude/settings.local.json', 'docs'), ('.mcp.json', 'docs-abcdefgh')):
+        write(os.path.join(app, rel), json.dumps({'mcpServers': {name: {'command': 'npx'}}}))
+    before = fingerprint(home)
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready()
+        ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+
+        def check(where):
+            t = re.sub(r'\s+', ' ', ' '.join(a.list_rows()))
+            ok(f'{where}: both files can be read in full', all(f'docs Claude Code, sample-app1/.claude/{f}' in t for f in ('settings.json', 'settings.local.json')) and 'docs-abcdefgh Claude Code, for sample-app1' in t and '…' not in t, t)
+        a.type('/docs').key(ENTER); snapshot(a, 'column-search'); check('Search'); a.key(ESC)
+        a.goto('cat:memory').key(ENTER).goto('memory:mcp').key(ENTER); check('Chat Memory, MCP servers')
+        ok('q exits 0', a.finish() == 0)
+        out.update(a.verdicts(tag))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
 # ───────────────────────── words ─────────────────────────
 DUMP = '''
 const T = await import(process.argv[1])
@@ -2046,6 +2070,7 @@ SCENARIO_DOCS = {
     'mcp_servers': '80x24 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
     'mcp_differs': '80x24 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
     'same_names': '80x24 and 160x45 (--size picks one): MCP servers and config files with the same name never read the same',
+    'names_in_column': '80x24 and 160x45 (--size picks one): files of same-named MCP servers stay readable beside a longer name',
     'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
     'finding_titles': '80x24 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
     'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
@@ -2131,7 +2156,7 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
             task('mcp_differs', mcp_differs, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('same_names', 'servers and files with the same name', [
-            task('same_names', same_names, c, r, size=(c, r)) for c, r in sizes
+            task(fn.__name__, fn, c, r, size=(c, r)) for fn in (same_names, names_in_column) for c, r in sizes
         ]),
         group('changes', 'fix, preview and undo', [
             task('changes', changes, c, r, size=(c, r)) for c, r in sizes

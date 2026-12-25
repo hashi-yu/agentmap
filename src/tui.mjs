@@ -683,8 +683,8 @@ export function runTui({ color = true } = {}) {
     // Its servers have no size, so they line up among themselves and never narrow the bars.
     const barPage = v.items.some(r => r.bar), inBars = r => barPage && !r.id.startsWith('mcp:')
     // Cut off, the tag of a server could lose the one part that tells it from the next, so a tag that does not fit goes below its name.
-    const tagBelow = r => r.tag && !r.sub && r.id.startsWith('mcp:') && sw(clean(r.label)) + 2 + sw(clean(r.tag)) > w - 2
-    const tagged = v.items.filter(r => r.tag && !inBars(r) && !tagBelow(r))
+    const overflows = (r, col) => r.tag && !r.sub && r.id.startsWith('mcp:') && Math.max(col, sw(clean(r.label)) + 2) + sw(clean(r.tag)) > w - 2
+    const tagged = v.items.filter(r => r.tag && !inBars(r) && !overflows(r, 0))
     const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(r => sw(clean(r.label)))), Math.max(12, w - 5 - Math.max(...tagged.map(r => sw(clean(r.tag)))))) + 3 : 0
     const measured = v.items.filter(r => r.tag && inBars(r)), barred = measured.filter(r => r.bar), BAR_MIN = 10, inner = w - 2
     const sizeW = Math.max(0, ...barred.map(r => sw(r.tag))), nameW = Math.max(12, Math.min(inner - sizeW - 4 - BAR_MIN, Math.max(0, ...measured.map(r => sw(clean(r.label))))))
@@ -697,7 +697,7 @@ export function runTui({ color = true } = {}) {
       if (r.h) out.push({ ...line(clean(r.h), CYAN + BOLD), heading: true })
       else if (r.note) out.push(line('  ' + clean(r.note), DIM))
       else {
-        const sel = r.id === v.sel, label = clean(r.label), below = tagBelow(r), sub = below ? clean(r.tag) : r.sub
+        const sel = r.id === v.sel, label = clean(r.label), below = overflows(r, tagCol), sub = below ? clean(r.tag) : r.sub
         if (sel) a = out.length
         out.push({ item: r, sel, t: r.tag && inBars(r) ? withBar(r) : r.tag && !below ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
         if (sub) out.push(...wrap(sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })))
