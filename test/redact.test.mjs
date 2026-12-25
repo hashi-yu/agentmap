@@ -1382,3 +1382,19 @@ test('Codex refresh runs once per process and only caches skill names from a suc
     assert.equal(h.read(h.cache), cached)
   }
 })
+
+test('Codex excludes secret-shaped skill names from refreshes and legacy cache reads', t => {
+  const h = codexProbeHome(t), token = 'ghp_' + 'a'.repeat(36)
+  assert.notEqual(redactInline(token), token)
+  h.stub(`echo "- ${token}: demo (file: r0/demo/SKILL.md)"
+echo "- demo: safe (file: r0/demo/SKILL.md)"`)
+  assert.ok(!h.run('skills', '--ask').includes(token))
+  assert.ok(!h.read(h.cache).includes(token))
+  assert.deepEqual(JSON.parse(h.read(h.cache)).skills, ['demo'])
+  h.stub(`echo "- ${token}: demo (file: r0/demo/SKILL.md)"`)
+  assert.match(h.run('skills', '--ask'), /codex.*failed/)
+  assert.deepEqual(JSON.parse(h.read(h.cache)).skills, ['demo'])
+  h.put(h.cache, JSON.stringify({ skills: [token, 'demo'] }))
+  assert.ok(!h.run('json').includes(token))
+  assert.deepEqual(stateOf(h).agents.find(a => a.id === 'codex').skills, ['demo'])
+})

@@ -345,6 +345,13 @@ function askAgents() { // launches each agent once; costs tokens
   return answers
 }
 
+export const safeCodexSkill = name => typeof name === 'string' && redactInline(name) === name
+
+export function parseCodexSkills(stdout) {
+  const text = stdout.replace(/\\n/g, '\n')
+  return [...text.matchAll(/- ([A-Za-z0-9:_-]+): [^\n]*?\(file: r\d[^)]+\)/g)].map(m => m[1]).filter(safeCodexSkill)
+}
+
 const nativeFile = path.join(CACHE, 'codex-native.json')
 const probes = new Map()
 function probeCodex() {
@@ -353,8 +360,8 @@ function probeCodex() {
     cwd: os.tmpdir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 1 << 24,
   })
-  const text = r.status === 0 && !r.error ? r.stdout.replace(/\\n/g, '\n') : ''
-  const skills = [...text.matchAll(/- ([A-Za-z0-9:_-]+): [^\n]*?\(file: r\d[^)]+\)/g)].map(m => m[1])
+  const text = r.status === 0 && !r.error ? r.stdout : ''
+  const skills = parseCodexSkills(text)
   if (!skills.length) return { how: 'failed', reason: 'no parsable answer', skills: null }
   try { fs.writeFileSync(nativeFile, JSON.stringify({ checkedAt: Date.now(), skills })) } catch { /* still usable in this process */ }
   return { how: 'native', skills }
@@ -370,7 +377,7 @@ function codexNative(ask) {
   const stat = fs.statSync(nativeFile, { throwIfNoEntry: false })
   if (stat && Date.now() - stat.mtimeMs <= 24 * 3600e3) {
     const skills = readJson(nativeFile)?.skills
-    if (Array.isArray(skills) && skills.every(n => typeof n === 'string')) return { how: 'native', skills }
+    if (Array.isArray(skills)) return { how: 'native', skills: skills.filter(safeCodexSkill) }
   }
   return null
 }

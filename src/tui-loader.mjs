@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { AGENTS, codexDisabled, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest } from './collect.mjs'
+import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
@@ -344,7 +344,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     configFiles,
   }
   const saved = loadWarmCache('codex-native')
-  if (Array.isArray(saved?.value.skills)) applyCodex(state, saved.value.skills, saved.value.checkedAt || saved.at)
+  if (Array.isArray(saved?.value.skills)) applyCodex(state, saved.value.skills.filter(safeCodexSkill), saved.value.checkedAt || saved.at)
   return state
 }
 
@@ -544,7 +544,7 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
     ;(async () => {
       try {
         const { stdout } = await execFileAsync('codex', ['debug', 'prompt-input', 'x'], { cwd: os.tmpdir(), timeout: 15000, maxBuffer: 1 << 24 })
-        const names = [...stdout.replace(/\\n/g, '\n').matchAll(/- ([A-Za-z0-9:_-]+): [^\n]*?\(file: r\d[^)]+\)/g)].map(m => m[1])
+        const names = parseCodexSkills(stdout)
         if (!names.length) throw new Error('no skills in output')
         const checkedAt = Date.now()
         applyCodex(state, names, checkedAt)
