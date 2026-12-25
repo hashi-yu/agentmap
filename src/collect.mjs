@@ -22,6 +22,31 @@ export const tilde = p => {
 }
 const exists = p => fs.existsSync(p)
 
+// ---- the project a command was started in (file reads only) ----
+const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
+const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
+/** The Git project around `cwd`, or `cwd` itself. A linked worktree belongs to the project of its main folder. */
+export function findProject(cwd) {
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git')
+    if (exists(dotGit)) {
+      let main = dir
+      const link = /^gitdir:\s*(.+)$/m.exec(readText(dotGit)) // a folder reads as ''
+      if (link) {
+        const gitDir = path.resolve(dir, link[1].trim()), common = readText(path.join(gitDir, 'commondir')).trim()
+        if (common && path.basename(path.resolve(gitDir, common)) === '.git') main = path.dirname(path.resolve(gitDir, common))
+      }
+      return { root: dir, mainReal: realOf(main), name: path.basename(main), inRepo: true }
+    }
+    if (path.dirname(dir) === dir) return { root: cwd, mainReal: realOf(cwd), name: path.basename(cwd) || cwd, inRepo: false }
+  }
+}
+/** Tells whether a folder that a tool recorded is this project, under any of its names. */
+export function projectTest(cwd, project) {
+  const here = new Set([path.resolve(cwd), realOf(cwd), project.root, realOf(project.root), project.mainReal])
+  return dir => here.has(dir) || ([...here].some(p => path.basename(p) === path.basename(dir)) && here.has(realOf(dir)))
+}
+
 // ---- folders that are searched for Git projects ----
 const STANDARD_REPO_ROOTS = ['Projects', 'projects', 'Code', 'code', 'Developer', 'dev', 'src', 'repos', 'work', 'workspace', 'workspaces', 'git', 'GitHub']
 /** Existing folders from MAMEMOP_REPO_ROOTS and the standard list. By real path: on most Macs ~/Projects and ~/projects are one folder. */

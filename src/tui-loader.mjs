@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { AGENTS, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots } from './collect.mjs'
+import { AGENTS, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
@@ -78,23 +78,6 @@ function withIds(list, idOf) {
 }
 
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
-
-/** The Git project around `cwd`, or `cwd` itself. A linked worktree belongs to the project of its main folder. */
-function findProject(cwd) {
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    const dotGit = path.join(dir, '.git')
-    if (exists(dotGit)) {
-      let main = dir
-      const link = /^gitdir:\s*(.+)$/m.exec(statSafe(dotGit)?.isFile() ? readText(dotGit) : '')
-      if (link) {
-        const gitDir = path.resolve(dir, link[1].trim()), common = readText(path.join(gitDir, 'commondir')).trim()
-        if (common && path.basename(path.resolve(gitDir, common)) === '.git') main = path.dirname(path.resolve(gitDir, common))
-      }
-      return { root: dir, mainReal: realOf(main), name: path.basename(main), inRepo: true }
-    }
-    if (path.dirname(dir) === dir) return { root: cwd, mainReal: realOf(cwd), name: path.basename(cwd) || cwd, inRepo: false }
-  }
-}
 
 /** Phase 1: a synchronous snapshot from file reads alone. No subprocess. Items are tagged scope 'global' or 'repo'. */
 export function loadPhase1({ cwd = process.cwd() } = {}) {
@@ -298,14 +281,14 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   withIds(plugins, p => `${p.agent}:${p.name}@${p.marketplace || ''}:${p.project || p.configFile}`)
 
   // 5. MCP (fs-only)
-  const here = new Set([path.resolve(cwd), realOf(cwd), project.root, realOf(project.root), project.mainReal])
-  const isHere = dir => here.has(dir) || ([...here].some(p => path.basename(p) === path.basename(dir)) && here.has(realOf(dir)))
-  const mcp = readMcp({ home: HOME, root: project.root, json, read }).rows.filter(r => !r.project || isHere(r.project)).map(r => ({
-    agent: r.agent, name: r.name, scope: r.scope === 'global' ? 'global' : 'repo', transport: r.transport, target: r.connects, enabled: r.enabled, envKeys: r.envKeys,
+  const isHere = projectTest(cwd, project), servers = readMcp({ home: HOME, root: project.root, isHere, json, read }).rows, shown = servers.filter(r => !r.project || isHere(r.project))
+  const mcp = shown.map(r => ({
+    agent: r.agent, name: r.name, scope: r.scope === 'global' ? 'global' : 'repo', transport: r.transport, target: r.connects, enabled: r.enabled, envKeys: r.envKeys, differs: r.differs,
     file: tilde(r.file), focus: r.key,
     canOpen: !r.project, // this project's entries in ~/.claude.json sit next to its chat history, so that part is never opened
   }))
   withIds(mcp, m => `${m.file}#${m.name}`)
+  mcp.forEach((m, i) => { m.others = shown[i].others.map(o => ({ id: mcp[shown.indexOf(servers[o.at])].id, differs: o.differs })) })
 
   // 6. Folders Codex remembers that are gone (fs-only)
   const codexProjectPaths = [...codexTomlText.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => m[1])

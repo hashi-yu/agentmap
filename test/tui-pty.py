@@ -1653,7 +1653,7 @@ def mcp_servers(cols, rows):
                 ('mcp:~/.config/opencode/opencode.json#open-tool', 'opencode', ['Status Off', 'Connects to npx'], ['file:~/.config/opencode/opencode.json#mcp', 'agent:opencode']),
                 ('mcp:~/projects/app/opencode.jsonc#open-own', 'opencode', ['Status On', 'This project (app)'], ['file:~/projects/app/opencode.jsonc', 'agent:opencode']),
                 ('mcp:~/.gemini/config/mcp_config.json#gravity-web', 'Antigravity', ['Connects to https://<REDACTED>@gravity-web.example.com'], ['file:~/.gemini/config/mcp_config.json#mcpServers', 'agent:antigravity']),
-                ('mcp:~/projects/app/.pi/mcp.json#pi-web', 'pi', ['Status Off', 'Connects to https://<REDACTED>@pi-web.example.com', 'This project (app)'], ['file:~/projects/app/.pi/mcp.json#mcpServers', 'agent:pi']),
+                ('mcp:~/projects/app/.pi/mcp.json#pi-web', 'pi', ['Status Off', 'Connects to https://<REDACTED>@pi-web.example.com', 'This project (app)'], ['file:~/projects/app/.pi/mcp.json#mcpServers', 'agent:pi', 'mcp:~/.pi/agent/mcp.json#pi-web']),
                 ('mcp:~/.claude.json#claude-own', 'Claude Code', ['File ~/.claude.json', 'This project (app)'], ['agent:claude-code'])):
             a.goto(id_, UP).key(SPACE)
             ok(f'Explain for {id_}', a.explained() and f'lets {name} use' in a.pane(), a.pane())
@@ -1669,10 +1669,92 @@ def mcp_servers(cols, rows):
                 if got[-1].endswith('#mcp'):
                     ok('the opencode settings file opens at its servers', '"open-tool"' in a.text() and 'opencode-theme' not in a.text() and 'Only the "mcp" part is shown.' in flat(a), a.text())
                 a.key(LEFT).key(DOWN)
-            ok(f'{id_} leads to its file and tool, and nowhere else', got == below, got)
+            ok(f'{id_} leads to its file, its tool and the other places it is set up in, and nowhere else', got == below, got)
             a.key(LEFT)
         a.key(TAB).goto('cat:mcp').key(ENTER); own = a.st['items']
         ok('This project shows only its own servers', own == 8 and 'Cursor' in a.text() and 'cursor-web' not in a.text(), (own, a.text()))
+        code = a.finish()
+        ok('q exits 0', code == 0)
+        words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
+        ok('0 banned words', not words, words)
+        out.update(a.verdicts(tag))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
+def mcp_differs(cols, rows):
+    """One MCP server set up in several places: tagged in the list, compared on its page, never an alarm."""
+    tag, out = f'MCP differences {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-differs-{cols}'))
+    rng, app = random.Random(47), os.path.join(home, 'projects/app')
+
+    def c(label):
+        secrets[label] = ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32))
+        return secrets[label]
+    f = lambda rel, doc: write(os.path.join(home, rel), json.dumps(doc, indent=2))
+    f('.cursor/mcp.json', {'mcpServers': {
+        'docs': {'command': 'npx', 'args': ['-y', 'plain-argument', '--token', c('cursor argument')]}, 'same': {'command': 'npx', 'args': ['-y', 'x']},
+        'web': {'url': f'https://example.org/mcp?token={c("cursor query")}'}, 'elsewhere': {'command': 'npx'}, 'all': {'command': 'npx', 'args': [c('cursor all')], 'env': {'A': c('cursor env')}}}})
+    f('.config/opencode/opencode.json', {'mcp': {
+        'docs': {'type': 'local', 'command': ['npx', '-y', 'plain-argument', '--token', c('opencode argument')]}, 'same': {'type': 'local', 'command': ['npx', '-y', 'x']},
+        'web': {'type': 'remote', 'url': f'https://example.org/mcp?token={c("opencode query")}'}, 'all': {'type': 'remote', 'url': f'https://{c("opencode host login")}@example.org/', 'enabled': False}}})
+    f('projects/app/.cursor/mcp.json', {'mcpServers': {'docs': {'command': 'npx', 'args': ['-y', 'plain-argument'], 'disabled': True}}})
+    doc = json.loads(read(os.path.join(home, '.claude.json')))
+    doc['projects'][os.path.join(home, 'unrelated')] = {'mcpServers': {'elsewhere': {'command': 'other', 'args': [c('unrelated')]}}}
+    f('.claude.json', doc)
+    before = fingerprint(home)
+    flat = lambda a: re.sub(r'\s+', ' ', a.text())
+    cursor, opencode, own = 'mcp:~/.cursor/mcp.json#', 'mcp:~/.config/opencode/opencode.json#', 'mcp:~/projects/app/.cursor/mcp.json#'
+
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready()
+        ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+        calm = lambda: not re.search(r'differ|Set up in', a.text())
+        ok('the first screen says nothing about it', calm(), a.text())
+
+        a.goto('cat:mcp').key(ENTER); snapshot(a, 'differs-list')
+        for id_, want in ((cursor + 'docs', 'differs'), (cursor + 'same', ''), (cursor + 'web', 'differs'), (cursor + 'elsewhere', ''), (cursor + 'all', 'differs'),
+                          (own + 'docs', 'off, differs'), (opencode + 'docs', 'differs'), (opencode + 'same', ''), (opencode + 'web', 'differs'), (opencode + 'all', 'off, differs')):
+            a.goto(id_, UP if a.st['index'] else DOWN)
+            shown = next((l for l in a.list_rows() if l.lstrip().startswith('> ')), '')
+            ok(f'{id_} is tagged "{want}"', re.fullmatch(r'\s*> ' + id_.split('#')[1] + r'\s*' + want + r'\s*', shown), shown)
+
+        a.goto(cursor + 'docs', UP).key(SPACE)
+        ok('Explain says that it can be on purpose', a.explained() and 'can be on purpose' in a.pane() and 'compare the places' in a.pane(), a.text())
+        a.key(SPACE)
+        for id_, others in (
+                (cursor + 'docs', [('Cursor', 'mcp.json, this project', 'different arguments, status', own + 'docs'), ('opencode', 'opencode.json, all projects', 'different arguments', opencode + 'docs')]),
+                (cursor + 'same', [('opencode', 'opencode.json, all projects', 'same setup', opencode + 'same')]),
+                (cursor + 'web', [('opencode', 'opencode.json, all projects', 'different address', opencode + 'web')]),
+                (opencode + 'all', [('Cursor', 'mcp.json, all projects', 'different program, arguments, address, settings, status', cursor + 'all')]),
+                (cursor + 'elsewhere', [])):
+            a.goto(id_, UP).key(ENTER); snapshot(a, 'differs-' + re.sub(r'\W+', '-', id_))
+            t = '\n'.join(a.list_rows()) if cols >= 110 else a.text()
+            ok(f'{id_} has the section only when there is something to compare', ('Set up in' in t) == bool(others), t)
+            for name, where, what, target in others:
+                ok(f'{id_} names {target}', re.search(rf'{name} +{re.escape(where)}\s*\n\s*{re.escape(what)}\s*(?:\n|$)', t), t)
+                a.goto(target)
+                a.key(ENTER)
+                ok(f'{target} opens from {id_}, and leads back', a.st['page'] == target and 'Set up in' in a.text() and 'no longer here' not in a.text(), a.text())
+                a.key(LEFT)
+                ok(f'back on {id_}', a.st['page'] == id_, a.st['page'])
+            ok(f'{id_} shows no argument', 'plain-argument' not in a.text(), a.text())
+            a.key(LEFT)
+        a.goto(cursor + 'web', UP).key(ENTER)
+        ok('only the hidden part of the address differs, and it stays hidden', 'Connects to https://example.org/mcp?token=<REDACTED>' in flat(a) and 'different address' in a.text(), a.text())
+        a.key(LEFT)
+
+        a.key(LEFT).key(b'/').type('differs').key(ENTER)
+        found = a.text()
+        ok('search finds them by the tag', a.st['filter'] == 'differs' and a.st['items'] >= 7 and re.search(r'docs +Cursor, differs', found) and not re.search(r'same +Cursor', found), found)
+        a.key(ESC)
+        a.key(TAB)
+        ok('the first screen of this project says nothing about it either', calm(), a.text())
+        a.goto('cat:mcp').key(ENTER)
+        ok('This project still tells what differs from the global setup', re.search(r'docs +off, differs', a.text()), a.text())
+        a.goto(own + 'docs').key(ENTER)
+        ok('and its page lists the global places', a.text().count('mcp.json, all projects') == 1 and 'opencode.json, all projects' in a.text(), a.text())
         code = a.finish()
         ok('q exits 0', code == 0)
         words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
@@ -1686,7 +1768,7 @@ def mcp_servers(cols, rows):
 DUMP = '''
 const T = await import(process.argv[1])
 const S = { n: 3, total: 9, key: 'KEY_NAME', app: 'app', name: 'name', tool: 'Tool', toolId: 'codex', script: 'run.sh', moment: 'when a chat starts', by: 'App', role: 'A file.', manual: 3, hooks: 2, changed: 2, commits: 4, other: 1, linked: 5, hasRemote: true, file: 'settings.json' }
-const variants = [S, { ...S, linked: 1, off: 2, canOpen: true }, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
+const variants = [S, { ...S, linked: 1, off: 2, canOpen: true, differs: true }, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
   { ...S, checked: true, codex: true, state: 'missing', event: 'script', unused: true, appGone: true, secret: true, open: true }, { ...S, checked: true, manual: 1, state: 'checking', enabled: true }, { ...S, checked: true, manual: 0, state: 'running-no-app', codex: true, missing: true, project: true, commits: 0, unknown: true, changed: 0, standing: true }, { ...S, here: true, commits: 0, changed: 0, off: true, hasRemote: false, inRepo: true }]
 const strings = new Set(), titles = new Set(), explains = []
 const walk = v => {
@@ -1878,6 +1960,7 @@ SCENARIO_DOCS = {
     'linked_skills': '80x24 and 160x45 (--size picks one): linked vs loaded skills per tool',
     'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
     'mcp_servers': '80x24 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
+    'mcp_differs': '80x24 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
     'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
     'finding_titles': '80x24 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
     'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
@@ -1958,6 +2041,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('mcp_servers', 'MCP servers of every tool', [
             task('mcp_servers', mcp_servers, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('mcp_differs', 'the same MCP server in several places', [
+            task('mcp_differs', mcp_differs, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('changes', 'fix, preview and undo', [
             task('changes', changes, c, r, size=(c, r)) for c, r in sizes

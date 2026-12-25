@@ -215,3 +215,102 @@ test('no secret leaves the reader, and sign-in stores are never opened', t => {
   assert.ok(h.tui().some(r => r.name === 'p' && !r.canOpen))
   assert.ok(!h.tui().some(r => /\s/.test(r.target)), 'arguments are never part of what the TUI shows')
 })
+
+// ---- the same server in several places ----
+const differsOf = (h, name) => h.read().rows.filter(r => r.name === name).map(r => r.differs)
+const pair = (t, a, b) => setup(t, { '.cursor/mcp.json': { mcpServers: { s: a } }, '.config/opencode/opencode.json': { mcp: { s: b } } })
+
+test('one setup written in different ways is the same setup', t => {
+  const env = { B: '1', A: '2' }
+  const h = setup(t, {
+    '.cursor/mcp.json': { mcpServers: { s: { command: 'npx', args: ['-y', 'x', '--port', 80], env } } },
+    '.config/opencode/opencode.json': { mcp: { s: { type: 'local', command: ['npx', '-y', 'x', '--port', '80'], environment: { A: 'other', B: 'values' }, enabled: true } } },
+    '.pi/agent/mcp.json': { mcpServers: { s: { command: 'npx -y x --port 80', env, disabled: false } } },
+    '.codex/config.toml': `[mcp_servers.s]\ncommand = "npx"\nargs = [\n  "-y", # yes\n  'x', "--port",\n  "80",\n]\nenv = { "A" = "a, = } b", B = 'c' }\n`,
+    'app/.codex/config.toml': `[mcp_servers.s]\ncommand = 'npx'\nargs = ["-y", "x", "--port", 80]\nenv.A = "a"\n[mcp_servers.s.env]\nB = "c"\n`,
+  })
+  assert.deepEqual(differsOf(h, 's'), [[], [], [], [], []])
+  assert.deepEqual(h.read().rows.map(r => [...r.envKeys].sort().join()), Array(5).fill('A,B'))
+  assert.ok(h.read().rows.every(r => r.others.length === 4 && r.others.every(o => !o.differs.length)))
+  assert.doesNotMatch(h.cli('mcp'), /set up differently/)
+})
+
+test('each part that differs is named, and only that part', t => {
+  const base = { command: 'npx', args: ['-y', 'x'], env: { A: '1' } }, web = url => ({ url })
+  for (const [a, b, want] of [
+    [base, { ...base, command: 'bunx' }, ['program']],
+    [base, { ...base, args: ['-y', 'x@2'] }, ['arguments']],
+    [base, { ...base, args: ['x', '-y'] }, ['arguments']],
+    [web('https://example.org/a'), web('https://example.org/b'), ['address']],
+    [base, { ...base, env: { B: '1' } }, ['environment']],
+    [base, { ...base, enabled: false }, ['status']],
+    [base, { command: ['bunx', 'x'], disabled: true }, ['program', 'arguments', 'environment', 'status']],
+    [base, { ...web('https://example.org/a'), enabled: false }, ['program', 'arguments', 'address', 'environment', 'status']],
+  ]) {
+    const h = pair(t, a, b)
+    assert.deepEqual(differsOf(h, 's'), [want, want])
+    assert.deepEqual(JSON.parse(h.cli('mcp', '--json')).map(r => r.differs), [want, want])
+    assert.deepEqual(h.tui().map(r => [r.differs, r.others.map(o => o.differs)]), [[want, [want]], [want, [want]]])
+    assert.ok(h.cli('mcp').includes(`set up differently in different places: s (${want.join(', ')})`))
+  }
+})
+
+test('with three places, each one is compared with each other one', t => {
+  const h = setup(t, { '.claude.json': servers('s', 'S'), '.cursor/mcp.json': servers('s'), '.pi/agent/mcp.json': { mcpServers: { s: { command: 'npx', disabled: true } } } })
+  assert.deepEqual(h.tui().map(r => [r.agent, r.name, r.differs, r.others]), [
+    ['claude-code', 's', ['status'], [{ id: '~/.cursor/mcp.json#s', differs: [] }, { id: '~/.pi/agent/mcp.json#s', differs: ['status'] }]],
+    ['claude-code', 'S', [], []],
+    ['cursor', 's', ['status'], [{ id: '~/.claude.json#s', differs: [] }, { id: '~/.pi/agent/mcp.json#s', differs: ['status'] }]],
+    ['pi', 's', ['status'], [{ id: '~/.claude.json#s', differs: ['status'] }, { id: '~/.cursor/mcp.json#s', differs: ['status'] }]],
+  ])
+})
+
+test('an entry that only changes another one differs in what it changes', t => {
+  const h = setup(t, {
+    '.pi/agent/mcp.json': { mcpServers: { off: { command: 'npx', args: ['x'], env: { A: '1' } }, more: { command: 'npx', args: ['x'], env: { A: '1' } } } },
+    'app/.pi/mcp.json': { mcpServers: { off: { enabled: false }, more: { args: ['y'], env: { B: '1' } }, alone: { enabled: true } } },
+    '.cursor/mcp.json': servers('alone'),
+  })
+  assert.deepEqual(['off', 'more', 'alone'].map(n => differsOf(h, n)), [[['status'], ['status']], [['arguments', 'environment'], ['arguments', 'environment']], [[], []]])
+})
+
+test('entries of other projects are never compared, and those of this one are, also from a linked worktree', t => {
+  const other = { mcpServers: { s: { command: 'other' }, mine: { command: 'other' } } }
+  const h = setup(t, { '.cursor/mcp.json': servers('s', 'mine') })
+  h.put('.claude.json', { projects: { '/elsewhere': other, [h.root]: { mcpServers: { mine: { command: 'npx', args: ['y'] } } } } })
+  const brief = list => list.map(r => [r.agent, r.name, r.differs.join()])
+  const want = [['claude-code', 'mine', ''], ['claude-code', 'mine', 'arguments'], ['claude-code', 's', ''], ['cursor', 'mine', 'arguments'], ['cursor', 's', '']]
+  assert.deepEqual(brief(JSON.parse(h.cli('mcp', '--json'))).map(String).sort(), want.map(String).sort())
+  assert.deepEqual(brief(h.tui()), [['claude-code', 'mine', 'arguments'], ['cursor', 's', ''], ['cursor', 'mine', 'arguments']])
+  assert.match(h.cli('mcp'), /set up differently in different places: mine \(arguments\) /)
+
+  fs.mkdirSync(path.join(h.root, '.git/worktrees/w'), { recursive: true })
+  h.put('app/.git/worktrees/w/commondir', '../..\n')
+  h.put('w/.git', `gitdir: ${h.root}/.git/worktrees/w\n`)
+  assert.deepEqual(brief(h.tui(path.join(h.home, 'w'))), [['claude-code', 'mine', 'arguments'], ['cursor', 's', ''], ['cursor', 'mine', 'arguments']])
+})
+
+test('a difference inside a secret is reported by its part alone, and no output holds any of the secret', t => {
+  let n = 0
+  const secrets = [], secret = () => { const s = `Qx${n}pW4m${n++}Hs8GtZ3kLc6RvBnYf5a`; secrets.push(s); return s }
+  const arg = () => ({ command: 'npx', args: ['plain-argument', '--token', secret(), secret()], env: { MY_KEY: secret() } })
+  const web = () => ({ url: `https://me:${secret()}@example.org/${secret()}/mcp?token=${secret()}` })
+  const h = setup(t, {
+    '.cursor/mcp.json': { mcpServers: { args: arg(), web: web(), query: { url: `https://example.org/mcp?token=${secret()}` } } },
+    '.config/opencode/opencode.json': { mcp: { args: { command: ['npx', 'plain-argument', '--token', secret()], environment: { MY_KEY: secret() } }, web: web(), query: { url: `https://example.org/mcp?token=${secret()}` } } },
+    '.codex/config.toml': `[mcp_servers.args]\ncommand = "npx"\nargs = ["plain-argument", "--token", "${secret()}"]\nenv = { MY_KEY = "${secret()}" }\n`,
+    'app/.mcp.json': { mcpServers: { args: arg(), web: web() } },
+  })
+  const rows = h.read().rows
+  for (const r of rows) assert.deepEqual(r.differs, [r.name === 'args' ? 'arguments' : 'address'], `${r.file} ${r.name}`)
+  assert.deepEqual(new Set(rows.filter(r => r.name === 'query').map(r => r.target)), new Set(['https://example.org/mcp?<redacted>']))
+  const all = JSON.parse(h.cli('json')).mcp.rows
+  assert.deepEqual(all.map(r => r.differs), rows.map(r => r.differs))
+  h.cli('diff', '--save')
+  const outputs = { ...shown(h), reader: JSON.stringify(h.read()), everything: h.cli('json'), snapshot: fs.readFileSync(path.join(h.home, 'mamemop-cache/snapshot.json'), 'utf8') }
+  for (const [what, out] of Object.entries(outputs)) {
+    assert.doesNotMatch(out, /plain-argument/, what)
+    for (const s of secrets) for (let i = 0; i + 6 <= s.length; i++) assert.ok(!out.includes(s.slice(i, i + 6)), `${what}: secret ${secrets.indexOf(s)}`)
+  }
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['agent', 'connects', 'differs', 'enabled', 'envKeys', 'file', 'key', 'name', 'others', 'project', 'scope', 'target', 'transport'])
+})

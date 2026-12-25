@@ -572,7 +572,10 @@ const mcp = {
         ...(!r.enabled ? [['info', `${label} is configured but disabled`, 'mamemop mcp --disabled']] : []),
       ]
     }).sort((a, b) => (a[0] === 'warn' ? 0 : 1) - (b[0] === 'warn' ? 0 : 1))
-    findings([...malformed.map(file => ['bad', `malformed JSON in ${file}`]), ...serverFindings])
+    const differing = new Map()
+    for (const r of rows) if (r.differs.length) differing.set(r.name, r.differs)
+    const drift = differing.size ? [['info', `set up differently in different places: ${[...differing].map(([name, parts]) => `${name} (${parts.join(', ')})`).join('; ')}`, 'mamemop tui']] : []
+    findings([...malformed.map(file => ['bad', `malformed JSON in ${file}`]), ...drift, ...serverFindings])
   },
 }
 
