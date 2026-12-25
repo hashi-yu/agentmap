@@ -9,7 +9,7 @@ import { createTheme, renderMascot, isUtf8, uncolored, BOLD, DIM, PLAIN } from '
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const COLOR = /\x1b\[(?:[\d;]*;)?(?:3\d|4\d|9\d|10[0-7])(?:;[\d;]*)?m/, BACKGROUND = /\x1b\[(?:[\d;]*;)?(?:4[0-8]|10[0-7])(?:;[\d;]*)?m/
 const bare = s => s.replace(/\x1b\[[\d;]*m/g, '')
-const AMBIGUOUS = /[─━│╭╮╰╯├┤●▲◇○▀▄█]/u // U+254C, quarter blocks and ASCII are one cell everywhere
+const AMBIGUOUS = /[─━│╭╮╰╯├┤●▲△◇○·▀▄█]/u // U+254C, quarter blocks and ASCII are one cell everywhere
 const cellsOf = (ch, wide) => AMBIGUOUS.test(ch) ? wide : 1
 const measure = s => [...bare(s)].reduce((n, ch) => n + cellsOf(ch, 2), 0)
 const SIZES = [[80, 24], [110, 30], [160, 45]]
@@ -33,7 +33,7 @@ function draw(pieces, cols, rows, wide) {
 }
 /** Everything a theme can draw, as one string. */
 const everything = (theme, opts) => [...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', count: '1 of 2' }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', attention: true }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, joint: 2 }), theme.rule(0, 0, 40)].map(p => p.s + p.t)
-  .concat(theme.brand, theme.pair('a', 'b', 4), theme.bar(0.5, 20), theme.bar(0.5, 20, { heavy: true }), ...['on', 'attention', 'linked', 'off', 'secret'].map(theme.dot), ...['secret', 'attention', 'tidy'].flatMap(m => renderMascot(m, opts).rows)).join('')
+  .concat(theme.brand, theme.pair('a', 'b', 4), theme.bar(0.5, 20), theme.bar(0.5, 20, { heavy: true }), ...['on', 'attention', 'leftover', 'linked', 'off', 'secret', 'quiet'].map(theme.dot), ...['secret', 'attention', 'tidy'].flatMap(m => renderMascot(m, opts).rows)).join('')
 
 test('the palette is the one of the logo, with plain colours where there are only 16', () => {
   const { ink } = createTheme()
@@ -106,9 +106,10 @@ test('only what is confirmed is green, and only secrets are coral', () => {
   const { dot, ink } = createTheme()
   assert.equal(dot('on'), `${ink.green}●${ink.none}`)
   assert.equal(dot('secret'), `${ink.coral}!${ink.none}`)
-  for (const state of ['linked', 'off']) assert.doesNotMatch(dot(state), COLOR)
+  assert.equal(dot('leftover'), `${ink.wood}△${ink.none}`)
+  for (const state of ['linked', 'off', 'quiet']) assert.doesNotMatch(dot(state), COLOR)
   const plain = createTheme({ utf8: false, color: false })
-  assert.deepEqual(['on', 'attention', 'linked', 'off', 'secret'].map(s => bare(plain.dot(s))), ['*', '^', '~', 'o', '!'])
+  assert.deepEqual(['on', 'attention', 'leftover', 'linked', 'off', 'secret', 'quiet'].map(s => bare(plain.dot(s))), ['*', '^', '-', '~', 'o', '!', '.'])
 })
 
 test('a selected row loses its colours and nothing else', () => {
