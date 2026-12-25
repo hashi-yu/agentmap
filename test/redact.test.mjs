@@ -1105,3 +1105,89 @@ test('finding titles name the key or skill, and still pass through the gate', ()
     assert.ok(shown.includes(REDACTED) && !shown.includes('\u202e'), shown)
   }
 })
+
+// ---- what each tool's own files say, as the TUI reads them ----
+const stateOf = (h, cwd = h.homeDir) => {
+  const script = `const L = await import(${JSON.stringify(new URL('../src/tui-loader.mjs', import.meta.url).href)}); const state = L.loadPhase1(); console.log(JSON.stringify({ ...state, memory: L.measureMemory(state) }))`
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd, env: { HOME: h.homeDir, TMPDIR: h.at('tmp'), PATH: h.at('bin') }, encoding: 'utf8' })
+  assertClean(out, 'TUI state')
+  return JSON.parse(out)
+}
+const homeWith = (t, name, files = {}) => {
+  const h = changeHome(name)
+  t.after(h.end)
+  for (const [rel, text] of Object.entries(files)) h.put(rel, text)
+  return h
+}
+const SKILL = name => `---\nname: ${name}\ndescription: What ${name} does.\n---\nBody.\n`
+
+test('pi extensions and OpenCode plugins are plugins, not hooks, and still belong to the app that added them', t => {
+  const h = homeWith(t, 'addons', {
+    '.pi/agent/extensions/herdr-state.ts': `const token = "${secret()}"\n`, '.pi/agent/extensions/mine.ts': '', '.config/opencode/plugins/orca-status.js': '',
+    '.codex/hooks.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'herdr notify' }] }] } }),
+  })
+  const { hooks, plugins, apps } = stateOf(h)
+  assert.deepEqual(hooks.map(x => [x.agent, x.event]), [['codex', 'Stop'], ['codex', 'script']])
+  assert.deepEqual(plugins.filter(p => p.agent !== 'claude-code').map(p => [p.agent, p.name, p.by]), [['pi', 'herdr-state.ts', 'herdr'], ['pi', 'mine.ts', null], ['opencode', 'orca-status.js', 'Orca']])
+  const app = name => { const { hooks, plugins, wrote } = apps.find(a => a.app === name); return [hooks, plugins, wrote.map(w => w.file)] }
+  assert.deepEqual(app('herdr'), [1, 1, ['~/.codex/hooks.json', '~/.pi/agent/extensions/herdr-state.ts']])
+  assert.deepEqual(app('Orca'), [0, 1, ['~/.config/opencode/plugins/orca-status.js']])
+  const ids = new Set(plugins.map(p => p.id))
+  assert.ok(apps.flatMap(a => a.wrote).filter(w => w.plugin).every(w => ids.has(w.plugin.id)))
+})
+
+test('Antigravity reads the shared skills folder, at home and in a project', t => {
+  const h = homeWith(t, 'antigravity', { 'app/.agents/skills/own/SKILL.md': SKILL('own'), 'app/.git/HEAD': '' })
+  const { skills } = stateOf(h, h.at('app'))
+  assert.equal(skills.find(s => s.name === 'demo').linked.antigravity, true)
+  assert.equal(skills.find(s => s.name === 'own').inProject.linked.antigravity, true)
+})
+
+test('chat memory holds the instructions of pi and OpenCode, and says when OpenCode falls back to the file of Claude Code', t => {
+  const h = homeWith(t, 'instructions', { '.pi/agent/AGENTS.md': 'pi\n', '.claude/CLAUDE.md': 'claude\n', 'app/AGENTS.md': 'app\n', 'app/.git/HEAD': '' })
+  const read = () => {
+    const { memory, configFiles } = stateOf(h, h.at('app')), notes = memory.global.filter(m => m.kind === 'instruction')
+    return { configFiles, repo: memory.repo.filter(m => m.kind === 'instruction').map(m => m.name), of: tool => notes.filter(m => tool in m.tools).map(m => [m.name, m.tools[tool], !!m.shared?.includes(tool)]).sort() }
+  }
+  const before = read()
+  assert.deepEqual(before.of('pi'), [['AGENTS.md', true, false], ['~/.pi/agent/AGENTS.md', true, false]])
+  assert.deepEqual(before.of('opencode'), [['AGENTS.md', true, false], ['~/.claude/CLAUDE.md', true, true]])
+  assert.deepEqual(before.of('claude-code'), [['~/.claude/CLAUDE.md', true, false]])
+  assert.deepEqual(before.repo, ['AGENTS.md'])
+  h.put('.config/opencode/AGENTS.md', '') // even an empty one is used instead of the other
+  assert.deepEqual(read().of('opencode'), [['AGENTS.md', true, false]])
+  h.put('.config/opencode/AGENTS.md', 'opencode\n')
+  const after = read()
+  assert.deepEqual(after.of('opencode'), [['AGENTS.md', true, false], ['~/.config/opencode/AGENTS.md', true, false]])
+  assert.deepEqual(after.configFiles.filter(f => ['pi', 'opencode'].includes(f.agent)).map(f => f.path), ['~/.pi/agent/AGENTS.md', '~/.config/opencode/AGENTS.md'])
+})
+
+test('skills that [[skills.config]] turns off are off in Codex, by path or by name, and the last entry wins', t => {
+  const names = ['by-file', 'by-folder', 'by-name', 'back-on', 'untouched', 'both', 'no-answer']
+  const h = homeWith(t, 'skills-config', Object.fromEntries(names.map(n => [`.agents/skills/${n}/SKILL.md`, SKILL(n)])))
+  h.put('.agents/skills/folder-name/SKILL.md', SKILL('real-name'))
+  h.put('.claude/skills/claude-only/SKILL.md', SKILL('claude-only'))
+  h.put('app/.agents/skills/own/SKILL.md', SKILL('own')); h.put('app/.git/HEAD', '')
+  const entry = (key, value, enabled = false) => `[[skills.config]]\n${key} = ${JSON.stringify(value)}\n${enabled == null ? '' : `enabled = ${enabled}\n`}`
+  h.put('.codex/config.toml', [entry('path', h.at('.agents/skills/by-file/SKILL.md')), entry('path', '~/.agents/skills/by-folder'), entry('name', 'by-name'), entry('name', 'back-on'), entry('path', h.at('.agents/skills/back-on/SKILL.md'), true),
+    entry('name', 'real-name'), entry('name', 'claude-only'), entry('name', 'own'), entry('name', 'no-answer', null), '[[skills.config]] # both is not allowed\nname = "both"\npath = "/x"\nenabled = false\n'].join('\n'))
+  h.put('tmp/mamemop-cache/codex-native.json', JSON.stringify({ skills: ['by-name', 'untouched'] })) // answered before by-name was turned off
+  const { skills, agents, memory } = stateOf(h, h.at('app'))
+  assert.deepEqual(skills.filter(s => s.disabledIn.codex).map(s => s.name).sort(), ['by-file', 'by-folder', 'by-name', 'folder-name', 'own'])
+  assert.equal(skills.find(s => s.name === 'own').inProject.disabledIn.codex, true)
+  assert.deepEqual(skills.filter(s => s.loaded.codex).map(s => s.name), ['untouched'])
+  assert.equal(agents.find(a => a.id === 'codex').total, 1)
+  assert.ok(!memory.global.some(m => m.name === 'by-name' && 'codex' in m.tools))
+})
+
+test('a Codex plugin is off only when its settings say so, whatever section comes next', t => {
+  const h = homeWith(t, 'codex-plugins', { '.codex/config.toml': '[plugins."unsaid@m"]\n\n[[skills.config]]\nname = "x"\nenabled = false\n[plugins."off@m"]\nenabled = false\n[plugins."on@m"]\nenabled = true\n[mcp_servers.s]\ncommand = "npx"\n[[skills.config]]\nname = "y"\nenabled = false\n' })
+  const want = [['unsaid', null], ['off', false], ['on', true]], codex = rows => rows.filter(p => p.agent === 'codex').map(p => [p.name, p.enabled])
+  const state = stateOf(h)
+  assert.deepEqual(codex(state.plugins), want)
+  assert.equal(state.mcp.find(m => m.name === 's').enabled, true)
+  const cli = (...args) => execFileSync(process.execPath, [fileURLToPath(new URL('../mamemop.mjs', import.meta.url)), 'plugins', '--agent', 'cx', ...args], { cwd: h.homeDir, env: { HOME: h.homeDir, TMPDIR: h.at('tmp'), PATH: process.env.PATH }, encoding: 'utf8' })
+  assert.deepEqual(codex(JSON.parse(cli('--json'))), want)
+  assert.deepEqual(codex(JSON.parse(cli('--disabled', '--json'))), [['off', false]])
+  assert.match(cli('--all'), /unsaid .*not stated/)
+})
