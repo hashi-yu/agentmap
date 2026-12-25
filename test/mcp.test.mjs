@@ -272,6 +272,9 @@ test('an entry that only changes another one differs in what it changes', t => {
     '.cursor/mcp.json': servers('alone'),
   })
   assert.deepEqual(['off', 'more', 'alone'].map(n => differsOf(h, n)), [[['status'], ['status']], [['arguments', 'environment'], ['arguments', 'environment']], [[], []]])
+  h.put('app/.pi/mcp.json', { mcpServers: { alone: { enabled: false } } })
+  h.put('.claude.json', { mcpServers: { alone: { command: 'bunx' } } })
+  assert.match(h.cli('mcp'), /set up differently in different places: alone \(program, status\) /)
 })
 
 test('entries of other projects are never compared, and those of this one are, also from a linked worktree', t => {

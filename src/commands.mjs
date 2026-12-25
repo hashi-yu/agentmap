@@ -7,6 +7,7 @@ import { redactInline } from './redact.mjs'
 import { AGENTS, APP_STATES, LINK_DIR_AGENT, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
 import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
+import { PARTS } from './mcp.mjs'
 import { runTui } from './tui.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
@@ -573,7 +574,7 @@ const mcp = {
       ]
     }).sort((a, b) => (a[0] === 'warn' ? 0 : 1) - (b[0] === 'warn' ? 0 : 1))
     const differing = new Map()
-    for (const r of rows) if (r.differs.length) differing.set(r.name, r.differs)
+    for (const r of rows) if (r.differs.length) differing.set(r.name, PARTS.filter(p => r.differs.includes(p) || differing.get(r.name)?.includes(p)))
     const drift = differing.size ? [['info', `set up differently in different places: ${[...differing].map(([name, parts]) => `${name} (${parts.join(', ')})`).join('; ')}`, 'mamemop tui']] : []
     findings([...malformed.map(file => ['bad', `malformed JSON in ${file}`]), ...drift, ...serverFindings])
   },
