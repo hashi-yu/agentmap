@@ -280,7 +280,7 @@ export function runTui({ color = true } = {}) {
     mcp: s => { // by tool; what belongs to this project apart, since the same name can be in both places
       const title = (tool, own) => agentName(tool) + (own && scope === 'global' ? `  (${T.SCOPE.here(s.project)})` : '')
       return grouped([...new Set(s.mcp.map(m => m.agent))].flatMap(tool => [false, true].map(own =>
-        [title(tool, own), s.mcp.filter(m => m.agent === tool && (m.scope === 'repo') === own).map(m => row('mcp:' + m.id, m.name, m.enabled ? '' : T.TAG.off))])))
+        [title(tool, own), s.mcp.filter(m => m.agent === tool && (m.scope === 'repo') === own).map(m => row('mcp:' + m.id, m.name, [m.enabled ? '' : T.TAG.off, m.differs.length ? T.MCP.differs : ''].filter(Boolean).join(', ')))])))
     },
     worktrees: s => {
       const loss = w => w.commits + w.changedFiles, group = { onlyHere: [], synced: [], emptyProjects: [], unknown: [] }
@@ -305,7 +305,7 @@ export function runTui({ color = true } = {}) {
         hooks: () => s.hooks.map(h => row('hook:' + h.id, hookTitle(h), agentName(h.agent), null, `${h.by || ''} ${h.file} ${T.HOOK_MOMENT[h.event] || ''}`)),
         apps: () => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state], null, a.dirs.join(' '))),
         plugins: () => s.plugins.map(p => row('plugin:' + p.id, p.name, [agentName(p.agent), p.enabled ? '' : T.TAG.off].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
-        mcp: () => s.mcp.map(m => row('mcp:' + m.id, m.name, agentName(m.agent), null, `${m.target} ${m.file}`)),
+        mcp: () => s.mcp.map(m => row('mcp:' + m.id, m.name, [agentName(m.agent), m.differs.length ? T.MCP.differs : ''].filter(Boolean).join(', '), null, `${m.target} ${m.file}`)),
         worktrees: () => s.worktrees.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w), null, `${w.repo} ${w.branch} ${w.path}`)),
         files: () => s.configFiles.map(f => row('file:' + f.path, f.path, '', null, `${agentName(f.agent)} ${T.fileRole(f.path)}`)),
       }).map(([c, rows]) => [T.CATEGORY[c].name, rows()]),
@@ -318,6 +318,10 @@ export function runTui({ color = true } = {}) {
   function memoryFact(kind, path) {
     const m = state.memory?.[scope].find(x => x.kind === kind && x.path === path)
     return m ? [[T.FACT.memory, T.MEMORY.atStart(m.bytes, m.confirmed)]] : []
+  }
+  function otherSetup({ id, differs }) { // one more place a server is set up in, and below it what is not the same there
+    const m = state.mcp.find(x => x.id === id)
+    return { ...row('mcp:' + id, agentName(m.agent), T.MCP.where(base(m.file), m.scope === 'repo', state.project.inRepo)), sub: differs.length ? T.MCP.different(differs.map(p => T.MCP.parts[p]).join(', ')) : T.MCP.same }
   }
   const itemsOf = rows => rows.filter(r => r.id)
 
@@ -423,8 +427,9 @@ export function runTui({ color = true } = {}) {
         const m = s.mcp.find(x => x.id === key)
         if (!m) return none
         return { kind, title: m.name, facts: [[F.status, m.enabled ? V.on : V.off], [F.tool, agentName(m.agent)], ...(m.target ? [[F.connects, m.target]] : []), scopeFact(m.scope === 'repo'), ...(m.canOpen ? [] : [[F.file, m.file]]), ...(m.envKeys.length ? [[F.settings, m.envKeys.join(', ')]] : [])],
-          explain: () => T.explain('mcp', { name: m.name, tool: agentName(m.agent), toolId: m.agent, web: !['stdio', 'unknown'].includes(m.transport), unknown: m.transport === 'unknown', enabled: m.enabled, canOpen: m.canOpen }),
-          rows: () => [...(m.canOpen ? [row(`file:${m.file}${m.focus ? '#' + m.focus : ''}`, base(m.file), T.REL.settings)] : []), ...(s.agents.some(a => a.id === m.agent) ? [agentRow(m.agent, T.REL.usesIt)] : [])] } // Cursor has no page of its own
+          explain: () => T.explain('mcp', { name: m.name, tool: agentName(m.agent), toolId: m.agent, web: !['stdio', 'unknown'].includes(m.transport), unknown: m.transport === 'unknown', enabled: m.enabled, canOpen: m.canOpen, differs: m.differs.length > 0 }),
+          rows: () => [...(m.canOpen ? [row(`file:${m.file}${m.focus ? '#' + m.focus : ''}`, base(m.file), T.REL.settings)] : []), ...(s.agents.some(a => a.id === m.agent) ? [agentRow(m.agent, T.REL.usesIt)] : []), // Cursor has no page of its own
+            ...(m.others.length ? [GAP, H(T.MCP.heading), ...m.others.map(otherSetup)] : [])] }
       }
       case 'wt': {
         const w = s.worktrees.find(x => x.path === key)
@@ -603,7 +608,7 @@ export function runTui({ color = true } = {}) {
     let head = null
     for (const r of rows) {
       if (r.h) head = r
-      else if (r.id && clean(`${r.label} ${r.tag}`).toLowerCase().includes(q)) { if (head) { if (out.length) out.push(GAP); out.push(head); head = null } out.push(r) }
+      else if (r.id && clean(`${r.label} ${r.tag} ${r.sub || ''}`).toLowerCase().includes(q)) { if (head) { if (out.length) out.push(GAP); out.push(head); head = null } out.push(r) }
     }
     return out.length ? out : [NOTE(T.LABEL.noMatch(fr.filter))]
   }
@@ -675,6 +680,7 @@ export function runTui({ color = true } = {}) {
         const sel = r.id === v.sel, label = clean(r.label)
         if (sel) a = out.length
         out.push({ item: r, sel, t: r.tag && barred.length ? withBar(r) : r.tag ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
+        if (r.sub) out.push(...wrap(r.sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })))
         if (sel && inlineAt) { out.push(line(), ...inlineAt.map(l => ({ ...l, indent: 4 })), line()); blockH = inlineAt.length + 2; afterBlock = true }
         if (sel) b = out.length
       }

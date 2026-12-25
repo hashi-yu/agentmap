@@ -233,6 +233,16 @@ export const REL = {
   script: 'script', settings: 'settings file', mainFolder: 'main folder',
 }
 
+// ── The same MCP server in several places. `parts`: what can differ, by the names mcp.mjs gives them. ──
+export const MCP = {
+  heading: 'Set up in',
+  differs: 'differs',
+  different: parts => `different ${parts}`,
+  same: 'same setup',
+  parts: { program: 'program', arguments: 'arguments', address: 'address', environment: 'settings', status: 'status' },
+  where: (file, own, inRepo) => `${file}, ${own ? `this ${inRepo ? 'project' : 'folder'}` : 'all projects'}`,
+}
+
 // ── Can a tool use this skill? ──
 export const REACH = { loads: 'loads it', linked: 'linked', off: 'turned off in settings', none: 'no link' }
 
@@ -532,9 +542,9 @@ export const EXPLAIN = {
     hint: 'mamemop plugins',
   }),
   mcp: d => ({
-    means: `${d.name} lets ${d.tool} use ${d.web ? 'a service on the web' : d.unknown ? 'an outside program or website' : 'a program on this Mac'}. It is turned ${d.enabled ? 'on' : 'off'}.`,
+    means: `${d.name} lets ${d.tool} use ${d.web ? 'a service on the web' : d.unknown ? 'an outside program or website' : 'a program on this Mac'}. It is turned ${d.enabled ? 'on' : 'off'}.${d.differs ? ' The same name is also set up differently in another place, which can be on purpose.' : ''}`,
     matters: !d.enabled ? 'Harmless clutter. It is not used while it is off.' : d.web ? 'Chat data can be sent to this website, and its tools use some chat memory. Keep it only if you trust it.' : 'It runs with your permissions, and its tools use some chat memory. Keep it only if you trust it.',
-    todo: d.canOpen ? 'Press Enter to see the settings file behind it.' : 'Press Enter to see which settings file lists it.',
+    todo: d.differs ? 'Press Enter to compare the places it is set up in.' : d.canOpen ? 'Press Enter to see the settings file behind it.' : 'Press Enter to see which settings file lists it.',
     hint: 'mamemop mcp',
   }),
   worktree: d => ({

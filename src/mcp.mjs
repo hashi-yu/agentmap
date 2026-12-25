@@ -1,6 +1,6 @@
 // The one reader of MCP server settings, for every supported tool. Used by the CLI and the TUI.
 // File reads only: no subprocess, no network. Rows hold no secret values: addresses go through redactInline(),
-// and of environment settings only the names are kept.
+// and of environment settings only the names are kept. Arguments are compared in memory, and only the word "arguments" comes out.
 import fs from 'node:fs'
 import path from 'node:path'
 import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
@@ -41,31 +41,47 @@ export function parseTomlSections(text) {
   return sections
 }
 
-function tomlString(lines, key) {
+/** The value that starts at `at`, and where it ends: a string, a list, or a table with its key names only. Anything else is given as text. */
+function tomlValue(raw, at = 0) {
+  const skip = chars => { while (at < raw.length && chars.includes(raw[at])) at++ }
+  skip(' \t')
+  const open = raw[at]
+  if (open === '"') {
+    let out = ''
+    for (at++; at < raw.length && raw[at] !== '"'; at++) {
+      if (raw[at] === '\\' && at + 1 < raw.length) { at++; out += raw[at] === 'n' ? '\n' : raw[at] === 't' ? '\t' : raw[at] } else out += raw[at]
+    }
+    return [out, at + 1]
+  }
+  if (open === "'") {
+    const end = raw.indexOf("'", at + 1), to = end < 0 ? raw.length : end
+    return [raw.slice(at + 1, to), to + 1]
+  }
+  if (open === '[' || open === '{') {
+    const list = [], table = {}, close = open === '[' ? ']' : '}'
+    for (at++; ;) {
+      skip(' \t,')
+      if (at >= raw.length || raw[at] === close) break
+      if (open === '{') {
+        const key = /^(?:"([^"]*)"|'([^']*)'|([^\s=,}]+))\s*=/.exec(raw.slice(at))
+        if (!key) break
+        table[key[1] ?? key[2] ?? key[3]] = null
+        at += key[0].length
+      }
+      const [value, end] = tomlValue(raw, at)
+      if (open === '[') list.push(value)
+      at = Math.max(end, at + 1)
+    }
+    return [open === '[' ? list : table, at + 1]
+  }
+  const bare = /^[^\s#,\]}]*/.exec(raw.slice(at))[0]
+  return [bare, at + bare.length]
+}
+
+function tomlGet(lines, key) {
   for (const line of lines) {
     const m = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`).exec(line)
-    if (!m) continue
-    const raw = m[1].trim()
-    if (raw.startsWith('"')) {
-      let out = ''
-      for (let i = 1; i < raw.length; i++) {
-        const ch = raw[i]
-        if (ch === '\\' && i + 1 < raw.length) {
-          i++
-          out += raw[i] === 'n' ? '\n' : raw[i] === 't' ? '\t' : raw[i]
-          continue
-        }
-        if (ch === '"') break
-        out += ch
-      }
-      return out
-    }
-    if (raw.startsWith("'")) {
-      const end = raw.indexOf("'", 1)
-      return end > 0 ? raw.slice(1, end) : raw.slice(1)
-    }
-    const bare = /^[^\s#]+/.exec(raw)
-    return bare ? bare[0] : ''
+    if (m) return tomlValue(m[1])[0]
   }
   return null
 }
@@ -202,6 +218,34 @@ function programOf(def) {
 // Key names only: values are never copied out.
 const envKeysOf = def => [...new Set(['env', 'environment'].flatMap(field => isObject(def[field]) ? Object.keys(def[field]) : []))]
 
+// ---- the same server in several places ----
+export const PARTS = ['program', 'arguments', 'address', 'environment', 'status']
+/**
+ * What is compared, one text per part. These hold raw values, so they never leave readMcp().
+ * `base`: the parts of the entry that this one only changes. Without it, an entry that describes no server has a status and nothing else.
+ */
+function partsOf(def, enabled, base) {
+  const status = String(enabled), args = def.args == null ? null : [def.args].flat()
+  const environment = envKeysOf(def).sort()
+  if (base?.program != null) return { ...base, ...(args && { arguments: JSON.stringify(args.map(String)) }), environment: JSON.stringify([...new Set([...JSON.parse(base.environment), ...environment])].sort()), status }
+  if (!describesServer(def)) return { status }
+  const [first = ''] = commandOf(def), program = programOf(def)
+  const inFirst = program === first ? [] : first.trim().split(/\s+/).slice(1), rest = Array.isArray(def.command) ? def.command.slice(def.command.indexOf(first) + 1) : []
+  return { program, arguments: JSON.stringify([...inFirst, ...rest, ...(args || [])].map(String)), address: addressOf(def) || '', environment: JSON.stringify(environment), status }
+}
+/** Adds to each row `others`, the rows with the same name as [{ at: index in rows, differs }], and `differs`, every part that is not the same in all of them. */
+function compare(rows, parts, isHere) {
+  const byName = new Map()
+  rows.forEach((r, at) => {
+    Object.assign(r, { differs: [], others: [] })
+    if (!r.project || isHere(r.project)) byName.set(r.name, [...(byName.get(r.name) || []), at])
+  })
+  for (const same of byName.values()) for (const a of same) {
+    rows[a].others = same.filter(b => b !== a).map(b => ({ at: b, differs: PARTS.filter(p => p in parts[a] && p in parts[b] && parts[a][p] !== parts[b][p]) }))
+    rows[a].differs = PARTS.filter(p => rows[a].others.some(o => o.differs.includes(p)))
+  }
+}
+
 // ---- where each format keeps its servers: [[key of the file, servers by name]] ----
 const mcpServers = doc => isObject(doc.mcpServers) ? [['mcpServers', doc.mcpServers]] : []
 const FORMATS = {
@@ -223,7 +267,9 @@ const FORMATS = {
       const def = servers[parsed.name] ||= { env: {} }
       if (parsed.sub === 'env') for (const key of tomlKeyNames(section.lines)) def.env[key] = null
       else if (!parsed.sub) {
-        for (const key of ['command', 'type', ...ADDRESS]) def[key] = tomlString(section.lines, key)
+        for (const key of ['command', 'args', 'type', ...ADDRESS]) def[key] = tomlGet(section.lines, key)
+        const env = tomlGet(section.lines, 'env')
+        for (const key of [...(isObject(env) ? Object.keys(env) : []), ...tomlKeyNames(section.lines).filter(k => k.startsWith('env.')).map(k => k.slice(4))]) def.env[key] = null
         for (const key of ['enabled', 'disabled']) def[key] = tomlBool(section.lines, key)
       }
     }
@@ -262,19 +308,20 @@ const LAYERED = new Set(['codex', 'opencode', 'pi']) // here a project entry can
  *   project:  the folder an entry of ~/.claude.json belongs to; null for every other row
  *   target:   the address, or the command as the CLI shows it (of a list, only the program); connects: the address, or the program
  *   key:      the part of the file that lists it, or null when that part cannot be shown on its own
+ *   differs, others: see compare(). Entries of ~/.claude.json for projects that are not `isHere` are left out of it.
  */
-export function readMcp({ home, root, json = jsonReader(), read = fileReader() }) {
-  const rows = [], malformed = [], globalFiles = new Set()
+export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(root), json = jsonReader(), read = fileReader() }) {
+  const rows = [], parts = [], malformed = [], globalFiles = new Set()
   const add = (source, scope, file, key, defs, { project = null, off = [] } = {}) => {
     for (const [name, def] of Object.entries(isObject(defs) ? defs : {})) {
       if (name.startsWith('$') || !isObject(def)) continue
       const base = scope === 'project' && LAYERED.has(source.agent) && !describesServer(def) && rows.findLast(r => r.agent === source.agent && r.scope === 'global' && r.name === name)
-      const address = addressOf(def)
+      const address = addressOf(def), enabled = (base && !hasSwitch(def) ? base.enabled : isOn(def)) && !off.includes(name)
+      parts.push(partsOf(def, enabled, base && parts[rows.indexOf(base)]))
       rows.push({
         agent: source.agent, scope, project, name,
         ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: redactInline(address || programOf(def)) }),
-        enabled: (base && !hasSwitch(def) ? base.enabled : isOn(def)) && !off.includes(name),
-        envKeys: envKeysOf(def), file, key,
+        enabled, envKeys: envKeysOf(def), file, key,
       })
     }
   }
@@ -304,5 +351,6 @@ export function readMcp({ home, root, json = jsonReader(), read = fileReader() }
   for (const [source, { file, doc, plain }] of opened) {
     for (const [key, defs] of FORMATS[source.format](doc)) add(source, 'project', file, plain ? key : null, defs, { off: source.file === '.mcp.json' ? off : [] })
   }
+  compare(rows, parts, isHere)
   return { rows, malformed }
 }

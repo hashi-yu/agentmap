@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { tilde, AGENTS, collectSkills, collectHooks, collectApps, collectUnused, repoRoots } from './collect.mjs'
+import { tilde, AGENTS, collectSkills, collectHooks, collectApps, collectUnused, repoRoots, findProject, projectTest } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 
@@ -519,8 +519,8 @@ export function collectPlugins() {
 // ---- mcp ----
 export function collectMcp({ cwd = process.cwd() } = {}) {
   const { abs, repoRoot } = projectRoot(cwd)
-  const { rows: found, malformed } = readMcp({ home: HOME, root: repoRoot || abs })
-  const rows = found.map(({ agent, scope, name, transport, target, enabled, envKeys, file }) => ({ agent, scope, name, transport, target, enabled, envKeys, file: tilde(file) }))
+  const { rows: found, malformed } = readMcp({ home: HOME, root: repoRoot || abs, isHere: projectTest(abs, findProject(abs)) })
+  const rows = found.map(({ agent, scope, name, transport, target, enabled, envKeys, file, differs }) => ({ agent, scope, name, transport, target, enabled, envKeys, file: tilde(file), differs }))
   const byAgent = {}
   for (const row of rows) byAgent[row.agent] = (byAgent[row.agent] || 0) + 1
   return { rows, malformed: malformed.map(tilde), totals: { total: rows.length, byAgent } }
