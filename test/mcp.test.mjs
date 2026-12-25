@@ -83,7 +83,7 @@ test('a server is off when enabled is false or disabled is true, in every format
 test('opencode: mcp.servers.<name>, mcp.<name>, and an older server that is itself called "servers"', t => {
   const file = '.config/opencode/opencode.json', h = setup(t, { [file]: { mcp: { timeout: { startup: 5 }, servers: { docs: { type: 'local', command: ['npx', '-y', 'docs'], disabled: true }, web: { type: 'remote', url: 'https://example.org/mcp' } } } } })
   const brief = () => h.read().rows.map(r => [r.name, r.transport, r.target, r.connects, r.enabled])
-  assert.deepEqual(brief(), [['docs', 'stdio', 'npx -y docs', 'npx', false], ['web', 'http', 'https://example.org/mcp', 'https://example.org/mcp', true]])
+  assert.deepEqual(brief(), [['docs', 'stdio', 'npx', 'npx', false], ['web', 'http', 'https://example.org/mcp', 'https://example.org/mcp', true]])
   h.put(file, { mcp: { servers: { docs: { command: ['new'] } }, docs: { command: ['old'] }, other: { command: ['b'] } } })
   assert.deepEqual(brief(), [['docs', 'stdio', 'new', 'new', true], ['other', 'stdio', 'b', 'b', true]])
   h.put(file, { mcp: { servers: { type: 'local', command: ['a'] } } })
@@ -104,6 +104,54 @@ test('a project entry that only switches a server keeps what the global file say
 test('servers of .mcp.json that project settings turn off are off in the CLI too', t => {
   const h = setup(t, { 'app/.mcp.json': servers('a', 'b'), 'app/.claude/settings.local.json': { disabledMcpjsonServers: ['a'] } })
   for (const list of [JSON.parse(h.cli('mcp', '--json')), h.tui()]) assert.deepEqual(list.map(r => [r.name, r.enabled]), [['a', false], ['b', true]])
+})
+
+// Every way a server can be shown, as one text each.
+function shown(h) {
+  const script = `const C = await import(${JSON.stringify(new URL('../src/collect-extra.mjs', import.meta.url).href)}); console.log(JSON.stringify(C.collectMcp()))`
+  return {
+    collectMcp: execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: h.root, env: { HOME: h.home, TMPDIR: h.home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' }),
+    all: h.cli('mcp', '--all'), json: h.cli('mcp', '--json'), dashboard: h.cli('mcp'), tui: JSON.stringify(h.tui()),
+  }
+}
+
+test('Codex: nothing inside a multi-line string or list is read as a setting', t => {
+  const fake = '[profile]\nPRIVATE_CANARY=abc\n[mcp_servers.spoof]\ncommand = "PRIVATE_ENV_VALUE"\nenabled = false\n'
+  const values = {
+    basic: `"""\n${fake}"""`, literal: `\'\'\'\n${fake}\'\'\'`,
+    'escaped quotes': `"""\\"""\n${fake}\\\\"""`, 'other quotes': `"""\n\'\'\'\n"" ${fake}"""`, 'literal with the other quotes': `\'\'\'\n"""\\\n${fake}\'\'\'`,
+    'quotes before the end': `"""\n${fake}"""""`, 'after a string that looks like a start': `"\\"" # """\nX = """\n${fake}"""`,
+    list: `[\n"""\n${fake}""", # ]\n\'\'\'\n${fake}\'\'\',\n]`,
+  }
+  for (const eol of ['\n', '\r\n']) for (const [what, value] of Object.entries(values)) {
+    const text = `[mcp_servers.demo]\ncommand = "npx"\n[mcp_servers.demo.env]\nCONFIG = ${value}\nAFTER = "x"\n[mcp_servers.last]\ncommand = """\nlast"""\n`
+    const h = setup(t, { '.codex/config.toml': text.replaceAll('\n', eol), 'app/.codex/config.toml': text.replaceAll('\n', eol) })
+    const { rows } = h.read()
+    assert.deepEqual(rows.map(r => [r.scope, r.name, r.connects, r.enabled]), ['global', 'project'].flatMap(s => [[s, 'demo', 'npx', true], [s, 'last', 'last', true]]), what)
+    assert.deepEqual(rows[0].envKeys.filter(k => k !== 'X'), ['CONFIG', 'AFTER'], what)
+    assert.doesNotMatch(JSON.stringify(rows), /PRIVATE|spoof/, what)
+  }
+  const h = setup(t, { 'app/.codex/config.toml': `[mcp_servers.demo]\ncommand = "npx"\n[mcp_servers.demo.env]\nCONFIG = """\n${fake}"""\nOTHER = \'\'\'\n${fake}\'\'\'\n[mcp_servers.demo2.env]\nOPEN = """\n${fake}` })
+  for (const [where, out] of Object.entries(shown(h))) {
+    assert.match(out, /demo/, where)
+    assert.doesNotMatch(out, /PRIVATE|spoof/, where)
+  }
+  assert.doesNotMatch(h.cli('audit', '--all'), /PRIVATE|spoof/)
+})
+
+test('headers passed to a command are never shown, whatever they are called', t => {
+  const url = 'https://example.org/mcp', headers = [['--header', 'X-Session: PRIVATE_SESSION'], ['-H', 'X-Api-Key: PRIVATE_KEY'], ['--header=X-Custom-Auth: PRIVATE_AUTH'], ['-HX-Other: PRIVATE_OTHER']]
+  const lists = Object.fromEntries(headers.map((h, i) => [`list${i}`, { type: 'local', command: ['npx', '-y', 'mcp-remote', url, ...h, 'PRIVATE_LAST'] }]))
+  const texts = Object.fromEntries(headers.flatMap(([flag, value = ''], i) => [`${flag} ${value}`, `${flag} "${value}"`, `"${flag}" '${value}'`].map((h, n) => [`text${i}${n}`, { command: `npx mcp-remote ${url} ${h}` }])))
+  const h = setup(t, { '.config/opencode/opencode.json': { mcp: { servers: lists } }, 'app/opencode.jsonc': { mcp: lists }, '.cursor/mcp.json': { mcpServers: texts } })
+  for (const [where, out] of Object.entries(shown(h))) {
+    assert.match(out, /list3/, where)
+    assert.doesNotMatch(out, /PRIVATE/, where)
+  }
+  const rows = JSON.parse(h.cli('mcp', '--json'))
+  for (const r of rows.filter(r => r.agent === 'opencode')) assert.equal(r.target, 'npx')
+  h.cli('diff', '--save')
+  assert.doesNotMatch(fs.readFileSync(path.join(h.home, 'mamemop-cache/snapshot.json'), 'utf8'), /PRIVATE/)
 })
 
 test('comments and trailing commas go, strings stay', t => {

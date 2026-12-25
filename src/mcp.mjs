@@ -6,10 +6,30 @@ import path from 'node:path'
 import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
 
 // ---- minimal TOML readers (no dependencies; key names only where values are sensitive) ----
+const TOML_TOKEN = /#[^\n]*|"""[^"\\]*(?:(?:\\[\s\S]?|"(?!""))[^"\\]*)*(?:"{3,5}|$)|'''[\s\S]*?(?:'{3,5}|$)|"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|[[\]{}\n]/g
+/**
+ * One line per setting: a string or list written over several lines is joined, and comments go. Without this, text inside
+ * a multi-line string would read as settings of its own. One that never ends takes the rest of the file with it.
+ */
+function tomlLines(text) {
+  let depth = 0
+  return text.replace(TOML_TOKEN, token => {
+    if (token[0] === '#') return ''
+    if (token === '\n') return depth ? ' ' : token
+    if (token === '[' || token === '{') depth++
+    else if (token === ']' || token === '}') depth = Math.max(0, depth - 1)
+    const quote = /^(?:"""|''')/.exec(token)?.[0]
+    if (!quote) return token
+    const inner = token.slice(3).replace(/^\r?\n/, ''), body = inner.endsWith(quote) ? inner.slice(0, -3) : inner
+    if (quote === "'''") return JSON.stringify(body)
+    return `"${body.replace(/\\[ \t]*\r?\n\s*|\\[\s\S]?|"|\r?\n/g, m => /^\\[ \t]*\r?\n/.test(m) ? '' : m === '"' ? '\\"' : m[0] === '\\' ? m : '\\n')}"`
+  }).split(/\r?\n/)
+}
+
 export function parseTomlSections(text) {
   const sections = []
   let current = null
-  for (const line of String(text || '').split(/\r?\n/)) {
+  for (const line of tomlLines(String(text || ''))) {
     const head = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(line)
     if (head) {
       current = { name: head[1].trim(), lines: [] }
@@ -61,18 +81,9 @@ export function tomlBool(lines, key) {
 // Returns ONLY the key names on `key = value` lines. Values are never captured or returned.
 export function tomlKeyNames(lines) {
   const keys = []
-  let inMulti = null
   for (const line of lines) {
-    if (inMulti) {
-      if (line.includes(inMulti)) inMulti = null
-      continue
-    }
-    const head = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*/.exec(line)
-    if (!head) continue
-    keys.push(head[1] || head[2] || head[3])
-    const rest = line.slice(head[0].length)
-    const triple = /^("""|''')/.exec(rest)
-    if (triple && !rest.slice(3).includes(triple[1])) inMulti = triple[1]
+    const head = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=/.exec(line)
+    if (head) keys.push(head[1] || head[2] || head[3])
   }
   return keys
 }
@@ -171,7 +182,8 @@ function redactTarget(raw) {
       return REDACTED
     }
   }
-  const parts = raw.split(/\s+/)
+  // A header can have any name, and its value any shape: hide everything from the first one on.
+  const parts = raw.replace(/(\s["']?(?:--headers?(?![\w-])|-H))[\s\S]*$/, `$1 ${REDACTED}`).split(/\s+/)
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i], eq = p.indexOf('=')
     if (eq > 0 && SECRET_ARG.test(p.slice(0, eq))) parts[i] = p.slice(0, eq + 1) + '<redacted>'
@@ -248,7 +260,7 @@ const LAYERED = new Set(['codex', 'opencode', 'pi']) // here a project entry can
  * Every configured server: { rows, malformed: [file] }. All paths are absolute.
  * A row is { agent, scope: 'global'|'project', project, name, transport, target, connects, enabled, envKeys, file, key }.
  *   project:  the folder an entry of ~/.claude.json belongs to; null for every other row
- *   target:   the address, or the command as the CLI shows it; connects: the address, or the program without arguments
+ *   target:   the address, or the command as the CLI shows it (of a list, only the program); connects: the address, or the program
  *   key:      the part of the file that lists it, or null when that part cannot be shown on its own
  */
 export function readMcp({ home, root, json = jsonReader(), read = fileReader() }) {
@@ -260,7 +272,7 @@ export function readMcp({ home, root, json = jsonReader(), read = fileReader() }
       const address = addressOf(def)
       rows.push({
         agent: source.agent, scope, project, name,
-        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || commandOf(def).join(' ')), connects: redactInline(address || programOf(def)) }),
+        ...(base ? { transport: base.transport, target: base.target, connects: base.connects } : { transport: transportOf(def), target: redactTarget(address || (Array.isArray(def.command) ? programOf(def) : def.command)), connects: redactInline(address || programOf(def)) }),
         enabled: (base && !hasSwitch(def) ? base.enabled : isOn(def)) && !off.includes(name),
         envKeys: envKeysOf(def), file, key,
       })
