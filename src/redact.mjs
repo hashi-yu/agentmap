@@ -12,7 +12,12 @@ const MAX_FOCUS_BYTES = 8 * 1024 * 1024 // one part of a JSON file can only be c
 
 // ---- layer 1: files that are never opened ----
 const BLOCKED_FILE = /(?:^|\/)(?:\.?credentials(?:\.[^/]+)?|auth\.(?:json|lock|toml|ya?ml)(?:\.[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.envrc|\.env(?:\.[^/]+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]*\.(?:pem|key|p8|p12|pfx|enc|jks|keystore|gpg|asc)|secrets?\.[^/]+)$|\/\.(?:ssh|gnupg)\//i
-export const isBlockedCredentialFile = file => BLOCKED_FILE.test(String(file))
+const MCP_CREDENTIALS = /(?:^|\/)(?:mcp-auth|mcp_oauth_tokens)\.json$/i
+export function isBlockedCredentialFile(file) {
+  const name = String(file).replaceAll('\\', '/')
+  return BLOCKED_FILE.test(name) || MCP_CREDENTIALS.test(name) ||
+    (/\/models\.json$/i.test(name) && /(?:^|\/)\.pi\//i.test(name))
+}
 
 // Escape sequences and control characters (all but tab and newline) could corrupt or drive the terminal;
 // bidi overrides could make a line read as something else.
