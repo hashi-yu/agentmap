@@ -55,7 +55,7 @@ node mamemop/mamemop.mjs
 
 ## More
 
-**Keys:** `↑` `↓` move, `Enter` open, `←` back, `Space` explain, `v` next view of a list row (Overview, Read, Tools, Memory), `/` search, `Tab` this project or all Mac, `f` preview fix, `u` undo, `r` refresh, `q` quit.
+**Keys:** `↑` `↓` move, `Enter` open, `←` back, `Space` explain, `v` next view of a list row (Overview, Read, Tools, Memory), `/` search, `Tab` this project or all Mac, `f` preview fix, `u` undo, `r` refresh, `?` all keys, `q` quit.
 
 **Commands:** inspect with `status`, `skills`, `mcp`, or `worktrees`. Diagnose with `audit` or `bloat`. Tidy with `clean` or `fix`, which only preview unless you add `--apply`. See them all with `npx mamemop --help`.
 
