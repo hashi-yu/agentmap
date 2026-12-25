@@ -37,6 +37,7 @@ export const SCOPE = {
 
 // ── Around the page: numbers in the header, titles of frames, and what the bean says on the first screen ──
 export const HEAD = { keys: n => plural(n, 'key'), check: n => `${n} to check`, tools: n => plural(n, 'tool') }
+export const THEME = { now: name => `Theme: ${name}` }
 export const FRAME = { sweep: 'Worth a sweep', home: 'Housekeeping', overview: 'Overview', fix: 'Fix', undo: 'Undo', keys: 'Keys', more: n => `${n} more` }
 export const MASCOT = {
   secret: n => n === 1 ? 'Found a key sitting out in the open.' : `Found ${n} keys sitting out in the open.`,
@@ -139,6 +140,7 @@ export const EXPLAIN_HEADINGS = { means: 'What this means', matters: 'Why it mat
 export const FOOTER = {
   move: ['↑↓ move', '↑↓ move'],
   scroll: ['↑↓ scroll', '↑↓ scroll'],
+  theme: ['t theme', 't theme'],
   keys: ['? keys', '? all keys'],
   closeKeys: ['? or Esc close', '? or Esc close'],
   open: ['Enter open', 'Enter or → open'],
@@ -175,7 +177,8 @@ export const KEYS = [
   ['Tab', 'Only this project, or all of this Mac'],
   ['f', 'Preview a fix. Nothing changes until you confirm'],
   ['u', 'Undo the last fix'],
-  ['r', 'Refresh, and ask Codex which skills it loads'],
+  ['t', 'Next theme, saved for next time'],
+  ['r', 'Refresh, and ask Codex what it loads'],
   ['q', 'Quit'],
 ]
 export const asciiKey = key => ({ '↑ ↓': 'Up Down', 'Enter →': 'Enter', '←': 'Left' })[key] || key

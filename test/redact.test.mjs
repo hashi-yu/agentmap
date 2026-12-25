@@ -993,6 +993,16 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
     assert.equal(run('tui', '--json').code, 1)
     assert.match(run('tui', '--json').err, /tui has no JSON output/)
 
+    // --theme belongs to the TUI alone, takes 4 names, and is checked before anything else happens.
+    assert.match(tui.out, /--theme <bean\|retro\|pastel\|toy>/)
+    assert.match(tui.out, /--theme, then MAMEMOP_THEME, then the saved one, then bean/)
+    for (const name of ['nope', '', 'toString', 'constructor', 'valueOf', '__proto__']) assert.deepEqual(run('tui', `--theme=${name}`), { code: 1, out: '', err: `mamemop: unknown theme "${name}" (use bean, retro, pastel, toy)\n` })
+    for (const name of ['bean', 'retro', 'pastel', 'toy']) assert.match(run('tui', '--theme', name).err, /needs an interactive terminal/)
+    assert.match(run('tui', '--theme').err, /--theme needs a value/)
+    for (const name of ['status', 'here', 'skills', 'hooks', 'mcp', 'clean', 'fix', 'backup', 'json']) assert.deepEqual(run(name, '--theme', 'bean'), { code: 1, out: '', err: `mamemop: unknown option --theme for "${name}" (see mamemop ${name} --help)\n` })
+    assert.equal(run('--theme', 'bean').code, 1) // without a terminal this is status
+    assert.ok(!fs.existsSync(h.at('.config')))
+
     // 2. top-level options do not advertise --apply; it is scoped to clean, fix and backup.
     const options = top.out.split('\nOptions\n')[1].split('\n\n')[0]
     assert.doesNotMatch(options, /--apply/)

@@ -9,6 +9,7 @@ import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMc
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
 import { PARTS } from './mcp.mjs'
 import { runTui } from './tui.mjs'
+import { THEMES, isTheme } from './tui-theme.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
 // Mask complete values before clipping or adding colour. Selection and mutations use the originals.
@@ -1008,16 +1009,20 @@ export const COMMANDS = {
   status: list('status', status),
   tui: {
     summary: 'browse everything interactively, with plain-English explanations',
+    flags: { theme: { arg: `<${THEMES.join('|')}>`, help: 'start in this theme, without saving it' } },
     hiddenOptions: ['json'], // --json is rejected by tui, so its help must not offer it
     notes: [
       '↑ ↓ move, Enter or → opens, ← goes back, Space explains the selected item, Tab switches scope, / searches, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
       'r refreshes and asks Codex what it loads; Codex is never started otherwise.',
+      't switches the theme and saves its name in ~/.config/mamemop/theme, or under XDG_CONFIG_HOME when that is set.',
+      'The theme comes from --theme, then MAMEMOP_THEME, then the saved one, then bean.',
     ],
     run(args, opts) {
       if (opts.json) fail('tui has no JSON output (use mamemop json)')
+      if (opts.theme !== undefined && !isTheme(opts.theme)) fail(`unknown theme "${opts.theme}" (use ${THEMES.join(', ')})`)
       if (!process.stdin.isTTY || !process.stdout.isTTY) fail('tui needs an interactive terminal (TTY)')
-      runTui({ color: !opts['no-color'] && !process.env.NO_COLOR })
+      runTui({ color: !opts['no-color'] && !process.env.NO_COLOR, theme: opts.theme })
     },
   },
   here: list('here', here),
