@@ -173,6 +173,18 @@ function isolatedCli() {
   return { root, run, cache, file: path.join(cache, 'snapshot.json') }
 }
 
+test('secret headers, assignments and flags mask the entire URL in MCP commands', () => {
+  const url = 'https://h/glpat-' + 'a'.repeat(20) + '/TAILcanary'
+  for (const value of [url, url + '?token=private', url + '#access_token=private']) {
+    for (const command of [`curl -H "X-Token: ${value}"`, `API_KEY=${value}`, `server --token ${value}`]) {
+      const config = JSON.stringify({ mcpServers: { demo: { command } } })
+      const shown = JSON.parse(preview('app/.mcp.json', config).text).mcpServers.demo.command
+      const expected = command.replace(value, REDACTED)
+      assert.deepEqual([redactInline(command), shown], [expected, expected])
+    }
+  }
+})
+
 test('MCP query and fragment secrets include the tail after a token-shaped prefix', () => {
   const value = 'glpat-' + 'a'.repeat(20) + '/TAILcanary'
   for (const suffix of ['?token=', '?v=1#token=', '?token=VALUE#access_token=', '?v=1&sig=']) {
