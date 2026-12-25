@@ -979,10 +979,10 @@ test('chat memory in the TUI has the sizes of collectBloat, starts no program an
     assert.deepEqual(brief(global), [['~/.claude/CLAUDE.md', 5000, true], ['AGENTS.md', 300, true], ['asked', 'asked: What asked does.'.length, true], ['auto', 'auto: What auto does.'.length, false], ['own', 9, false], ['demo', 5, false]]) // demo comes with changeHome
     assert.deepEqual(brief(repo), [['AGENTS.md', 300, true], ['own', 9, false]])
     const tools = (list, name) => list.find(m => m.name === name).tools // which tools read it, and whether each one said so
-    assert.deepEqual(tools(global, '~/.claude/CLAUDE.md'), { 'claude-code': true })
-    assert.deepEqual(tools(global, 'AGENTS.md'), { codex: true })
+    assert.deepEqual(tools(global, '~/.claude/CLAUDE.md'), { 'claude-code': true, opencode: true })
+    assert.deepEqual(tools(global, 'AGENTS.md'), { codex: true, pi: true, opencode: true })
     assert.deepEqual(tools(global, 'asked'), { codex: true }) // manual-only: only the tool that named it counts
-    assert.deepEqual(tools(global, 'auto'), { pi: false, opencode: false }) // Codex was asked and did not name it
+    assert.deepEqual(tools(global, 'auto'), { pi: false, opencode: false, antigravity: false }) // Codex was asked and did not name it
     assert.deepEqual(tools(repo, 'own'), { 'claude-code': false, opencode: false })
     assert.ok(!fs.existsSync(h.at('ran')))
   } finally { h.end() }

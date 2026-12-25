@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { AGENTS, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
-import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
+import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool, tomlGet } from './mcp.mjs'
 
 const execFileAsync = promisify(execFile)
 // Browsing must not touch a repository: no index refresh, no fsmonitor daemon.
@@ -33,8 +33,10 @@ export const TOOL_SKILL_DIRS = {
   codex: ['.agents/skills', '.codex/skills'],
   pi: ['.agents/skills', '.pi/agent/skills'],
   opencode: ['.agents/skills', '.claude/skills', '.config/opencode/skills'],
-  antigravity: ['.gemini/skills', '.gemini/config/skills'],
+  antigravity: ['.agents/skills', '.gemini/skills', '.gemini/config/skills'],
 }
+// Files a tool runs by itself, like hooks, but which are plugins to that tool: [agent, folder, what it calls them]
+const ADD_ON_DIRS = [['pi', '.pi/agent/extensions', 'extension'], ['opencode', '.config/opencode/plugins', 'plugin']]
 const REPO_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codex/skills', '.gemini/skills']
 const REPO_FILES = [
   ['CLAUDE.md', 'claude-code'], ['.claude/CLAUDE.md', 'claude-code'], ['.claude/settings.json', 'claude-code'], ['.claude/settings.local.json', 'claude-code'], ['.mcp.json', 'claude-code'],
@@ -79,6 +81,15 @@ function withIds(list, idOf) {
 
 const realOf = p => { try { return fs.realpathSync(p) } catch { return p } }
 
+/** What [[skills.config]] in Codex's own settings says: [{ path | name, enabled }]. Like Codex, skips an entry with both or neither. */
+function codexSkillRules(sections) {
+  return sections.filter(s => s.name === 'skills.config').flatMap(({ lines }) => {
+    const file = tomlGet(lines, 'path'), name = String(tomlGet(lines, 'name') ?? '').trim(), enabled = tomlBool(lines, 'enabled')
+    if (enabled == null || !file === !name) return []
+    return [{ enabled, ...(name ? { name } : { path: realOf(path.resolve(home('.codex'), fromTilde(String(file)))) }) }]
+  })
+}
+
 /** Phase 1: a synchronous snapshot from file reads alone. No subprocess. Items are tagged scope 'global' or 'repo'. */
 export function loadPhase1({ cwd = process.cwd() } = {}) {
   const read = fileReader(), json = jsonReader(read) // what the MCP reader needs too is read once
@@ -106,7 +117,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   }
 
   // 1. Skills (fs-only)
-  const byReal = new Map()
+  const byReal = new Map(), ownNames = new Map() // ownNames: what SKILL.md calls the skill
   const brokenLinks = []
   const visited = new Set()
   const skillDirs = [...SKILL_DIRS.map(dir => ({ dir, at: home(dir), scope: 'global' })), ...REPO_SKILL_DIRS.map(dir => ({ dir, at: repo(dir), scope: 'repo' }))]
@@ -128,6 +139,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
       if (!byReal.has(real)) {
         const text = readText(md)
         const fm = parseFrontmatter(text)
+        ownNames.set(real, fm.name || name)
         const mode = fm['disable-model-invocation'] === 'true' ? 'user' : 'auto'
         let source = { kind: 'unknown', ref: null, record: null }
         if (scope !== 'repo' && lock[name]) source = { kind: 'skills-cli', ref: lock[name].source, record: '~/.agents/.skill-lock.json', installedAt: (lock[name].installedAt || '').slice(0, 10) }
@@ -163,11 +175,15 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   }
   const skills = [...byReal.values()].sort((a, b) => a.name.localeCompare(b.name))
   const globalOff = claudeSettings.skillOverrides || {}, repoOff = Object.assign({}, globalOff, ...repoClaude.map(c => c.doc.skillOverrides))
+  const codexRules = codexSkillRules(codexSections)
   for (const s of skills) {
+    const real = realOf(fromTilde(s.path)), files = [real, realOf(path.join(real, 'SKILL.md'))]
+    const offInCodex = codexRules.findLast(r => (r.name ? r.name === ownNames.get(real) : files.includes(r.path)))?.enabled === false
     for (const [place, off] of [[s, globalOff], [s.inProject, repoOff]]) {
       if (!place) continue
       for (const a of AGENTS) place.linked[a.id] ||= false
       if ([false, 'off'].includes(off[s.name])) place.disabledIn['claude-code'] = true
+      if (offInCodex && place.linked.codex) place.disabledIn.codex = true
     }
     if (s.scope === 'repo') Object.assign(s, s.inProject) // it exists nowhere else
   }
@@ -215,20 +231,24 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     for (const g of groups) for (const h of g.hooks || []) addHook('codex', codexHooksFile, event, `${event}: ${h.command || ''}`)
   }
   for (const name of list(home('.codex')).filter(n => n.endsWith('.sh'))) addHook('codex', home('.codex', name), 'script', name)
-  for (const name of list(home('.pi/agent/extensions'))) addHook('pi', home('.pi/agent/extensions', name), 'extension', name)
-  for (const name of list(home('.config/opencode/plugins'))) addHook('opencode', home('.config/opencode/plugins', name), 'plugin', name)
 
   withIds(hooks, h => `${h.agent}:${h.event}:${h.script}:${h.file}`)
   for (const h of hooks) h.unused = h.event === 'script' && !codexHooksText.includes(h.script) && !codexTomlText.includes(h.script)
 
+  // Listed as plugins, never as hooks, but an app can have added them all the same.
+  const addOns = ADD_ON_DIRS.flatMap(([agent, dir, event]) => list(home(dir)).map(name => {
+    const file = `~/${dir}/${name}`, by = ownerOf(`${event}: ${name}`)
+    return { scope: 'global', agent, event, by, script: scriptName(redactInline(name)), file, plugin: { agent, name, marketplace: null, enabled: true, version: null, configFile: file, by } }
+  }))
+
   // 3. Apps (fs-only; running state fills in Phase 2)
   const installedApps = list('/Applications').join(' ').toLowerCase().replace(/ /g, '')
-  const appNames = [...new Set([...Object.keys(APP_DIRS), ...hooks.map(h => h.by).filter(Boolean)])]
+  const appNames = [...new Set([...Object.keys(APP_DIRS), ...[...hooks, ...addOns].map(h => h.by).filter(Boolean)])]
   const apps = appNames.map(app => {
     const dirs = APP_DIRS[app] || []
     const key = appKey(app)
     const found = dirs.filter(d => exists(home(d)))
-    const wrote = hooks.filter(h => h.by === app)
+    const wrote = [...hooks, ...addOns].filter(h => h.by === app), added = wrote.filter(h => h.plugin).length
     if (!found.length && !wrote.length) return null
     const isInstalled = installedApps.includes(key)
     return {
@@ -236,13 +256,14 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
       key,
       state: isInstalled ? 'installed' : 'checking',
       dirs: found.map(d => '~/' + d),
-      hooks: wrote.length,
+      hooks: wrote.length - added,
+      plugins: added,
       wrote,
     }
   }).filter(Boolean)
 
   // 4. Plugins (fs-only)
-  const plugins = []
+  const plugins = [] // enabled: null when the settings do not say
   const enabledMap = claudeSettings.enabledPlugins || {}
   const installedDoc = readJson(home('.claude/plugins/installed_plugins.json')) || {}
   const installedMap = installedDoc.plugins || {}
@@ -268,10 +289,9 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     if (!m) continue
     const full = m[1] || m[2] || m[3]
     const at = full.lastIndexOf('@')
-    plugins.push({ agent: 'codex', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: tomlBool(sec.lines, 'enabled') === true, version: null, configFile: '~/.codex/config.toml' })
+    plugins.push({ agent: 'codex', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: tomlBool(sec.lines, 'enabled'), version: null, configFile: '~/.codex/config.toml' })
   }
-  for (const name of list(home('.pi/agent/extensions'))) plugins.push({ agent: 'pi', name, marketplace: null, enabled: true, version: null, configFile: `~/.pi/agent/extensions/${name}` })
-  for (const name of list(home('.config/opencode/plugins'))) plugins.push({ agent: 'opencode', name, marketplace: null, enabled: true, version: null, configFile: `~/.config/opencode/plugins/${name}` })
+  plugins.push(...addOns.map(a => a.plugin))
 
   for (const { file, doc } of repoClaude) for (const [full, enabled] of Object.entries(doc.enabledPlugins || {})) {
     const at = full.lastIndexOf('@')
@@ -305,6 +325,8 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     { path: '~/.claude/CLAUDE.md', agent: 'claude-code' },
     { path: '~/.codex/AGENTS.md', agent: 'codex' },
     { path: '~/.gemini/GEMINI.md', agent: 'antigravity' },
+    { path: '~/.pi/agent/AGENTS.md', agent: 'pi' },
+    { path: '~/.config/opencode/AGENTS.md', agent: 'opencode' },
   ].filter(f => exists(fromTilde(f.path))).map(f => ({ ...f, scope: 'global' }))
   configFiles.push(...REPO_FILES.filter(([rel]) => isRepoFile(rel)).map(([rel, agent]) => ({ path: tilde(repo(rel)), agent, scope: 'repo' })))
 
@@ -335,10 +357,13 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   return state
 }
 
-function applyCodex(state, names, checkedAt) {
-  const loaded = new Set(names.map(n => String(n).split(':').pop()))
+function applyCodex(state, answer, checkedAt) {
+  // The answer can be older than the settings. A name stays while any skill that has it is on.
+  const own = name => String(name).split(':').pop(), on = new Set(state.skills.filter(s => !s.disabledIn.codex).map(s => s.name)), off = new Set(state.skills.filter(s => s.disabledIn.codex).map(s => s.name))
+  const names = answer.filter(n => on.has(own(n)) || !off.has(own(n)))
+  const loaded = new Set(names.map(own))
   const codex = state.agents.find(a => a.id === 'codex')
-  for (const s of state.skills) s.loaded.codex = s.scope === 'repo' ? null : loaded.has(s.name)
+  for (const s of state.skills) s.loaded.codex = s.scope === 'repo' ? null : loaded.has(s.name) && !s.disabledIn.codex
   Object.assign(codex, { checked: true, skills: names, total: names.length, manualLoaded: state.skills.filter(s => s.mode === 'user' && s.loaded.codex).length })
   state.codexCheckedAt = checkedAt || null
 }
@@ -348,6 +373,7 @@ function applyCodex(state, names, checkedAt) {
  * Sizes are those of `mamemop bloat`, but an item counts once here, however many tools load it. A skill is confirmed when
  * a tool said it loads it. One that is only linked counts too, unless it is manual-only, since a tool may well load it.
  * `tools` holds the same answer for each tool that reads the item: { [tool id]: confirmed }.
+ * `shared` names the tools that only read the item because they have no such file of their own.
  * MCP servers have no known size, so they are not in here.
  */
 export function measureMemory(state) {
@@ -360,13 +386,14 @@ export function measureMemory(state) {
       skills: { agents: state.agents.map(a => ({ id: a.id, skills: [] })), rows: skills.map(k => ({ ...k, loaded: Object.fromEntries(state.agents.map(a => [a.id, mayLoad(k, a.id)])) })) },
     })
     const byPath = new Map(skills.map(k => [k.path, k])), found = new Map()
-    for (const { kind, agent, path, name, bytes } of rows) {
+    for (const { kind, agent, path, name, bytes, shared } of rows) {
       const skill = kind === 'skill' ? byPath.get(path) : null, scope = skill ? skill.scope : state.configFiles.find(f => f.path === path)?.scope
       if (!(bytes > 0) || !(whole || skill || scope === 'repo')) continue
       if (!found.has(path)) found.set(path, { kind, path, name, scope, bytes, confirmed: false, tools: {} })
       const item = found.get(path)
       item.tools[agent] = !skill || skill.loaded[agent] === true
       item.confirmed ||= item.tools[agent]
+      if (shared) (item.shared ||= []).push(agent)
     }
     return [...found.values()].sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
   }

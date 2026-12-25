@@ -30,7 +30,7 @@ export function parseTomlSections(text) {
   const sections = []
   let current = null
   for (const line of tomlLines(String(text || ''))) {
-    const head = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(line)
+    const head = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(line) || /^\s*\[\[([^\[\]]+)\]\]\s*(?:#.*)?$/.exec(line) // [[name]] is one more entry of a list
     if (head) {
       current = { name: head[1].trim(), lines: [] }
       sections.push(current)
@@ -78,7 +78,7 @@ function tomlValue(raw, at = 0) {
   return [bare, at + bare.length]
 }
 
-function tomlGet(lines, key) {
+export function tomlGet(lines, key) {
   for (const line of lines) {
     const m = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`).exec(line)
     if (m) return tomlValue(m[1])[0]

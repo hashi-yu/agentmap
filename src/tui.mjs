@@ -143,7 +143,7 @@ export function runTui({ color = true } = {}) {
     if (scope === 'global') return s
     const own = list => list.filter(x => x.scope === 'repo'), hooks = own(s.hooks)
     const part = { ...s, hooks, skills: s.skills.filter(k => k.inProject).map(k => ({ ...k, ...k.inProject })), missingClaudeSkills: [], plugins: own(s.plugins), mcp: own(s.mcp), configFiles: own(s.configFiles), brokenLinks: own(s.brokenLinks), secretKeys: own(s.secretKeys), deadProjects: [],
-      apps: s.apps.map(a => ({ ...a, wrote: a.wrote.filter(h => h.scope === 'repo') })).filter(a => a.wrote.length).map(a => ({ ...a, hooks: a.wrote.length })), worktrees: s.worktrees.filter(w => w.isCurrentRepo) }
+      apps: s.apps.map(a => ({ ...a, wrote: a.wrote.filter(h => h.scope === 'repo') })).filter(a => a.wrote.length).map(a => ({ ...a, hooks: a.wrote.length, plugins: 0 })), worktrees: s.worktrees.filter(w => w.isCurrentRepo) }
     const used = new Set([...hooks, ...part.plugins, ...part.mcp, ...part.configFiles].map(x => x.agent).concat(part.skills.flatMap(k => Object.keys(k.linked).filter(a => k.linked[a]))))
     return { ...part, agents: s.agents.filter(a => used.has(a.id)) }
   }
@@ -200,7 +200,7 @@ export function runTui({ color = true } = {}) {
   // With a tool, only what that tool reads, and confirmed means confirmed for that tool.
   function memory(part, tool = null) {
     const all = (state.memory?.[scope] || []).filter(m => m.kind !== 'skill' || state.skills.some(k => k.path === m.path)) // after a reload, until it is measured again
-    const measured = tool ? all.filter(m => tool in m.tools).map(m => ({ ...m, confirmed: m.tools[tool] })) : all
+    const measured = tool ? all.filter(m => tool in m.tools).map(m => ({ ...m, confirmed: m.tools[tool], shared: m.shared?.includes(tool) })) : all.map(m => ({ ...m, shared: false }))
     return { measured, servers: part.mcp.filter(m => m.enabled && (!tool || m.agent === tool)), upTo: measured.some(m => !m.confirmed) }
   }
   const inProject = p => p.startsWith(state.project.path + '/') ? p.slice(state.project.path.length + 1) : null
@@ -223,7 +223,7 @@ export function runTui({ color = true } = {}) {
     if (!state.memory) return state.loading.memory ? T.VALUE.counting : T.MEMORY.notMeasured
     return servers.length ? T.MEMORY.notMeasured : scope === 'repo' ? T.SCOPE.globalOnly : T.VALUE.none
   }
-  const hookTitle = h => ['script', 'extension', 'plugin'].includes(h.event) ? h.script : `${h.event}  ${h.script}`
+  const hookTitle = h => h.event === 'script' ? h.script : `${h.event}  ${h.script}`
 
   function findings() {
     const s = scoped(), here = scope === 'repo', out = []
@@ -234,9 +234,9 @@ export function runTui({ color = true } = {}) {
     const projects = list => new Set(list.map(w => w.repoPath)).size, atRisk = projects(s.worktrees.filter(w => w.onlyHere))
     if (atRisk && !s.loading.worktrees) add('changes', 'changes', { n: atRisk, here }, 'cat:worktrees', here ? [[T.FACT.folder, s.project.path]] : [[T.FACT.count, T.VALUE.ofTotal(atRisk, projects(s.worktrees))]])
     if (s.missingClaudeSkills.length) add('claudeMissing', 'claude-missing', { n: s.missingClaudeSkills.length }, 'list:claude-code/missing', [[T.FACT.skills, s.missingClaudeSkills.map(k => k.name).join(', ')]])
-    for (const a of s.apps) if (a.hooks && ['missing', 'checking'].includes(a.state)) add('hook', 'hook:' + a.app, { app: a.app, n: a.hooks, unused: a.wrote.every(h => h.unused) }, 'app:' + a.app, [[T.FACT.status, T.APP_STATE[a.state]], [T.FACT.file, a.wrote[0].file]])
+    for (const a of s.apps) if (a.wrote.length && ['missing', 'checking'].includes(a.state)) add('hook', 'hook:' + a.app, { app: a.app, n: a.wrote.length, plugins: a.plugins, unused: a.wrote.every(h => h.unused) }, 'app:' + a.app, [[T.FACT.status, T.APP_STATE[a.state]], [T.FACT.file, a.wrote[0].file]])
     if (s.deadProjects.length) add('folders', 'folders', { n: s.deadProjects.length, total: s.codexProjectCount }, 'list:codex/folders', [[T.FACT.file, '~/.codex/config.toml'], [T.FACT.count, T.VALUE.ofTotal(s.deadProjects.length, s.codexProjectCount)]])
-    const off = count(s.plugins, p => !p.enabled)
+    const off = count(s.plugins, p => p.enabled === false)
     if (off) add('plugins', 'plugins', { n: off }, 'cat:plugins', [[T.FACT.count, T.VALUE.ofTotal(off, s.plugins.length)]])
     for (const l of s.brokenLinks) add('shortcut', 'shortcut:' + l.path, { name: l.name }, 'file:' + l.path, [[T.FACT.file, l.path], [T.FACT.connects, l.target]])
     return out.sort((a, b) => T.BADGE_ORDER.indexOf(a.badge) - T.BADGE_ORDER.indexOf(b.badge))
@@ -257,7 +257,7 @@ export function runTui({ color = true } = {}) {
       const what = { script: T.GROUP.scripts, extension: T.GROUP.extensions, plugin: T.GROUP.plugins }[h.event]
       const title = T.GROUP.hooks(agentName(h.agent), what || h.script) + (h.scope === 'repo' && scope === 'global' ? `  (${T.SCOPE.here(state.project)})` : '')
       if (!groups.has(title)) groups.set(title, [])
-      groups.get(title).push(row('hook:' + h.id, what ? h.script : h.event, what ? '' : T.HOOK_MOMENT[h.event] || ''))
+      groups.get(title).push(row(h.plugin ? 'plugin:' + h.plugin.id : 'hook:' + h.id, what ? h.script : h.event, what ? '' : T.HOOK_MOMENT[h.event] || ''))
     }
     return grouped([...groups])
   }
@@ -265,7 +265,7 @@ export function runTui({ color = true } = {}) {
   // Bars compare the items of one page with its biggest one.
   function memoryGroups({ measured, servers }, oneTool = false) {
     const most = measured[0]?.bytes || 1
-    const label = m => m.kind === 'instruction' && m.scope === 'repo' && scope === 'global' ? `${state.project.name}/${m.name}` : m.name
+    const label = m => m.kind === 'instruction' && m.scope === 'repo' && scope === 'global' ? `${state.project.name}/${m.name}` : m.shared ? T.MEMORY.shared(m.name) : m.name
     const itemRow = m => ({ ...row(`${m.kind === 'skill' ? 'skill' : 'file'}:${m.path}`, label(m), T.MEMORY.size(m.bytes)), bar: m.bytes / most })
     return [[T.MEMORY.ranked, measured.filter(m => m.confirmed).map(itemRow)], [T.MEMORY.maybe, measured.filter(m => !m.confirmed).map(itemRow)], [T.MEMORY.unknownSize, mcpRows(servers, { tool: !oneTool, project: true })]]
   }
@@ -290,7 +290,7 @@ export function runTui({ color = true } = {}) {
     plugins: s => {
       const tools = [...new Set(s.plugins.map(p => p.agent))]
       const pick = (tool, on) => s.plugins.filter(p => p.agent === tool && p.enabled === on).map(p => row('plugin:' + p.id, p.name, pluginTag(p)))
-      return grouped([...tools.map(t => [T.GROUP.pluginsOff(agentName(t)), pick(t, false)]), ...tools.map(t => [T.GROUP.pluginsOn(agentName(t)), pick(t, true)])])
+      return grouped([...tools.map(t => [T.GROUP.pluginsOff(agentName(t)), pick(t, false)]), ...tools.map(t => [T.GROUP.pluginsUnstated(agentName(t)), pick(t, null)]), ...tools.map(t => [T.GROUP.pluginsOn(agentName(t)), pick(t, true)])])
     },
     mcp: s => { // by tool; what belongs to this project apart, since the same name can be in both places
       const title = (tool, own) => agentName(tool) + (own && scope === 'global' ? `  (${T.SCOPE.here(s.project)})` : '')
@@ -320,7 +320,7 @@ export function runTui({ color = true } = {}) {
         skills: () => s.skills.map(k => ({ ...skillRow(k), find: k.description, why: T.TAG.mentioned })),
         hooks: () => s.hooks.map(h => row('hook:' + h.id, hookTitle(h), agentName(h.agent), null, `${h.by || ''} ${h.file} ${T.HOOK_MOMENT[h.event] || ''}`)),
         apps: () => s.apps.map(a => row('app:' + a.app, a.app, T.APP_STATE[a.state], null, a.dirs.join(' '))),
-        plugins: () => s.plugins.map(p => row('plugin:' + p.id, p.name, [agentName(p.agent), p.enabled ? '' : T.TAG.off].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
+        plugins: () => s.plugins.map(p => row('plugin:' + p.id, p.name, [agentName(p.agent), p.enabled === false ? T.TAG.off : ''].filter(Boolean).join(', '), null, `${p.marketplace || ''} ${p.project || ''}`)),
         mcp: () => mcpRows(s.mcp, { tool: true, project: true, status: true }),
         worktrees: () => s.worktrees.map(w => row('wt:' + w.path, worktreeLabel(w), worktreeTag(w), null, `${w.repo} ${w.branch} ${w.path}`)),
         files: () => s.configFiles.map(f => row('file:' + f.path, f.path, '', null, `${agentName(f.agent)} ${T.fileRole(f.path)}`)),
@@ -378,7 +378,7 @@ export function runTui({ color = true } = {}) {
           return { kind: 'list', title: T.MEMORY.ofTool(tool.name), facts: [[F.memory, memoryTag(own)],
             ...['instruction', 'skill'].filter(k => of(k).length).map(k => [T.MEMORY.kind[k], T.MEMORY.size(bytesOf(of(k)), of(k).some(m => !m.confirmed))]),
             ...(own.servers.length ? [[T.MEMORY.kind.mcp, T.MEMORY.servers(own.servers.length)]] : [])],
-            explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own, true))] }
+            explain: () => T.explain('memory:tool', { name: tool.name, upTo: own.upTo, servers: own.servers.length, shared: own.measured.some(m => m.shared), inProject: scope === 'repo' }), rows: () => [...memoryNote(), ...grouped(memoryGroups(own, true))] }
         }
         const { measured, servers } = memory(scoped()), list = measured.filter(m => m.kind === key), on = key === 'mcp' ? servers : list
         return { kind: 'list', title: T.MEMORY.kind[key], facts: [[F.memory, list.length ? T.MEMORY.size(bytesOf(list), list.some(m => !m.confirmed)) : key === 'mcp' ? T.MEMORY.notMeasured : V.none], [F.count, String(on.length)]],
@@ -393,7 +393,8 @@ export function runTui({ color = true } = {}) {
         const skillsFact = confirmed ? V.skillsLoaded(a.total, a.manualLoaded) : (codexRefresh ? V.skillsLinkedCodex : V.skillsLinked)(linked.length, off.length)
         const listRow = (which, title, list) => row(`list:${key}/${which}`, title, String(list.length))
         const skillRows = confirmed ? [...(manual.length ? [listRow('manual', T.LISTS.toolManual, manual)] : []), listRow('skills', T.LISTS.toolSkills, loaded)]
-          : [...(linked.length ? [listRow('linked', T.LISTS.toolLinked, linked)] : []), ...(off.length ? [listRow('off', T.LISTS.toolOff, off)] : [])]
+          : linked.length ? [listRow('linked', T.LISTS.toolLinked, linked)] : []
+        if (off.length) skillRows.push(listRow('off', T.LISTS.toolOff, off))
         return { kind, title: a.name, facts: [[F.memory, memoryTag(atStart)], [F.skills, skillsFact], [F.hooks, String(hooks || V.none)], ...(codex && confirmed && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
           explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length, inProject: scope === 'repo' }),
           rows: () => [...(startItems ? [row('memory:tool/' + key, T.LISTS.toolMemory, String(startItems))] : []), ...skillRows,
@@ -422,7 +423,7 @@ export function runTui({ color = true } = {}) {
       case 'hook': {
         const h = s.hooks.find(x => x.id === key)
         if (!h) return none
-        const app = s.apps.find(a => a.app === h.by), tool = agentName(h.agent), moment = T.hookMoment(h.event, tool, h.unused)
+        const app = s.apps.find(a => a.app === h.by), tool = agentName(h.agent), moment = T.hookMoment(h.event, h.unused)
         return { kind, title: hookTitle(h), facts: [[F.runs, moment || h.event], [F.tool, tool], ...(h.by ? [[F.addedBy, h.by]] : []), scopeFact(h.scope === 'repo'), [F.file, h.file]],
           explain: () => T.explain('hook', { event: h.event, tool, script: h.script, moment, by: h.by, unused: h.unused, appGone: app?.state === 'missing', fix: !!fixFor(id) }),
           rows: () => [fileRow(h.file, h.event in T.HOOK_MOMENT ? T.REL.settings : T.REL.script), ...(app ? [row('app:' + app.app, app.app, T.REL.addedIt)] : []), agentRow(h.agent, T.REL.runsIt)] }
@@ -430,14 +431,14 @@ export function runTui({ color = true } = {}) {
       case 'app': {
         const a = scoped().apps.find(x => x.app === key) || s.apps.find(x => x.app === key)
         if (!a) return none
-        return { kind, title: a.app, facts: [[F.status, T.APP_STATE[a.state]], [F.hooks, String(a.hooks || V.none)], ...(a.dirs.length ? a.dirs : [V.noFolders]).map((d, n) => [n ? '' : F.folder, d])],
-          explain: () => T.explain('app', { app: a.app, state: a.state, hooks: a.hooks, folders: a.dirs.length }), rows: () => hookGroups(a.wrote) }
+        return { kind, title: a.app, facts: [[F.status, T.APP_STATE[a.state]], [F.hooks, String(a.hooks || V.none)], ...(a.plugins ? [[T.CATEGORY.plugins.name, String(a.plugins)]] : []), ...(a.dirs.length ? a.dirs : [V.noFolders]).map((d, n) => [n ? '' : F.folder, d])],
+          explain: () => T.explain('app', { app: a.app, state: a.state, hooks: a.hooks, plugins: a.plugins, folders: a.dirs.length }), rows: () => hookGroups(a.wrote) }
       }
       case 'plugin': {
         const p = s.plugins.find(x => x.id === key)
         if (!p) return none
-        return { kind, title: p.name, facts: [[F.status, p.enabled ? V.on : V.off], [F.tool, agentName(p.agent)], ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : [scopeFact(p.scope === 'repo')])],
-          explain: () => T.explain('plugin', { name: p.name, tool: agentName(p.agent), toolId: p.agent, enabled: p.enabled, fix: !!fixFor(id) }), rows: () => [fileRow(p.configFile, T.REL.settings), agentRow(p.agent, T.REL.usesIt)] }
+        return { kind, title: p.name, facts: [[F.status, p.enabled === null ? V.notStated : p.enabled ? V.on : V.off], [F.tool, agentName(p.agent)], ...(p.by ? [[F.addedBy, p.by]] : []), ...(p.marketplace ? [[F.source, p.marketplace]] : []), ...(p.version ? [[F.version, p.version]] : []), ...(p.project ? [[F.project, p.project]] : [scopeFact(p.scope === 'repo')])],
+          explain: () => T.explain('plugin', { name: p.name, tool: agentName(p.agent), toolId: p.agent, enabled: p.enabled, fix: !!fixFor(id) }), rows: () => [fileRow(p.configFile, T.REL.settings), ...(p.by ? [row('app:' + p.by, p.by, T.REL.addedIt)] : []), agentRow(p.agent, T.REL.usesIt)] }
       }
       case 'mcp': {
         const m = s.mcp.find(x => x.id === key)

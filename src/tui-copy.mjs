@@ -172,6 +172,7 @@ export const MEMORY = {
   notMeasured: 'not measured',
   servers: n => `${n}, not measured`,
   ofTool: name => `${name} chat memory`,
+  shared: name => `${name} (shared)`,
   byTool: 'By tool',
   byKind: 'By kind, all tools together',
   ranked: 'Biggest first',
@@ -186,6 +187,7 @@ export const GROUP = {
   autoSkills: 'The AI can start these',
   pluginsOff: tool => `Turned off in ${tool}`,
   pluginsOn: tool => `Turned on in ${tool}`,
+  pluginsUnstated: tool => `On or off not stated in ${tool}`,
   onlyHere: 'Only on this Mac',
   synced: 'Synced online',
   emptyProjects: 'Empty projects',
@@ -270,8 +272,7 @@ export const HOOK_MOMENT = {
   Notification: 'when the AI notifies you',
   Interrupt: 'when you stop the AI',
 }
-export const hookMoment = (event, tool, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it')
-  : event === 'extension' || event === 'plugin' ? `when ${tool} starts` : HOOK_MOMENT[event] || ''
+export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no setting uses it' : 'when a setting calls it') : HOOK_MOMENT[event] || ''
 
 export const FACT = {
   starts: 'Starts', used: 'Used', added: 'Added', folder: 'Folder', runs: 'Runs', tool: 'Tool', addedBy: 'Added by',
@@ -298,7 +299,7 @@ export const VALUE = {
   online: (hasRemote, commits, other) => commits == null || hasRemote == null ? 'could not check' : !hasRemote ? `None (${commits ? plural(commits, 'local commit') : 'no commits yet'})`
     : !commits ? 'Up to date' : `${plural(commits, 'commit')} not sent${other === commits ? ', on other branches' : other ? `, ${other} on other branches` : ''}`,
   age: longAge,
-  on: 'On', off: 'Off',
+  on: 'On', off: 'Off', notStated: 'Not stated',
   none: 'none', noFolders: 'None found', counting: 'checking…',
   filesChanged: n => (n == null ? 'could not check' : n ? plural(n, 'file') : 'None'),
   skillsLoaded: (total, manual) => `${total} loaded, ${manual} of them manual-only`,
@@ -327,6 +328,8 @@ export const FILE_ROLE = {
   '~/.claude/CLAUDE.md': 'Your standing instructions for Claude Code.',
   '~/.codex/AGENTS.md': 'Your standing instructions for Codex.',
   '~/.gemini/GEMINI.md': 'Your standing instructions for Antigravity.',
+  '~/.pi/agent/AGENTS.md': 'Your standing instructions for pi.',
+  '~/.config/opencode/AGENTS.md': 'Your standing instructions for opencode.',
   '~/.claude.json': 'Services you added to Claude Code.',
   '~/.cursor/mcp.json': 'Services you added to Cursor.',
   '~/.pi/agent/mcp.json': 'Services you added to pi.',
@@ -392,7 +395,7 @@ export const FINDINGS = {
   },
   hook: {
     badge: 'cleanup',
-    title: d => (d.n === 1 ? `Leftover hook from removed app (${d.app})` : `${d.n} leftover hooks from ${d.app}`),
+    title: d => (d.n === 1 ? `Leftover ${d.plugins ? 'plugin' : 'hook'} from removed app (${d.app})` : `${d.n} leftover ${!d.plugins ? 'hooks' : d.plugins === d.n ? 'plugins' : 'items'} from ${d.app}`),
     explain: d => ({
       means: `The ${d.app} app is not installed, but ${d.n === 1 ? 'a script it added is' : `${d.n} scripts it added are`} still on this Mac.`,
       matters: d.unused ? 'Harmless clutter. No hook setting uses it, and it is not a security risk by itself.' : 'Mostly clutter, but your AI tools may still try to run it. Not a security risk by itself.',
@@ -446,7 +449,7 @@ export const EXPLAIN = {
     hint: 'mamemop bloat',
   }),
   'memory:tool': d => ({
-    means: `This is what ${d.name} reads when a chat starts. Other tools are not counted.${d.inProject ? ' It covers only what belongs to this project. Your global settings add to it.' : ''}`,
+    means: `This is what ${d.name} reads when a chat starts. Other tools are not counted.${d.inProject ? ' It covers only what belongs to this project. Your global settings add to it.' : ''}${d.shared ? ` ${d.name} has no global AGENTS.md, so it shares Claude Code\'s CLAUDE.md.` : ''}`,
     matters: `The more it reads, the less room is left for your work.${d.upTo ? ' Some skills may not load, so the real size can be smaller.' : ''}${d.servers ? ' MCP servers add more, but their size is not known here.' : ''} That is a cost, not a security risk.`,
     todo: 'Press Enter to see what it reads, biggest first. Shorten long instructions, and turn off what you never use.',
     hint: 'mamemop bloat',
@@ -475,7 +478,7 @@ export const EXPLAIN = {
     todo: 'Press Enter to browse. Use / to find one by name.',
   }),
   'cat:hooks': () => ({
-    means: 'A hook is a small program that runs by itself at a set moment, such as when a chat starts.',
+    means: 'A hook is a small program that runs by itself at a set moment, such as when a chat starts. pi and opencode use extensions or plugins for this, so look for theirs under Plugins.',
     matters: 'Hooks run with your permissions, so know which app added each one. Just being here does not fill up your chats.',
     todo: 'Press Enter to see every hook and who added it.',
   }),
@@ -529,16 +532,16 @@ export const EXPLAIN = {
     todo: d.fix ? `Press f to preview deleting it. ${UNTIL_YOU_CONFIRM}` : 'Press Enter to see the app and file behind it.',
   }),
   app: d => ({
-    means: d.state === 'installed' ? `${d.app} is installed${d.hooks ? ` and added ${plural(d.hooks, 'hook')} to your AI tools` : ''}.`
-      : d.state === 'missing' ? `${d.app} is not in your Applications folder, but some of its ${d.folders === 0 ? 'hooks' : 'files'} are still here.`
+    means: d.state === 'installed' ? `${d.app} is installed${d.hooks || d.plugins ? ` and added ${[d.hooks && plural(d.hooks, 'hook'), d.plugins && plural(d.plugins, 'plugin')].filter(Boolean).join(' and ')} to your AI tools` : ''}.`
+      : d.state === 'missing' ? `${d.app} is not in your Applications folder, but some of its ${d.folders ? 'files' : d.plugins ? d.hooks ? 'hooks and plugins' : 'plugins' : 'hooks'} are still here.`
         : d.state === 'checking' ? `This app is still checking whether ${d.app} is running.` : `${d.app} is running, but it is not in your Applications folder.`,
-    matters: d.state === 'missing' ? 'Harmless clutter in most cases. Not a security risk by itself.' : 'Its hooks run with your permissions while you use your AI tools. That is fine for an app you trust.',
-    todo: d.hooks ? 'Press Enter to see the hooks it added.' : 'If you no longer use it, you can delete its folder.',
+    matters: d.state === 'missing' ? 'Harmless clutter in most cases. Not a security risk by itself.' : 'What it added runs with your permissions while you use your AI tools. That is fine for an app you trust.',
+    todo: d.hooks || d.plugins ? 'Press Enter to see what it added.' : 'If you no longer use it, you can delete its folder.',
   }),
   plugin: d => ({
-    means: `${d.name} is a plugin for ${d.tool}. It is turned ${d.enabled ? 'on' : 'off'}.`,
-    matters: d.enabled ? 'It can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : 'Harmless clutter. It does not run, fill up your chats, or create a security risk.',
-    todo: d.fix ? `Press f to preview removing it from settings. ${UNTIL_YOU_CONFIRM}` : d.enabled ? 'Press Enter to see the settings file that lists it.' : 'Press Enter to see where it is listed. Uninstall it if you do not need it.',
+    means: `${d.name} is a plugin for ${d.tool}. ${d.enabled === null ? 'Its settings do not say whether it is on or off.' : `It is turned ${d.enabled ? 'on' : 'off'}.`}`,
+    matters: d.enabled === null ? 'If it is on, it can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : d.enabled ? 'It can add skills, hooks or services, which may use chat memory. That is fine if you use it.' : 'Harmless clutter. It does not run, fill up your chats, or create a security risk.',
+    todo: d.fix ? `Press f to preview removing it from settings. ${UNTIL_YOU_CONFIRM}` : d.enabled || d.enabled === null ? 'Press Enter to see the settings file that lists it.' : 'Press Enter to see where it is listed. Uninstall it if you do not need it.',
     hint: 'mamemop plugins',
   }),
   mcp: d => ({
