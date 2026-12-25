@@ -1333,3 +1333,52 @@ test('shippedIndex survives missing roots, unreadable folders, FIFOs and symlink
     h.end()
   }
 })
+
+function codexProbeHome(t) {
+  const h = homeWith(t, 'probe', { 'tmp/mamemop-cache/origin.json': '{}', 'calls': '' })
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const env = { HOME: h.homeDir, TMPDIR: h.at('tmp'), PATH: h.at('bin') + ':/usr/bin:/bin' }
+  const stub = body => h.put('bin/codex', '#!/bin/sh\necho "$@" >> "$HOME/calls"\n' + body, 0o755)
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, args[0] === '-e' ? args : [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8', timeout: 8000 })
+    assert.equal(r.status, 0, r.error?.message)
+    assert.ok(!(r.stdout + r.stderr).includes(h.token))
+    return r.stdout
+  }
+  return { ...h, stub, run, cache: 'tmp/mamemop-cache/codex-native.json' }
+}
+
+test('default skills and json never wait for Codex, even with MCP configured', t => {
+  const h = codexProbeHome(t)
+  h.stub('exec /bin/sleep 1')
+  for (const cmd of ['skills', 'json']) {
+    const start = performance.now()
+    h.run(cmd)
+    assert.equal(h.read('calls'), '')
+    assert.ok(performance.now() - start < 500, cmd)
+  }
+  h.put(h.cache, JSON.stringify({ skills: ['demo'] }))
+  const loaded = () => JSON.parse(h.run('skills', '--json')).find(s => s.name === 'demo').loaded.codex
+  assert.equal(loaded(), true)
+  h.put('.codex/config.toml', '[[skills.config]]\nname = "demo"\nenabled = false\n')
+  assert.equal(loaded(), false)
+  fs.utimesSync(h.at(h.cache), 0, 0)
+  assert.equal(loaded(), null)
+  assert.equal(h.read('calls'), '')
+})
+
+test('Codex refresh runs once per process and only caches skill names from a successful answer', t => {
+  const h = codexProbeHome(t)
+  h.stub(`echo "${h.token}" >&2\necho "- demo: ${h.token} (file: r0/demo/SKILL.md)"`)
+  const module = new URL('../src/collect.mjs', import.meta.url).href
+  h.run('-e', `import('${module}').then(({collectSkills}) => { for (const ask of [false, true, true]) collectSkills({ask}) })`)
+  assert.equal(h.read('calls'), 'debug prompt-input x\n')
+  const cached = h.read(h.cache), { checkedAt, skills } = JSON.parse(cached)
+  assert.ok(checkedAt > 0 && !cached.includes(h.token))
+  assert.deepEqual(skills, ['demo'])
+  for (const end of ['exit 1', 'trap "" TERM; exec /bin/sleep 12']) {
+    h.stub(`echo "${h.token}" >&2\necho "- partial: ${h.token} (file: r0/partial/SKILL.md)"\n${end}`)
+    assert.match(h.run('skills', '--ask'), /codex.*failed/)
+    assert.equal(h.read(h.cache), cached)
+  }
+})
