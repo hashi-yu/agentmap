@@ -887,6 +887,18 @@ export function createExportBackup({ homeDir = os.homedir(), backupRoot = path.j
     const preview = safeReadPreview(abs, { maxLines: Infinity })
     if (preview.blocked && isBlockedCredentialFile(fs.realpathSync(abs))) return
     if (!preview.ok || preview.blocked || preview.truncated) throw new Error(`cannot safely export ${relSource}`)
+    if (kind === 'settings') {
+      // A preview can mask malformed input into valid JSON. Validate the source, but export only the preview.
+      const real = fs.realpathSync(abs)
+      if (isBlockedCredentialFile(real)) return
+      const raw = fs.readFileSync(real, 'utf8')
+      const current = fs.statSync(abs)
+      if (st.dev !== current.dev || st.ino !== current.ino || st.ctimeMs !== current.ctimeMs) throw new Error(`cannot safely export ${relSource}`)
+      try { JSON.parse(raw) } catch {
+        console.warn('mamemop: skipped ~/.claude/settings.json (invalid JSON) to avoid leaking secrets')
+        return
+      }
+    }
     const content = preview.lines.join('\n')
     files.push({
       kind,

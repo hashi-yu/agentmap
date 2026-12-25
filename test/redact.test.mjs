@@ -614,7 +614,7 @@ more = [
 })
 
 for (const args of [[], ['--apply'], ['--json'], ['--apply', '--json']]) {
-  test(`backup ${args.join(' ')} skips invalid Claude settings without leaking secrets`, () => {
+  test(`${['backup', ...args].join(' ')} skips invalid Claude settings without leaking secrets`, () => {
     const h = changeHome('invalid-settings')
     try {
       const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
