@@ -25,11 +25,17 @@ export function stripAnsiControls(text) {
 }
 
 // ---- layer 3: names ----
+const PASS_NAME = /(?:^|[-_.])pass$/i
+// Keep the uppercase environment heuristic for DBPASS and SMTP_PASS_1, skipping only whole public terms.
+const PUBLIC_PASS_TERM = /(?:^|_)(?:COMPASS|BYPASS|PASSPORT|PASSAGE|PASSED|PASS_?THROUGH)(?=_|$)/g
+function isPassName(name) {
+  return PASS_NAME.test(name) || (/^[A-Z0-9_]+$/.test(name) && name.replace(PUBLIC_PASS_TERM, '_').includes('PASS'))
+}
 const SECRET_PART = /pass(?:wd|word|phrase|code)|secret|token|credential|cookie|(?:api|access|private|signing|encryption)[-_]?key/i
 const SECRET_WORDS = new Set(['key', 'auth', 'authorization', 'pwd', 'bearer', 'jwt'])
 function isSecretName(name) {
-  if (SECRET_PART.test(name)) return true
-  if (/^[A-Z0-9_]+$/.test(name) && /KEY|AUTH|PWD|PASS/.test(name)) return true
+  if (isPassName(name) || SECRET_PART.test(name)) return true
+  if (/^[A-Z0-9_]+$/.test(name) && /KEY|AUTH|PWD/.test(name)) return true
   return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z]+/).some(w => SECRET_WORDS.has(w.toLowerCase()))
 }
 // Tables whose every value is hidden, whatever the entries are called.
@@ -122,7 +128,7 @@ function scrub(text, { names = true } = {}) {
         const last = /([\w.-]+)\s*=\s*$/.exec(sep)?.[1] || '' // "description: run with API_KEY=value" looks like a typed name
         if (!isSecretName(name) && !isSecretName(last)) return m
         named = true
-        if (done(value) || REFERENCE.test(value)) return m
+        if (done(value) || (REFERENCE.test(value) && !isPassName(name) && !isPassName(last))) return m
         const quote = /^["']/.exec(value)?.[0] || ''
         return hide(q, name, q, sep, quote, REDACTED, quote)
       })

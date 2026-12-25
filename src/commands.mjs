@@ -7,7 +7,6 @@ import { redactInline } from './redact.mjs'
 import { AGENTS, APP_STATES, LINK_DIR_AGENT, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
 import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
-import { redactInline } from './redact.mjs'
 import { runTui } from './tui.mjs'
 import { dim, bold, red, green, yellow, cyan, pad, human, plural, num, clip, table, title, heading, bar, stat, grid, finding, footer, note, field, tree } from './render.mjs'
 
