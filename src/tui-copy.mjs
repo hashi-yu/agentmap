@@ -13,23 +13,33 @@ const age = (ms, unit) => { const d = daysSince(ms); return d < 1 ? 'today' : `$
 const shortAge = ms => age(ms, (n, unit) => n + { day: 'd', week: 'w', month: 'mo' }[unit])
 const longAge = ms => age(ms, plural)
 
-// ── Badges. Red is reserved for a genuine security risk. ──
+// ── Badges. Coral is reserved for an exposed key. ──
 export const BADGE = {
-  security: { text: 'SECURITY', color: 'red' },
-  waste: { text: 'WASTE', color: 'yellow' },
-  changes: { text: 'CHANGES', color: 'yellow' },
-  cleanup: { text: 'CLEANUP', color: 'cyan' },
+  security: { text: 'SECURITY', color: 'coral' },
+  waste: { text: 'WASTE', color: 'gold' },
+  changes: { text: 'CHANGES', color: 'gold' },
+  cleanup: { text: 'CLEANUP', color: 'wood' },
 }
 export const BADGE_ORDER = ['security', 'waste', 'changes', 'cleanup']
 
 // ── Scope: what the screen covers. A project is { name, inRepo }. ──
 export const SCOPE = {
+  mac: 'This Mac',
   here: p => `This ${p.inRepo ? 'project' : 'folder'}: ${p.name}`,
   fact: (repo, p) => repo ? `This ${p.inRepo ? 'project' : 'folder'} (${p.name})` : 'All projects (global)',
   globalOnly: 'Uses global settings only',
   noFolders: 'Not a Git project',
   emptyPage: 'Nothing here belongs to this project alone. Your global settings still apply.',
   allClear: 'Nothing here needs your attention',
+}
+
+// ── Around the page: numbers in the header, titles of frames, and what the bean says on the first screen ──
+export const HEAD = { keys: n => plural(n, 'key'), check: n => `${n} to check`, tools: n => plural(n, 'tool') }
+export const FRAME = { sweep: 'Worth a sweep', home: 'Your setup', fix: 'Fix', undo: 'Undo' }
+export const MASCOT = {
+  secret: n => n === 1 ? 'Found a key sitting out in the open.' : `Found ${n} keys sitting out in the open.`,
+  attention: n => `${plural(n, 'little spot')} worth a quick sweep.`,
+  tidy: () => 'All tidy on this Mac.',
 }
 
 export const LABEL = {
@@ -322,7 +332,7 @@ export const PREVIEW = {
 // ── Views: what v shows about the selected row of a list. ──
 export const VIEW = {
   names: { overview: 'Overview', read: 'Read', tools: 'Tools', memory: 'Memory' },
-  outline: 'IN THIS FILE',
+  outline: 'In this file',
   text: 'Text',
   lines: n => plural(n, 'line'),
   atLeast: n => `${n}+ lines`,

@@ -9,10 +9,12 @@ import { tilde } from './collect.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { isMarkdown, parseMarkdown, rankOf } from './tui-preview.mjs'
+import { createTheme, renderMascot, isUtf8, uncolored, REV, BOLD, DIM, PLAIN, RESET } from './tui-theme.mjs'
 import * as T from './tui-copy.mjs'
 
 const AMB = 2 // budget every East Asian Ambiguous character at its widest; safe in every terminal
 const WIDE_MIN_COLS = 110
+const WIDTH_PROBE = '\x1b[1;1H─\x1b[6n' // asks where the cursor is after one such character; the answer comes in as a key
 
 // ---- display width ----
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -267,7 +269,7 @@ export function runTui({ color = true } = {}) {
   function memoryGroups({ measured, servers }, oneTool = false) {
     const most = measured[0]?.bytes || 1
     const label = m => m.kind === 'instruction' && m.scope === 'repo' && scope === 'global' ? `${state.project.name}/${m.name}` : m.shared ? T.MEMORY.shared(m.name) : m.name
-    const itemRow = m => ({ ...row(`${m.kind === 'skill' ? 'skill' : 'file'}:${m.path}`, label(m), T.MEMORY.size(m.bytes)), bar: m.bytes / most })
+    const itemRow = m => ({ ...row(`${m.kind === 'skill' ? 'skill' : 'file'}:${m.path}`, label(m), T.MEMORY.size(m.bytes)), bar: m.bytes / most, heavy: m.bytes >= HEAVY })
     return [[T.MEMORY.ranked, measured.filter(m => m.confirmed).map(itemRow)], [T.MEMORY.maybe, measured.filter(m => !m.confirmed).map(itemRow)], [T.MEMORY.unknownSize, mcpRows(servers, { tool: !oneTool, project: true })]]
   }
   const memoryNote = () => state.memory ? [] : [NOTE(state.loading.memory ? T.VALUE.counting : T.MEMORY.failed), GAP]
@@ -355,7 +357,7 @@ export function runTui({ color = true } = {}) {
     const none = { kind: 'gone', title: T.LABEL.notFound, facts: [], rows: () => [], explain: () => null }
     switch (kind) {
       case 'top': {
-        return { kind, title: scope === 'repo' ? `${T.APP_NAME}  ·  ${T.SCOPE.here(s.project)}` : T.APP_NAME, facts: [], explain: () => null, rows: () => {
+        return { kind, title: T.APP_NAME, facts: [], explain: () => null, rows: () => {
           const here = scope === 'repo', part = scoped(), fs_ = findings(), out = [H(T.LABEL.attention)]
           fs_.forEach((f, n) => { if (n && fs_[n - 1].badge === 'security' && f.badge !== 'security') out.push(GAP); out.push(row(f.id, T.FINDINGS[f.key].title(f.data), '', f.badge)) })
           if (!fs_.length) out.push(NOTE(here ? T.SCOPE.allClear : T.LABEL.allClear))
@@ -570,16 +572,16 @@ export function runTui({ color = true } = {}) {
     const P = T.PREVIEW_CHANGE, c = change, out = []
     const say = (text, mark = '') => out.push(...wrap(clean(text), w).map(l => line(l, mark)))
     const facts = list => out.push(line(), ...factLines(list.flatMap(([k, values]) => values.map((v, i) => [i ? '' : k, v])), w))
-    const warn = list => { if (list.length) { out.push(line(), line(P.checkFirst, COLOR.yellow + BOLD)); for (const text of list) say(text) } }
+    const warn = list => { if (list.length) { out.push(line(), line(P.checkFirst, GOLD + BOLD)); for (const text of list) say(text) } }
     if (c.phase === 'result') {
       say(c.title, BOLD)
       for (const text of c.lines) { out.push(line()); say(text) }
       if (c.undo) facts([[P.savedTo, [c.undo.path]]])
       return out
     }
-    say(c.undo ? P.undoHeading : P.heading, CYAN + BOLD)
+    say(c.undo ? P.undoHeading : P.heading, GREEN + BOLD)
     out.push(line())
-    if (c.note) { say(c.note, COLOR.yellow); out.push(line()) }
+    if (c.note) { say(c.note, GOLD); out.push(line()) }
     if (c.undo) {
       if (!c.rows) { say(P.undoGone(c.undo.path), BOLD); return out }
       say(P.undoTitle, BOLD); say(P.undoEffect)
@@ -603,7 +605,7 @@ export function runTui({ color = true } = {}) {
   }
   const confirmable = () => change.phase === 'preview' && !!(change.undo ? change.rows : change.actions.length)
   function changeBlock(w, h) { // scrolls when it is too long; the question always stays in view
-    const all = changeLines(w), ask = confirmable() ? [line(), line(T.PREVIEW_CHANGE.prompt, CYAN + BOLD)] : [], room = Math.max(1, h - ask.length)
+    const all = changeLines(w), ask = confirmable() ? [line(), line(T.PREVIEW_CHANGE.prompt, GREEN + BOLD)] : [], room = Math.max(1, h - ask.length)
     change.more = Math.max(0, all.length - room)
     change.scroll = Math.max(0, Math.min(change.scroll, change.more))
     page = Math.max(1, room - 1)
@@ -654,25 +656,30 @@ export function runTui({ color = true } = {}) {
   }
 
   // ---- rendering ----
-  const BAR = '━'
-  const ink = code => color ? `\x1b[${code}m` : ''
-  const REV = '\x1b[7m', BOLD = '\x1b[1m', DIM = '\x1b[2m', PLAIN = '\x1b[22m', CYAN = ink(36), NO_INK = ink(39)
-  const COLOR = { red: ink(31) + BOLD, yellow: ink(33), cyan: CYAN }
+  const utf8 = isUtf8(process.env), depth = color ? process.stdout.getColorDepth?.() ?? 8 : 1
+  const theme = createTheme({ color, depth, utf8, measure: sw }), { green: GREEN, gold: GOLD, wood: WOOD, coral: CORAL, none: NO_INK } = theme.ink
+  const BADGE_INK = { coral: CORAL + BOLD, gold: GOLD, wood: WOOD }, HEAVY = 10000 // bytes from which one item stands out in Chat Memory
+  let ambiguous = 2 // cells the terminal gives to a character like "─": 2 is safe until it has answered WIDTH_PROBE
   const BADGE_W = 10
   const size = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
   const line = (t = '', s = '') => ({ t, s })
+  const heading = t => ({ ...line(t, WOOD), heading: true }) // a line runs from it to the edge
 
+  // Green only for what is confirmed: "linked" is not.
+  const tint = (text, whole = text) => whole === T.REACH.loads ? `${GREEN}${text}${NO_INK}` : text
+  const tagTone = tag => tag === T.REACH.loads ? tint(tag) : /^loads \d/.test(tag) ? `${GOLD}${tag}${NO_INK}` : tag.replace(new RegExp(`\\b${T.MCP.differs}$`), x => `${PLAIN}${GOLD}${x}${NO_INK}`)
   function factLines(facts, w) {
     const col = Math.max(...facts.map(f => sw(f[0])), 0) + 3
-    return facts.flatMap(([k, v]) => wrap(clean(v), Math.max(10, w - col)).map((l, i) => line(`${DIM}${(i ? '' : k).padEnd(col)}${PLAIN}${l}`)))
+    return facts.flatMap(([k, v]) => wrap(clean(v), Math.max(10, w - col)).map((l, i) => line(theme.pair(i ? '' : k, tint(l, v), col, !/^[~/]/.test(v)))))
   }
+  // A title sits in the frame around its page. Only when it is too long for that, it is the first thing inside.
+  const inFrame = (title, w) => sw(clean(title)) <= w - 4 ? clean(title) : ''
+  const titleLines = (title, w) => inFrame(title, w) ? [] : wrap(clean(title), w).map(l => line(l, BOLD))
   let lastSummary = null
-  function glance(id, w, { title = true } = {}) { // Layer 0 for one item
+  function glance(id, w, { badge = true, title = true } = {}) { // Layer 0 for one item
     const n = node(id), out = []
-    if (title) {
-      if (n.badge) out.push(line(T.BADGE[n.badge].text, COLOR[T.BADGE[n.badge].color]))
-      for (const l of wrap(clean(n.title), w)) out.push(line(l, BOLD))
-    }
+    if (badge && n.badge) out.push(line(T.BADGE[n.badge].text, BADGE_INK[T.BADGE[n.badge].color]))
+    if (title) out.push(...titleLines(n.title, w))
     if (n.line) out.push(line(n.line))
     if (n.text) { const sum = summarize(clean(n.text), w, 4); lastSummary = { full: clean(n.text), lines: sum, w }; out.push(...sum.map(l => line(l))) }
     if (n.facts.length) { if (out.length) out.push(line()); out.push(...factLines(n.facts, w)) }
@@ -691,11 +698,21 @@ export function runTui({ color = true } = {}) {
     }
     return out
   }
+  function mascotLines(w) {
+    const found = findings(), keys = count(found, f => f.key === 'secret'), mood = keys ? 'secret' : found.length ? 'attention' : 'tidy'
+    const { rows, width, say } = renderMascot(mood, { color, ascii: !utf8, depth, n: keys || found.length }), x = width + 1
+    if (w - x < 20) return []
+    const words = mood !== 'tidy' ? say : pending() || (scope === 'repo' ? T.SCOPE.allClear : say) // it is not all tidy before everything was looked at
+    const lines = wrap(words, w - x).slice(0, rows.length - 1)
+    return rows.map((t, i) => ({ pieces: [{ x: 0, t, s: '' }, ...(lines[i - 1] ? [{ x, t: lines[i - 1], s: BOLD }] : [])] }))
+  }
   function listLines(v, w, h, inlineAt) { // list pane, windowed so the selection (and its inline block) stays visible
-    const out = [], n = node(v.fr.id)
+    const n = node(v.fr.id)
+    let out = []
     if (!['top', 'cat', 'list'].includes(n.kind)) {
-      out.push(...glance(v.fr.id, w), line())
-      if (v.items.length && !v.rows[0].h) out.push({ ...line(T.LABEL.related, CYAN + BOLD), heading: true })
+      const own = glance(v.fr.id, w)
+      if (own.length) out.push(...own, line())
+      if (v.items.length && !v.rows[0].h) out.push(heading(T.LABEL.related))
     }
     // A page with bars: name, size, bar. The bar comes last, since terminals disagree about how wide its character is.
     // Its servers have no size, so they line up among themselves and never narrow the bars.
@@ -706,18 +723,18 @@ export function runTui({ color = true } = {}) {
     const tagCol = tagged.length ? Math.min(Math.max(...tagged.map(r => sw(clean(r.label)))), Math.max(12, w - 5 - Math.max(...tagged.map(r => sw(clean(r.tag)))))) + 3 : 0
     const measured = v.items.filter(r => r.tag && inBars(r)), barred = measured.filter(r => r.bar), BAR_MIN = 10, inner = w - 2
     const sizeW = Math.max(0, ...barred.map(r => sw(r.tag))), nameW = Math.max(12, Math.min(inner - sizeW - 4 - BAR_MIN, Math.max(0, ...measured.map(r => sw(clean(r.label))))))
-    const barCells = Math.floor(Math.min(60, inner - nameW - sizeW - 4) / gw(BAR))
-    const withBar = r => `${fit(clean(r.label), nameW)}  ${DIM}${r.bar ? fit(r.tag, sizeW) : r.tag}${PLAIN}${r.bar && barCells > 0 ? '  ' + BAR.repeat(Math.max(1, Math.round(r.bar * barCells))) : ''}`
+    const barCells = Math.min(60, inner - nameW - sizeW - 4)
+    const withBar = r => `${fit(clean(r.label), nameW)}  ${DIM}${r.bar ? fit(r.tag, sizeW) : r.tag}${PLAIN}${r.bar ? '  ' + theme.bar(r.bar, barCells, r) : ''}`
     let a = 0, b = 0, blockH = 0, afterBlock = false
     for (const r of v.rows) {
       if (r.gap) { if (afterBlock) blockH--; else out.push(line()); afterBlock = false; continue } // the block already ends in a blank
       afterBlock = false
-      if (r.h) out.push({ ...line(clean(r.h), CYAN + BOLD), heading: true })
+      if (r.h) out.push(heading(clean(r.h)))
       else if (r.note) out.push(...wrap(clean(r.note), w - 2).map(l => line('  ' + l, DIM)))
       else {
         const sel = r.id === v.sel, label = clean(r.label), below = overflows(r, tagCol), sub = below ? clean(r.tag) : r.sub
         if (sel) a = out.length
-        out.push({ item: r, sel, t: r.tag && inBars(r) ? withBar(r) : r.tag && !below ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${clean(r.tag)}${PLAIN}` : label })
+        out.push({ item: r, sel, t: r.tag && inBars(r) ? withBar(r) : r.tag && !below ? `${label}${' '.repeat(Math.max(2, tagCol - sw(label)))}${DIM}${tagTone(clean(r.tag))}${PLAIN}` : label })
         if (sub) out.push(...wrap(sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })))
         if (sel && inlineAt) { out.push(line(), ...inlineAt.map(l => ({ ...l, indent: 4 })), line()); blockH = inlineAt.length + 2; afterBlock = true }
         if (sel) b = out.length
@@ -725,6 +742,10 @@ export function runTui({ color = true } = {}) {
     }
     if (!v.rows.length && scope === 'repo' && ['cat', 'list', 'agent'].includes(n.kind)) out.push(...wrap(T.SCOPE.emptyPage, w - 2).map(l => line('  ' + l, DIM)))
     else if (!v.rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
+    if (v.fr.id === 'top' && !v.fr.filter && size().cols < WIDE_MIN_COLS) { // only where it costs no row of the list
+      const top_ = [...mascotLines(w), line()]
+      if (out.length - blockH + top_.length <= h) { out = [...top_, ...out]; a += top_.length; b += top_.length }
+    }
     // Scroll as if Explain were closed, then only as far as needed to show the block: the list moves as little as possible.
     let start = Math.max(0, Math.min(a - Math.floor(h / 2), out.length - blockH - h))
     start = Math.min(a, Math.max(start, b - h))
@@ -735,11 +756,11 @@ export function runTui({ color = true } = {}) {
     return shown
   }
   // One row of a file with its line number: { x: text, n: number or 0 when the line goes on, mark }
-  const numbered = l => line(`${l.mark ? CYAN + BOLD : DIM}${(l.n ? (l.mark ? '> ' : '') + l.n : '').padStart(4)}${PLAIN}${NO_INK}  ${l.mark ? BOLD : ''}${l.x}`)
+  const numbered = l => line(`${l.mark ? GREEN + BOLD : DIM}${(l.n ? (l.mark ? '> ' : '') + l.n : '').padStart(4)}${PLAIN}${NO_INK}  ${l.mark ? BOLD : ''}${l.x}`)
   function previewLines(w, h) { // Layer 2
     const t = top(), p = preview(t.id), { file } = node(t.id)
     const notes = [file.path, `${T.FACT.scope}: ${T.SCOPE.fact(fileInRepo(file.path), state.project)}`, [file.focus ? T.PREVIEW.part(file.focus) : '', p.ok && !p.blocked ? (p.redactedCount ? T.PREVIEW.hidden(p.redactedCount) : T.PREVIEW.nothingHidden) : '', p.truncated ? T.PREVIEW.short(p.lines.length) : ''].filter(Boolean).join(' ')]
-    const out = [line(clean(base(file.path)), BOLD), ...notes.filter(Boolean).flatMap(x => wrap(clean(x), w)).map(l => line(l, DIM)), line()]
+    const out = [...titleLines(base(file.path), w), ...notes.filter(Boolean).flatMap(x => wrap(clean(x), w)).map(l => line(l, DIM)), line()]
     if (!p.ok) return [...out, line(T.PREVIEW.missing, DIM)]
     if (t.wrapW !== w) {
       t.wrapW = w
@@ -756,7 +777,6 @@ export function runTui({ color = true } = {}) {
   }
 
   // ---- views: what v shows about the selected row, beside the list or below it ----
-  const heading = t => line(t, CYAN + BOLD)
   // Rows for as many of these lines as fit; { rows, whole }. show(line, i) gives the wrapped rows of one line.
   function fill(lines, room, show) {
     const rows = []
@@ -785,7 +805,7 @@ export function runTui({ color = true } = {}) {
     const facts = [...(skill ? n.facts.filter(([k]) => k === T.FACT.starts) : [[T.FACT.file, file.path]]), ...atStart]
     out.push(...factLines(facts, w))
     out.push(...say([p.truncated ? '' : `${T.VIEW.lines(p.totalLines)}.`, file.focus ? T.PREVIEW.part(file.focus) : '', p.redactedCount ? T.PREVIEW.hidden(p.redactedCount) : ''].filter(Boolean).join(' '), DIM).filter(l => l.t))
-    if (p.truncated) out.push(...say(T.VIEW.cut(p.lines.length), COLOR.yellow))
+    if (p.truncated) out.push(...say(T.VIEW.cut(p.lines.length), GOLD))
     out.push(...gap)
     if (md?.headings.length) {
       out.push(heading(T.VIEW.outline), ...outlineLines(md.headings, w, Math.max(2, Math.floor((h - out.length) / 2))), line())
@@ -810,7 +830,9 @@ export function runTui({ color = true } = {}) {
   function toolLines(id, w) {
     const n = node(id), { tools = [], linkedOnly } = n.go ? node(n.go) : n
     if (!tools.length) return wrap(T.VIEW.noTools, w).map(l => line(l, DIM))
-    return [heading(T.VIEW.whichTools), ...factLines(tools.map(([a, how]) => [clean(agentName(a)), how]), w), ...(linkedOnly ? [line(), ...wrap(T.VIEW.linkedNote, w).map(l => line(l, DIM))] : [])]
+    const dots = { [T.REACH.loads]: 'on', [T.REACH.linked]: 'linked', [T.REACH.off]: 'off', [T.REACH.none]: 'off' }, names = tools.map(([a]) => clean(agentName(a))), col = Math.max(...names.map(sw)) + 3
+    // Every row gets the same kind of dot, so they line up however wide the terminal draws it.
+    return [heading(T.VIEW.whichTools), ...(tools.every(([, how]) => dots[how]) ? tools.map(([, how], i) => line(`${theme.dot(dots[how])} ${theme.pair(names[i], tint(how), col)}`)) : factLines(tools.map(([, how], i) => [names[i], how]), w)), ...(linkedOnly ? [line(), ...wrap(T.VIEW.linkedNote, w).map(l => line(l, DIM))] : [])]
   }
   function weightLines(id, items, w) {
     const measured = r => { const at = r.id.indexOf(':'); return measuredItem({ skill: 'skill', file: 'instruction' }[r.id.slice(0, at)], r.id.slice(at + 1)) }
@@ -824,8 +846,8 @@ export function runTui({ color = true } = {}) {
     return wrap(why, w).map(l => line(l))
   }
   function viewLines(v, w, h, { roomy }) {
-    const bar = line(VIEWS.map(x => x === chosen ? `${BOLD}[${T.VIEW.names[x]}]${PLAIN}` : T.VIEW.names[x]).join('  '))
-    const head = roomy ? [bar, line(), ...(chosen === 'overview' ? [] : [...wrap(clean(node(v.sel).title), w).map(l => line(l, BOLD)), line()])] : [bar]
+    const bar = line(VIEWS.map(x => x === chosen ? `${GREEN}${BOLD}[${T.VIEW.names[x]}]${PLAIN}${NO_INK}` : T.VIEW.names[x]).join('  '))
+    const head = roomy ? [bar, line(), ...(chosen === 'overview' || inFrame(node(v.sel).title, w) ? [] : [...titleLines(node(v.sel).title, w), line()])] : [bar]
     const room = Math.max(1, h - head.length)
     const body = { overview: () => glance(v.sel, w), read: () => readLines(v.sel, w, room, roomy), tools: () => toolLines(v.sel, w), memory: () => weightLines(v.sel, v.items, w) }[chosen]()
     return [...head, ...body].slice(0, h)
@@ -846,36 +868,64 @@ export function runTui({ color = true } = {}) {
     for (const k of stack.length > 1 ? [...tab, 'refresh', 'search', 'move', 'scroll', 'undo', 'fix', 'view'] : ['refresh', 'search', 'move', 'undo', 'fix', 'view', ...tab]) if (sw(text()) > cols - 4 && keys.includes(k)) keys.splice(keys.indexOf(k), 1)
     return text()
   }
+  const pending = () => state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
+  // The brand and the scope are always there. What is left goes to the page names, and then to the numbers.
+  function header(segs, pieces, cols) {
+    const x = 2, full = cols - x * 2, at = x + T.APP_NAME.length, found = findings(), keys = count(found, f => f.key === 'secret'), rest = found.length - keys
+    const place = clean(scope === 'repo' ? T.SCOPE.here(state.project) : T.SCOPE.mac), placeW = Math.min(sw(place), full - T.APP_NAME.length - 2)
+    pieces([{ row: 0, x, t: theme.brand, s: '' }])
+    segs.push({ row: 0, x: cols - x - placeW, w: placeW, t: place, s: scope === 'repo' ? BOLD : DIM })
+    const wait = pending(), sums = [keys && `${CORAL}${T.HEAD.keys(keys)}${NO_INK}`, rest && `${GOLD}${T.HEAD.check(rest)}${NO_INK}`, `${DIM}${T.HEAD.tools(scoped().agents.length)}${PLAIN}`].filter(Boolean).join(`${DIM}${utf8 ? ' · ' : ', '}${PLAIN}`)
+    const left = full - T.APP_NAME.length - placeW - 2, names = stack.slice(1).map(f => clean(node(f.id).title)), room = left - (wait ? sw(wait) + 2 : 0)
+    let crumbs = names.map(n => ` > ${n}`).join('')
+    while (names.length > 1 && sw(crumbs) > room) { names.shift(); crumbs = [ELL, ...names].map(n => ` > ${n}`).join('') } // drop whole steps, never half a word
+    if (room > 0) segs.push({ row: 0, x: at, w: room, t: crumbs, s: '' })
+    const info = wait || sums, infoW = sw(info), free = left - Math.min(sw(crumbs), Math.max(0, room))
+    if (infoW + 2 <= free) segs.push({ row: 0, x: cols - x - placeW - 3 - infoW, w: infoW, t: info, s: wait ? DIM : '' })
+  }
   function buildSegments() { // [{ row, x, w, t, s, bar }]
     const { cols, rows } = size(), wide = cols >= WIDE_MIN_COLS, v = view()
-    const segs = [], put = (r, x, w, l) => {
+    // Pieces of the theme are printed as they are; everything else is cut or filled to w cells.
+    const segs = [], frames = [], pieces = list => { for (const p of list) if (p.row < rows) segs.push({ ...p, exact: true }) }
+    const box = (x, w, title, more, inner = w - M * 2) => { const f = { x, y: bodyTop - 1, w, h: h + 2 }; frames.push(f); pieces(theme.frame({ ...f, title: inFrame(title, inner), ambiguous, ...more })) }
+    const put = (r, x, w, l) => {
       if (r < 0 || r >= rows || w <= 0 || !l) return
+      if (l.pieces) return pieces(l.pieces.map(p => ({ ...p, row: r, x: x + p.x })))
       if (l.item) {
         const badge = l.item.badge ? T.BADGE[l.item.badge] : null, bx = x + 2 + (badge ? BADGE_W : 0)
-        if (l.sel) segs.push({ row: r, x, w: 2, t: '> ', s: CYAN + BOLD })
-        if (badge) segs.push({ row: r, x: x + 2, w: BADGE_W, t: badge.text, s: COLOR[badge.color] })
-        segs.push({ row: r, x: bx, w: w - (bx - x), t: l.t, s: l.sel && !leaf() ? REV : l.sel ? BOLD : '', bar: l.sel && !leaf() })
-      } else if (l.t || l.s) segs.push({ row: r, x: x + (l.indent || 0), w: w - (l.indent || 0), t: l.t, s: l.s })
+        if (l.sel) segs.push({ row: r, x, w: 2, t: '> ', s: GREEN + BOLD })
+        if (badge) segs.push({ row: r, x: x + 2, w: BADGE_W, t: badge.text, s: BADGE_INK[badge.color] })
+        segs.push({ row: r, x: bx, w: w - (bx - x), t: l.sel && !leaf() ? uncolored(l.t) : l.t, s: l.sel && !leaf() ? REV : l.sel ? BOLD : '', bar: l.sel && !leaf() })
+      } else if (l.t || l.s) {
+        segs.push({ row: r, x: x + (l.indent || 0), w: w - (l.indent || 0), t: l.t, s: l.s })
+        const used = sw(l.t) + 1
+        if (l.heading && w > used) pieces([theme.rule(r, x + used, w - used - 1, ambiguous)])
+      }
     }
     lastSummary = null
-    const M = 2, top0 = rows >= 30 ? 1 : 0, searching = typing || !!v.fr.filter, bodyTop = top0 + (searching ? 3 : 2), h = Math.max(1, rows - bodyTop - 2), full = cols - M * 2
-    // title row
-    const pending = state.loading.codex ? T.LABEL.checkingCodex : state.loading.worktrees ? T.LABEL.checkingFolders : ''
+    // Rows: header, (line), (search), frame, body, frame, (line), footer. Low terminals do without the lines: there the frame comes right below the header.
+    const M = 2, airy = rows >= 30 ? 1 : 0, searching = typing || !!v.fr.filter, bodyTop = 2 + airy + (searching ? 1 : 0), h = Math.max(1, rows - bodyTop - 2 - airy), full = cols - M * 2
     const shownView = v.sel ? activeView() : null, split = !wide && change.phase === 'idle' && !!shownView && shownView !== 'overview'
     let div = null, fits = true, listEnd = bodyTop + h
-    const changing = change.phase !== 'idle'
+    const changing = change.phase !== 'idle', changeTitle = change.undo ? T.FRAME.undo : T.FRAME.fix
+    const sweep = v.fr.id === 'top' && !v.fr.filter && findings().length > 0
+    const where = !leaf() && v.fr.id !== 'top' && !v.fr.filter && v.items.length > 1 ? T.LABEL.position(v.at + 1, v.items.length) : ''
+    const lineNow = () => { const p = preview(top().id); return p.ok && !p.blocked ? T.PREVIEW.position(top().srcLine || 1, p.totalLines) : '' } // once previewLines() has scrolled
+    const listBox = [v.fr.id !== 'top' ? node(v.fr.id).title : v.fr.filter ? T.LABEL.search : sweep ? T.FRAME.sweep : T.FRAME.home, { count: where, attention: sweep }]
     if (wide) {
       const listW = Math.max(52, Math.min(68, Math.floor(cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
       div = M + listW + 3
-      const rx = div + 4, rw = cols - rx - M
+      const rx = div + 3, rw = cols - rx - M
       listLines(v, listW, h, null).forEach((l, i) => put(bodyTop + i, M, listW, l))
-      for (let i = 0; i < h; i++) segs.push({ row: bodyTop + i, x: div, w: 2, t: '│', s: DIM })
+      box(0, M + listW + 2, ...listBox)
       let right = changing ? changeBlock(rw, h) : []
       if (changing) fits = !change.more
       else if (explaining) {
         const n = node(v.target), head = []
-        if (n.badge) head.push(line(T.BADGE[n.badge].text, COLOR[T.BADGE[n.badge].color]))
-        right = [...head, line(clean(n.title), BOLD), line(), ...explainLines(v.target, rw), line()]
+        if (n.badge) head.push(line(T.BADGE[n.badge].text, BADGE_INK[T.BADGE[n.badge].color]))
+        head.push(...titleLines(n.title, rw))
+        if (head.length) head.push(line())
+        right = [...head, ...explainLines(v.target, rw), line()]
         fits = right.length <= h
       }
       const rest = Math.max(0, h - right.length)
@@ -883,48 +933,48 @@ export function runTui({ color = true } = {}) {
       else if (leaf()) right.push(...previewLines(rw, rest))
       else if (shownView) right = viewLines(v, rw, h, { roomy: true })
       else if (v.sel) {
-        const facts = glance(v.sel, rw, { title: !right.length })
-        if (right.length && facts.length) right.push(line(node(v.sel).kind === 'skill' ? T.LABEL.aboutSkill : T.LABEL.about, CYAN + BOLD))
+        const facts = glance(v.sel, rw, { badge: !right.length, title: !right.length })
+        if (right.length && facts.length) right.push(heading(node(v.sel).kind === 'skill' ? T.LABEL.aboutSkill : T.LABEL.about))
         right.push(...facts)
       }
+      if (v.fr.id === 'top' && !v.fr.filter && !leaf() && !changing) {
+        const bean = mascotLines(rw)
+        if (right.length + 1 + bean.length <= h) right = [...right, ...Array(h - right.length - bean.length).fill(line()), ...bean]
+      }
+      box(div, cols - div, changing ? changeTitle : leaf() || explaining ? node(v.target).title : v.sel ? node(v.sel).title : '', { count: leaf() && !changing ? lineNow() : '' }, rw)
       right.slice(0, h).forEach((l, i) => put(bodyTop + i, rx, rw, l))
     } else if (changing) {
+      box(0, cols, changeTitle)
       changeBlock(full, h).forEach((l, i) => put(bodyTop + i, M, full, l))
       fits = !change.more
     } else if (leaf()) {
       const block = explaining ? [...explainLines(v.target, full), line()] : []
       fits = block.length < h
       ;[...block, ...previewLines(full, h - block.length)].slice(0, h).forEach((l, i) => put(bodyTop + i, M, full, l))
+      box(0, cols, node(v.target).title, { count: lineNow() })
     } else if (split) {
       const listH = Math.min(5, Math.max(1, h - 4))
       listEnd = bodyTop + listH
+      box(0, cols, listBox[0], { ...listBox[1], joint: listEnd })
       listLines(v, full, listH).forEach((l, i) => put(bodyTop + i, M, full, l))
-      segs.push({ row: listEnd, x: M, w: full, t: '-'.repeat(full), s: DIM })
       viewLines(v, full, h - listH - 1, { roomy: false }).forEach((l, i) => put(listEnd + 1 + i, M, full, l))
     } else {
+      box(0, cols, ...listBox)
       const inline = explaining ? explainLines(v.target, full - 4) : null
       fits = !inline || inline.length + 3 <= h
       const noRows = inline && !v.sel
       const ls = noRows ? [...inline, line(), ...listLines(v, full, h)].slice(0, h) : listLines(v, full, h, inline)
       ls.forEach((l, i) => put(bodyTop + i, M, full, l))
     }
-    let where = ''
-    if (leaf()) { const p = preview(top().id); where = p.ok && !p.blocked ? T.PREVIEW.position(top().srcLine || 1, p.totalLines) : '' }
-    else if (v.fr.id !== 'top' && !v.fr.filter && v.items.length > 1) where = T.LABEL.position(v.at + 1, v.items.length)
-    const right = pending || where, rw2 = right ? sw(right) : 0
-    const names = stack.map(f => clean(node(f.id).title)), room = full - (rw2 ? rw2 + 2 : 0)
-    let crumbs = names.join(' > ')
-    const first = scope === 'repo' ? clean(T.SCOPE.here(state.project)) : '' // the scope stays in view however deep the page is
-    while (names.length > 1 && sw(crumbs) > room) { names.shift(); crumbs = [first, ELL, ...names].filter(Boolean).join(' > ') } // drop whole steps, never half a word
-    segs.push({ row: top0, x: M, w: room, t: crumbs, s: CYAN })
-    if (rw2) segs.push({ row: top0, x: cols - M - rw2, w: rw2, t: right, s: DIM })
+    header(segs, pieces, cols)
+    if (airy) pieces([theme.rule(1, 0, cols, ambiguous), theme.rule(rows - 2, 0, cols, ambiguous)])
     if (searching) {
       const found = v.fr.filter && v.fr.id === 'top' ? T.LABEL.found(v.items.length) : v.fr.filter ? T.LABEL.matches(v.items.length, itemsOf(node(v.fr.id).rows()).length) : '', fw = sw(found)
-      if (fw) segs.push({ row: top0 + 1, x: cols - M - fw, w: fw, t: found, s: DIM })
-      segs.push({ row: top0 + 1, x: M, w: full - (fw ? fw + 2 : 0), t: `${v.fr.id === 'top' ? T.LABEL.searchAll : T.LABEL.search}: ${plain(v.fr.filter)}${typing ? '_' : ''}`, s: CYAN + BOLD })
+      if (fw) segs.push({ row: 1 + airy, x: cols - M - fw, w: fw, t: found, s: DIM })
+      segs.push({ row: 1 + airy, x: M, w: full - (fw ? fw + 2 : 0), t: `${v.fr.id === 'top' ? T.LABEL.searchAll : T.LABEL.search}: ${plain(v.fr.filter)}${typing ? '_' : ''}`, s: GREEN + BOLD })
     }
     segs.push({ row: rows - 1, x: M, w: full, t: footer(v, cols, wide), s: DIM })
-    return { segs, info: { scope, frame: v.fr.id, page: changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, bodyTop, bodyEnd: bodyTop + h, listEnd, view: listing() ? chosen || 'overview' : null, split, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
+    return { segs, info: { scope, frame: v.fr.id, page: changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, frames, ambiguous, bodyTop, bodyEnd: bodyTop + h, listEnd, view: listing() ? chosen || 'overview' : null, split, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
   }
   function render() {
     const { rows } = size(), { segs, info } = buildSegments()
@@ -933,6 +983,7 @@ export function runTui({ color = true } = {}) {
     for (let r = 0; r < rows; r++) out += `\x1b[${r + 1};1H\x1b[2K`
     for (const sg of segs) { // every segment is re-anchored, so a width disagreement can never shift its neighbour
       const at = `\x1b[${sg.row + 1};${sg.x + 1}H`
+      if (sg.exact) { out += `${at}${sg.s}${sg.t}${RESET}`; continue }
       if (sg.bar) out += `${at}${sg.s}${' '.repeat(sg.w)}` // full-width bar first; text may be narrower than its budget
       out += `${at}${sg.s}${sg.bar ? fit(sg.t, sg.w) : fit(sg.t, sg.w).trimEnd()}\x1b[0m`
     }
@@ -1009,6 +1060,8 @@ export function runTui({ color = true } = {}) {
   }
   function handle(k) {
     if (k === '\x03') quit(130)
+    const told = /^\x1b\[1;([23])R$/.exec(k)
+    if (told) { ambiguous = Number(told[1]) - 1; return }
     const nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
     if (change.phase !== 'idle') return handleChange(k, nav)
     if (k === '\t') return switchScope()
@@ -1063,7 +1116,7 @@ export function runTui({ color = true } = {}) {
 
   restored = false
   process.stdin.setRawMode(true)
-  process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J')
+  process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J' + (utf8 ? WIDTH_PROBE : ''))
   process.stdin.setEncoding('utf8') // keeps characters split across reads whole
   process.stdin.on('data', onData)
   process.stdout.on('resize', () => { forceClear = true; render() })

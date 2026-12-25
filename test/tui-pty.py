@@ -226,7 +226,8 @@ SANDBOX = f'(version 1)(allow default)(deny file-write* (subpath "{HOME}"))'
 
 
 class App:
-    def __init__(self, cols, rows, args=(), env=None, home=None, tmpdir=None, secrets=None, cwd=None, command=('tui',), stdin=None):
+    def __init__(self, cols, rows, args=(), env=None, home=None, tmpdir=None, secrets=None, cwd=None, command=('tui',), stdin=None, ambiguous=None):
+        """ambiguous: 1 or 2 answers the app's question how wide "─" is, as a real terminal does. None never answers, like a terminal that cannot."""
         self.m, self.s = pty.openpty()
         self.winsize(cols, rows)
         self.base = termios.tcgetattr(self.s)
@@ -234,7 +235,9 @@ class App:
         os.set_blocking(self.sr, False)
         self.raw, self.dec, self.sbuf = bytearray(), codecs.getincrementaldecoder('utf-8')('replace'), b''
         self.scr = {n: Screen(rows, cols, a, mo) for n, (a, mo) in PROFILES.items()}
-        self.P = self.scr['modern-amb1']
+        if ambiguous:
+            self.scr = {n: sc for n, sc in self.scr.items() if sc.amb == ambiguous}
+        self.P = next(iter(self.scr.values()))
         self.st, self.first_ms, self.lat = {}, None, []
         self.bad, self.screens, self.summaries = {}, {}, {}
         self.secrets = secrets if secrets is not None else REAL
@@ -244,9 +247,14 @@ class App:
             e['HOME'] = home
         else:
             cmd = ['sandbox-exec', '-p', SANDBOX, *cmd]
+        self.ascii = not re.search('utf-?8', e.get('LC_ALL') or e.get('LC_CTYPE') or e.get('LANG') or 'utf-8', re.I)
         self.t0 = time.perf_counter()
         self.p = subprocess.Popen(cmd, stdin=self.s if stdin is None else stdin, stdout=self.s, stderr=self.s, env=e, cwd=cwd or TMP, pass_fds=[sw], start_new_session=True)
         os.close(sw)
+        if ambiguous:
+            self.wait()
+            assert b'\x1b[6n' in self.raw, 'the app did not ask'
+            self.key(f'\x1b[1;{ambiguous + 1}R'.encode())
 
     def winsize(self, cols, rows):
         fcntl.ioctl(self.m, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
@@ -323,8 +331,26 @@ class App:
             self.key(UP)
         return self
 
+    def cells(self, r):
+        """One row as the user reads it: without the walls of the frames, except the one between list and pane."""
+        row = [' ' if c is None else c[0] for c in self.P.g[r]]
+        for f in self.st['frames']:
+            if f['y'] < r < f['y'] + f['h'] - 1 and not (self.st['split'] and r == self.st['listEnd']):
+                for c in self.walls(f):
+                    if c != self.st['div'] and row[c] in '│|':
+                        row[c:c + self.P.g[r][c][1]] = ' ' * self.P.g[r][c][1]
+        return row
+
+    @staticmethod
+    def unruled(row):
+        """A group heading without the line that runs from it to the edge."""
+        return re.sub(r'^(  [^ >].*?) [─╌-]{2,}$', r'\1', row)
+
+    def walls(self, f):
+        return f['x'], f['x'] + f['w'] - (1 if self.ascii else self.st['ambiguous'])
+
     def text(self):
-        return self.P.text()
+        return '\n'.join(''.join(self.cells(r)).rstrip() for r in range(self.st['rows']))
 
     def goto_first(self):
         while self.st['index'] > 0:
@@ -332,12 +358,12 @@ class App:
 
     def pane_rows(self):
         cut, top = (self.st['div'] + 1, self.st['bodyTop']) if self.st['div'] is not None else (0, self.st['listEnd'] + 1)
-        return [''.join(' ' if c is None else c[0] for c in self.P.g[r][cut:]).rstrip() for r in range(top, self.st['bodyEnd'])]
+        return [self.unruled(''.join(self.cells(r)[cut:]).rstrip()) for r in range(top, self.st['bodyEnd'])]
 
     def list_rows(self):
         cut = self.st['div'] if self.st['div'] is not None else self.st['cols']
         for r in range(self.st['bodyTop'], self.st['listEnd']):
-            yield ''.join(' ' if c is None else c[0] for c in self.P.g[r][:cut]).rstrip()
+            yield self.unruled(''.join(self.cells(r)[:cut]).rstrip())
 
     def flag(self, rule, detail):
         self.bad.setdefault(rule, []).append(str(detail)[:160])
@@ -348,11 +374,18 @@ class App:
         foot = self.P.row_text(st['rows'] - 1)
         narrow, listing = st['mode'] == 'narrow', st['frame'] == st['page'] and st['items'] > 0
         self.screens[text] = (st['page'], st['sel'] or '')
+        corners, wall, joints = ('++++', '|', '++') if self.ascii else ('╭╮╰╯', '│', '├┤')
+        if not st['frames'] or st['frames'][0]['x'] or max(f['x'] + f['w'] for f in st['frames']) != st['cols'] or len(st['frames']) != (1 if narrow else 2):
+            self.flag('frames', st['frames'])
         for sc in self.scr.values():
-            for r in range(st['bodyTop'], st['bodyEnd']) if d is not None else ():
-                row = sc.g[r]
-                if row[d] is None or row[d][0] != '│' or any(row[c] is not None and row[c][0].strip() for c in (d - 2, d - 1)):
-                    self.flag('divider', sc.row_text(r))
+            at = lambda r, c: '' if sc.g[r][c] is None else sc.g[r][c][0]
+            for f in st['frames']:
+                a, b = self.walls(f)
+                for r in range(f['y'], f['y'] + f['h']):
+                    want = corners[:2] if r == f['y'] else corners[2:] if r == f['y'] + f['h'] - 1 else joints if st['split'] and r == st['listEnd'] else wall * 2
+                    after = [c for c in range(b + sc.amb, min(f['x'] + f['w'] + 1, st['cols'])) if at(r, c).strip()]
+                    if at(r, a) + at(r, b) != want or after:
+                        self.flag('frames', sc.row_text(r))
         if st['cols'] >= 60:
             if st['page'] == 'top' and not st['typing'] and ('Tab all Mac' if st['scope'] == 'repo' else 'Tab this ') not in foot:
                 self.flag('footer', 'no Tab hint on the top screen: ' + foot)
@@ -368,7 +401,7 @@ class App:
                 self.flag('footer', 'no "Esc clear search": ' + foot)
         if st['cols'] >= 80 and st['view'] and st['items'] and st['page'] == st['frame'] != 'top' and not st['explain'] and not st['typing'] and 'v next view' not in foot:
             self.flag('footer', 'no "v next view": ' + foot)
-        if st['split'] and (st['listEnd'] - st['bodyTop'] > 5 or self.P.row_text(st['listEnd']) != '  ' + '-' * (st['cols'] - 4) or not any(l.startswith('  > ') for l in self.list_rows())):
+        if st['split'] and (st['listEnd'] - st['bodyTop'] > 5 or not re.fullmatch('├[─╌]+┤|\\+-+\\+', self.P.row_text(st['listEnd'])) or not any(l.startswith('  > ') for l in self.list_rows())):
             self.flag('list above, view below', text)
         left = list(self.list_rows())
         last = left[-1] if left else ''
@@ -385,7 +418,7 @@ class App:
         """What the screen says about the selected item, as one line: the right side or the part below the list when there is one."""
         cut = self.st['div'] + 1 if self.st['div'] is not None else 0
         top = self.st['listEnd'] + 1 if self.st['split'] else self.st['bodyTop']
-        return re.sub(r'\s+', ' ', ' '.join(''.join(' ' if c is None else c[0] for c in self.P.g[r][cut:]) for r in range(top, self.st['bodyEnd'])))
+        return re.sub(r'\s+', ' ', ' '.join(''.join(self.cells(r)[cut:]) for r in range(top, self.st['bodyEnd'])))
 
     def explained(self):
         t = self.text()
@@ -421,7 +454,7 @@ class App:
     def verdicts(self, tag):
         """What must be true of the whole session, once it is over."""
         out = {f'{tag}: 0 overflows and 0 split characters in 3 width models ({self.P.frames} frames)': not any(s.overflow + s.split for s in self.scr.values())}
-        for rule in ('divider', 'footer', 'list above, view below', 'heading alone on the last row', 'one blank row after Explain'):
+        for rule in ('frames', 'footer', 'list above, view below', 'heading alone on the last row', 'one blank row after Explain'):
             b = self.bad.get(rule, [])
             out[f'{tag}: rule "{rule}" holds on every screen{"  " + str(b[:3]) if b else ""}'] = not b
         hits = leaked(self.secrets, self.raw)
@@ -561,8 +594,8 @@ def real_scenario(cols, rows):
             a.key(LEFT)
         ok(f'Explain fits on every item ({opened} opened){"  " + str(failed[:4]) if failed else ""}', not failed)
         ok('q exits 0', a.finish() == 0)
-        reds = set(re.findall(rb'\x1b\[31m(?:\x1b\[\d*m)*([A-Z]*)', bytes(a.raw)))
-        ok('red is used only for SECURITY', reds <= {b'SECURITY'})
+        reds = set(re.findall(rb'\x1b\[(?:38;5;210|31)m(?:\x1b\[\d*m)*(\d+ keys?|[A-Z]*)', bytes(a.raw)))
+        ok('red is used only for keys in plain text', all(x == b'SECURITY' or b' key' in x for x in reds))
         out[f'{tag}: key to frame: median {statistics.median(a.lat):.0f} ms, slowest {max(a.lat):.0f} ms (under 500)'] = max(a.lat) < 500
         out.update(a.verdicts(tag))
         return out, a.screens, a.summaries
@@ -617,14 +650,14 @@ def real_upgrades(cols, rows):
     foot = lambda: a.P.row_text(rows - 1)
     name = os.path.basename(REPO)
     with App(cols, rows, cwd=REPO) as a:
-        a.wait(); head = a.P.row_text(1 if rows >= 30 else 0)
+        a.wait(); head = a.P.row_text(0)
         ok('starts on everything on this Mac', a.st['scope'] == 'global' and 'This project' not in head and 'Tab this project' in foot(), head)
         a.ready(); snapshot(a, '1-top-all-mac')
         before = a.text()
 
         # scope
         a.key(TAB); top = a.text()
-        ok('Tab shows this project and says so', a.st['scope'] == 'repo' and f'mamemop  ·  This project: {name}' in top and 'Tab all Mac' in foot(), top)
+        ok('Tab shows this project and says so', a.st['scope'] == 'repo' and re.match(rf'  mamemop .*  This project: {re.escape(name)}$', a.P.row_text(0)) and 'Tab all Mac' in foot(), top)
         ok('categories without anything of this project say so calmly', 'Uses global settings only' in top and len(re.findall(r'^\s+(?:> )?(?:AI Tools|Chat Memory|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files)\b', top, re.M)) == 9, top)
         ok('findings about other places are gone', not re.search('Codex loads|deleted folder|see \\d+ skill', top))
         snapshot(a, '2-top-this-project')
@@ -951,6 +984,48 @@ FINDING_KINDS = {'secret', 'codex', 'changes', 'claude-missing', 'hook', 'folder
 CATEGORIES = {'agents', 'memory', 'skills', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees', 'files'}
 
 
+def shell(cols, rows):
+    """Header, frames, footer and the bean, on terminals that draw "─" one or two cells wide, with colour, without, and outside UTF-8."""
+    tag, out = f'shell {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-shell-{cols}-{rows}'))
+    before, app, wide = fingerprint(home), os.path.join(home, 'projects/app'), cols >= 110
+    clean = os.path.join(TMP, f'clean-home-{cols}-{rows}'); os.makedirs(clean, exist_ok=True)
+    utf, ansi, plain = {'LC_ALL': 'en_US.UTF-8'}, {'LC_ALL': 'C'}, {'NO_COLOR': '1', 'LC_ALL': 'en_US.UTF-8'}
+    BEAN = {True: '▗▟', False: '.------.'}
+    for name, env, told in (('width unknown', utf, None), ('one cell', utf, 1), ('two cells', utf, 2), ('NO_COLOR', plain, 1), ('outside UTF-8', ansi, None)):
+        t_, solid = f'{name}: ', '-' if env is ansi else '─' if told == 1 else '╌'
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
+            a.ready(); t = a.text(); snapshot(a, 'shell-' + name.replace(' ', '-'))
+            head = a.P.row_text(0)
+            ok(t_ + 'the header has the brand, the numbers and the scope', re.match(r'  mamemop +4 keys(?: · |, )\d+ to check(?: · |, )5 tools +This Mac$', re.sub('·  +', '· ', head)), head)
+            ok(t_ + 'the first frame is titled, and gives its room to the list', 'Worth a sweep' in a.P.row_text(a.st['bodyTop'] - 1), t)
+            ok(t_ + ('the bean says what it found, beside the list' if wide else 'the bean leaves the rows to the list when they are needed'), (BEAN[name not in ('NO_COLOR', 'outside UTF-8')] in t and '4 keys sitting out' in re.sub(r'\s+', ' ', ' '.join(a.pane_rows()))) if wide else 'sitting out' not in t, t)
+            lines = [a.P.row_text(r) for r in (1, rows - 2)] if rows >= 30 else []
+            ok(t_ + 'lines run from edge to edge under the header and over the footer', all(l == solid * cols for l in lines), lines)
+            a.goto('cat:skills').key(ENTER); t = a.text()
+            ok(t_ + 'a page has its name in the header and the frame, and where you are below', a.P.row_text(0).startswith('  mamemop > Skills ') and ' Skills ' in a.P.row_text(a.st['bodyTop'] - 1) and f' 1 of {a.st["items"]} ' in a.P.row_text(a.st['bodyEnd']) and 'sitting out' not in t, t)
+            a.keys(b'v', b'v', b'v', b'v', SPACE, ESC, b'/', b'a', ESC, ENTER).goto('file:').key(ENTER)
+            for n in (1, 2):
+                ok(t_ + f'the frame of a file says it starts at line {n}', f' Line {n} of ' in a.P.row_text(a.st['bodyEnd']) or n > 1, a.text()); a.key(DOWN)
+            a.home().key(TAB).goto('cat:memory').key(ENTER); a.home(); a.key(TAB)
+            code, raw = a.finish(), bytes(a.raw)
+            ok(t_ + 'q exits 0', code == 0)
+            ok(t_ + 'no background colour', not re.search(rb'\x1b\[(?:[0-9;]*;)?4[0-8](?:;[0-9;]*)?m', raw))
+            ok(t_ + 'colour only when allowed', bool(COLOR_SGR.search(raw)) == ('NO_COLOR' not in env))
+            ok(t_ + 'the brand is green and plain', ('NO_COLOR' in env) != (b'\x1b[1m\x1b[38;5;113mmame\x1b[39mmop' in raw))
+            ok(t_ + 'what is only linked is never green', not re.search(rb'38;5;113m[^\x1b]*linked', raw))
+            if env is ansi:
+                ok(t_ + 'no line or block characters', not re.search('[\u2500-\u25ff]', raw.decode()))
+            out.update(a.verdicts(f'{tag}, {name}'))
+    with App(cols, rows, home=clean, tmpdir=os.path.join(TMP, f'clean-tmp-{cols}-{rows}'), secrets={}, env=utf, cwd=clean) as a:
+        a.ready(); t = a.text(); snapshot(a, 'shell-tidy')
+        ok('with nothing to do the bean is happy', 'All tidy on this Mac.' in re.sub(r'\s+', ' ', t) and 'Worth a sweep' not in t and 'to check' not in a.P.row_text(0) and '^  ^' in t, t)
+        a.finish(); out.update(a.verdicts(tag + ', tidy'))
+    ok('0 changes under HOME, including .git', fingerprint(home) == before)
+    return out, {}, {}
+
+
 def scope_toggle(cols, rows):
     """Tab changes the scope of the page that is open: the page, the selected item and the search stay when they can."""
     tag, out = f'scope toggle {cols}x{rows}', {}
@@ -970,7 +1045,7 @@ def scope_toggle(cols, rows):
 
         # the selected item
         a.home().goto('cat:skills').key(ENTER).goto(skill); was = a.text(); a.key(TAB)
-        ok('an item in both scopes stays selected', at(a) == ('repo', 'cat:skills', skill) and a.st['items'] == 1 and 'This project: app > Skills' in a.text(), a.text()); snapshot(a, 'scope-skills')
+        ok('an item in both scopes stays selected', at(a) == ('repo', 'cat:skills', skill) and a.st['items'] == 1 and re.match(r'  mamemop > Skills .*  This project: app$', a.P.row_text(0)), a.text()); snapshot(a, 'scope-skills')
         a.key(TAB); ok('and back again the screen is the same', a.text() == was, a.text())
         a.goto('skill:~/.agents/skills/auto-one', UP).key(TAB)
         ok('an item of the other scope only gives way to the first row', at(a) == ('repo', 'cat:skills', skill), at(a))
@@ -1287,7 +1362,7 @@ def chat_memory(cols, rows):
     app, before, calls = at('projects/app'), fingerprint(home), codex_calls()
     size = lambda b: f'{b / 1000:.1f} KB' if b >= 1000 else f'{b} byte' + 's' * (b != 1)
     listing = lambda: [re.sub(r'\s+', ' ', l).strip().removeprefix('> ') for l in a.list_rows() if l.strip()]
-    bar = lambda l: l.count('━')
+    bar = lambda l: len(re.findall('[━=]', l))
 
     # the command, with a Codex of its own that gives the same answer
     stub = os.path.join(TMP, 'memory-bin'); write(os.path.join(stub, 'codex'), '#!/bin/sh\n' + ''.join(f"echo '- {n}: x (file: r0/a) '\n" for n in ('auto-one', 'big', 'demo', 'manual-0', 'manual-1')), 0o755)
@@ -1318,7 +1393,7 @@ def chat_memory(cols, rows):
     ok('the command tells the tools apart', set(by_tool['claude-code']) == {'~/.claude/CLAUDE.md', '~/projects/app/CLAUDE.md', G + 'auto-one'} and set(by_tool['codex']) == {'~/.codex/AGENTS.md', '~/projects/app/AGENTS.md', *(G + n for n in ('auto-one', 'big', 'demo', 'manual-0', 'manual-1'))} and set(by_tool['antigravity']) == {'~/.gemini/GEMINI.md'} and set(by_tool['pi']) == {'~/projects/app/AGENTS.md'} and set(by_tool['opencode']) == {'~/.claude/CLAUDE.md', '~/projects/app/AGENTS.md'}, by_tool)
 
     def weigh(l):  # the bytes a row shows, to within 50 when it is in KB
-        n, unit = re.search(r'([\d.]+) (KB|bytes?) ━', l).groups()
+        n, unit = re.search(r'([\d.]+) (KB|bytes?) [━=]', l).groups()
         return float(n) * (1000 if unit == 'KB' else 1)
 
     def tool_pages(a, color, text, project):
@@ -1336,9 +1411,9 @@ def chat_memory(cols, rows):
                 got[h] = {p for p, _ in order[at_:at_ + len(want[h])]}; at_ += len(want[h])
             sure = [p for p, _ in order[:len(want['Biggest first'])]]
             ok(f'{where}: {names[t]} lists its own items and nothing else', page == 'memory:tool/' + t and got == want and len(order) == at_ and [l for l in lines if l in want] == [h for h in want if want[h]], (texts, want))
-            ok(f'{where}: {names[t]} is ranked, with bars and the sizes of the command', [by_tool[t][p] for p in sure] == sorted((by_tool[t][p] for p in sure), reverse=True) and all(f' {size(by_tool[t][p])} ━' in texts[p] for p in sure) and all(('━' in x) == (p not in want['Size not measured']) for p, x in texts.items()), texts)
-            total = re.sub(r'\s*━+$', '', text['memory:tool/' + t]).removeprefix(names[t]).strip()
-            rows_sum, sum_ = [weigh(x) for x in texts.values() if '━' in x], weigh(text['memory:tool/' + t])
+            ok(f'{where}: {names[t]} is ranked, with bars and the sizes of the command', [by_tool[t][p] for p in sure] == sorted((by_tool[t][p] for p in sure), reverse=True) and all(re.search(f' {re.escape(size(by_tool[t][p]))} [━=]', texts[p]) for p in sure) and all((bar(x) > 0) == (p not in want['Size not measured']) for p, x in texts.items()), texts)
+            total = re.sub(r'\s*[━=]+[─-]*$', '', text['memory:tool/' + t]).removeprefix(names[t]).strip()
+            rows_sum, sum_ = [weigh(x) for x in texts.values() if bar(x)], weigh(text['memory:tool/' + t])
             ok(f'{where}: the size of {names[t]} is the sum of its rows', abs(sum_ - sum(rows_sum)) <= 50 * (len(rows_sum) + 1) and total.startswith('up to ') == bool(want['Linked, not confirmed to load']), (total, rows_sum))
             a.key(ENTER); ok(f'{where}: a row of {names[t]} opens', a.st['page'] != page); a.key(LEFT)
             a.key(LEFT); ok(f'{where}: and Left comes back to {names[t]}', a.st['page'] == 'cat:memory' and a.st['sel'] == 'memory:tool/' + t)
@@ -1367,9 +1442,9 @@ def chat_memory(cols, rows):
             tools, kinds, items = [i for i in ids if i.startswith('memory:tool/')], [i for i in ids if i.startswith('memory:') and '/' not in i], [i for i in ids if not i.startswith('memory:')]
             ok(f'{color}: the 3 kinds', sorted(kinds) == ['memory:instruction', 'memory:mcp', 'memory:skill'] and 'not measured' in text['memory:mcp'] and not bar(text['memory:mcp']), kinds)
             shown = {i.split(':', 1)[1]: t for i, t in got if i in items and not i.startswith('mcp:')}
-            ok(f'{color}: each size is the one of "mamemop bloat"', set(told) <= set(shown) and all(f' {size(b)} ━' in shown[p] for p, b in told.items()), (told, shown))
+            ok(f'{color}: each size is the one of "mamemop bloat"', set(told) <= set(shown) and all(re.search(f' {re.escape(size(b))} [━=]', shown[p]) for p, b in told.items()), (told, shown))
             sure = [i.split(':', 1)[1] for i in items if i.split(':', 1)[1] in told]
-            ok(f'{color}: ranked, biggest first, and bars never grow down the list', [told[p] for p in sure] == sorted(told.values(), reverse=True) and items[0] == 'skill:~/.agents/skills/big' and [bar(shown[p]) for p in sure] == sorted((bar(shown[p]) for p in sure), reverse=True) and bar(shown[sure[0]]) >= 2 * bar(shown['~/projects/app/AGENTS.md']) - 1 > 1, [text[i] for i in items])
+            ok(f'{color}: ranked, biggest first, and bars never grow down the list', [told[p] for p in sure] == sorted(told.values(), reverse=True) and items[0] == 'skill:~/.agents/skills/big' and [bar(shown[p]) for p in sure] == sorted((bar(shown[p]) for p in sure), reverse=True) and bar(shown[sure[0]]) > 1 and abs(bar(shown['~/projects/app/AGENTS.md']) - bar(shown[sure[0]]) * told['~/projects/app/AGENTS.md'] / told[sure[0]]) <= 0.5, [text[i] for i in items])
             rest = [i for i in items if not i.startswith('mcp:') and i.split(':', 1)[1] not in told]
             ok(f'{color}: skills no tool has confirmed come after those, and manual-only ones are left out', items.index(rest[0]) == len(sure) and rest[0] == 'skill:~/.agents/skills/small' and not any(n in ' '.join(rest) for n in ('manual-2', 'locked')), rest)
             ok(f'{color}: MCP servers come last, without a bar, and only those that are on', all(i.startswith('mcp:') for i in items[len(sure) + len(rest):]) and any(i.endswith('#home-web') for i in items) and not any(i.endswith('.mcp.json#home-tool') for i in items) and not any(bar(text[i]) for i in items if i.startswith('mcp:')), items)
@@ -1894,8 +1969,10 @@ def same_names(cols, rows):
             got, last = {}, None
             while a.st['sel'] != last:
                 last = a.st['sel']
-                line = next((l for l in a.list_rows() if l.startswith('  > ')), '')
-                got[last] = re.sub(r'\s+', ' ', line).strip()[2:]
+                rows_ = list(a.list_rows()); at = next((i for i, l in enumerate(rows_) if l.startswith('  > ')), len(rows_)); end = at + 1
+                while end < len(rows_) and rows_[end].startswith('      '):  # what does not fit beside a name is below it
+                    end += 1
+                got[last] = re.sub(r'\s+', ' ', ' '.join(rows_[at:end])).strip()[2:]
                 a.key(DOWN)
             return got
 
@@ -1964,7 +2041,7 @@ def names_in_column(cols, rows):
         ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
 
         def check(where):
-            t = re.sub(r'\s+', ' ', ' '.join(a.list_rows()))
+            t = re.sub(r'\s+', ' ', ' '.join(a.list_rows())).replace('/ ', '/')  # a long path may go on below, after a /
             ok(f'{where}: both files can be read in full', all(f'docs Claude Code, sample-app1/.claude/{f}' in t for f in ('settings.json', 'settings.local.json')) and 'docs-abcdefgh Claude Code, for sample-app1' in t and '…' not in t, t)
         a.type('/docs').key(ENTER); snapshot(a, 'column-search'); check('Search'); a.key(ESC)
         a.goto('cat:memory').key(ENTER).goto('memory:mcp').key(ENTER); check('Chat Memory, MCP servers')
@@ -2101,13 +2178,13 @@ def views(cols, rows):
         ok('Overview after a full round is what it was' + (', plus the bar' if wide else ''), wide and plain_.split('\n')[-1] == a.text().split('\n')[-1] and 'Where it works' in a.pane() or a.text() == plain_, a.text())
 
         a.key(b'v'); t = a.pane()
-        ok('Read: how the skill starts, its size, its headings with lines', all(w in t for w in ('Helps with guides. DEMO_API_KEY=<REDACTED>', 'Starts when you ask or the AI decides', 'when a chat starts', 'IN THIS FILE', 'values hidden for safety')), t)
+        ok('Read: how the skill starts, its size, its headings with lines', all(w in t for w in ('Helps with guides. DEMO_API_KEY=<REDACTED>', 'Starts when you ask or the AI decides', 'when a chat starts', 'In this file', 'values hidden for safety')), t)
         ok('Read: every heading has its line and length', re.search(r'\b5 +Guide title +4 lines', row('  5  ')) and re.search(r'\b9 +First step +9 lines', row('First step')) and re.search(r'\b18 +Then api_key=<REDACTED>', row('Then api')), t)
         ok('Read: a comment in a code block is no heading, and text follows', not re.search(r'\d +not a heading', t) and t.count('Guide title') == 2, t)
         a.goto('skill:~/.agents/skills/long'); t = a.pane()
         ok('the view stays while moving, and a cut file says so', a.st['view'] == 'read' and 'only its first 400 lines are covered' in t and '396+ lines' in t and 'After the cut' not in t and 'Press Enter to read those lines.' in t, t)
         a.goto('skill:~/.agents/skills/manual-0'); t = a.pane()
-        ok('a file without headings is shown with line numbers', 'IN THIS FILE' not in t and re.search(r'\b1 ---', t) and 'only when you ask' in t, t)
+        ok('a file without headings is shown with line numbers', 'In this file' not in t and re.search(r'\b1 ---', t) and 'only when you ask' in t, t)
         a.goto('skill:~/.agents/skills/long', UP); listed = a.text(); a.key(ENTER)
         ok('Enter in Read opens the whole file', a.st['page'] == 'file:~/.agents/skills/long/SKILL.md' and 'Line 1 of' in a.text(), a.text())
         a.keys(DOWN, DOWN); ok('and it scrolls', 'Line 3 of' in a.text(), a.text())
@@ -2152,7 +2229,7 @@ def views(cols, rows):
         a.goto('cat:skills').key(ENTER)
         while a.st['view'] != 'read':
             a.key(b'v')
-        for size in ((40, 12), (60, 16), (109, 30), (110, 30), (cols, rows)):
+        for size in ((40, 12), (60, 16), (109, 30), (110, 30), *([] if (cols, rows) == (110, 30) else [(cols, rows)])):  # the same size again would draw nothing
             a.resize(*size); ok(f'still in Read at {size[0]}x{size[1]}', a.st['view'] == 'read' and a.st['split'] == (size[0] < 110), a.text())
         slow = statistics.quantiles(a.lat, n=20)[-1]
         ok(f'95% of keys draw within 200 ms ({slow:.0f} ms)', slow < 200)
@@ -2175,7 +2252,7 @@ def copy_checks(check):
     hints = sorted({e['hint'] for _, e in cat['explains'] if e.get('hint')})
     real = [subprocess.run(['node', CLI, h.split()[1], '--help'], capture_output=True).returncode == 0 for h in hints]
     check('copy: every Terminal check is a real command', hints and all(real), hints)
-    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-preview.mjs'):
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-preview.mjs', 'tui-theme.mjs'):
         src = read(os.path.join(REPO, 'src', fn))
         code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
         check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
@@ -2322,7 +2399,7 @@ def codex_only_on_r(check):
 
 
 OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
-SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
+SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in (*SIZES, (110, 30))}
 SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'restore')
 SCENARIO_DOCS = {
     'startup': '80x24 and 160x45 (--size picks one): first-frame latency for tui and bare mamemop',
@@ -2331,6 +2408,7 @@ SCENARIO_DOCS = {
     'real_upgrades': '80x24 and 160x45 (--size picks one): scope, search and work only on this Mac',
     'mock_upgrades': '80x24 and 160x45 (--size picks one): worktree, skill-use and source states in mock HOME',
     'linked_skills': '80x24 and 160x45 (--size picks one): linked vs loaded skills per tool',
+    'shell': '80x24, 110x30 and 160x45 (--size picks one): header, frames, footer and the bean at both widths, NO_COLOR and ASCII',
     'scope_toggle': '80x24 and 160x45 (--size picks one): Tab keeps the page, the selected item and the search; empty pages say so',
     'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
     'mcp_servers': '80x24 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
@@ -2362,7 +2440,7 @@ def parse_args(argv=None):
     )
     parser.add_argument('--smoke', action='store_true', help='run the fast smoke subset (startup, navigation and redaction, terminal restore)')
     parser.add_argument('--only', action='append', metavar='NAME[,NAME...]', help='run only matching scenario group or scenario key (case-insensitive substring; comma-separated or repeatable)')
-    parser.add_argument('--size', metavar='COLSxROWS', help='restrict scenarios to one terminal size (80x24 or 160x45)')
+    parser.add_argument('--size', metavar='COLSxROWS', help='restrict scenarios to one terminal size (80x24, 110x30 or 160x45)')
     parser.add_argument('--list', action='store_true', help='print available scenario names and exit')
     args = parser.parse_args(argv)
     if args.size is not None:
@@ -2413,6 +2491,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('scope_search', 'scope, search, work only on this Mac, tools per skill', [
             task(fn.__name__, fn, c, r, size=(c, r))
             for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in sizes
+        ]),
+        group('shell', 'header, frames, footer and the bean', [
+            task('shell', shell, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
         ]),
         group('scope_toggle', 'Tab keeps the page', [
             task('scope_toggle', scope_toggle, c, r, size=(c, r)) for c, r in sizes
