@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { tilde, AGENTS, collectSkills, collectHooks, collectApps, collectUnused, repoRoots, findProject, projectTest } from './collect.mjs'
+import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 
@@ -645,7 +645,6 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
 }
 
 // ---- audit ----
-const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 const JSON_CONFIG_FILES = [
   '~/.claude/settings.json',
   '~/.claude/settings.local.json',
@@ -1000,7 +999,8 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
   const deadProjects = codexProjectPaths().filter(p => !exists(p)).length
   const claudeSettings = readJson(home('.claude/settings.json')) || {}
   const claudeDisabledPlugins = Object.values(claudeSettings.enabledPlugins || {}).filter(v => !v).length
-  const claudeSecrets = Object.keys(claudeSettings.env || {}).filter(k => /KEY|TOKEN|SECRET/.test(k)).length
+  const claudeSecrets = Object.keys(claudeSettings.env || {}).filter(k => SECRET_KEY.test(k)).length
+  const secretDetail = claudeSecrets ? `, ${claudeSecrets} plaintext secret${claudeSecrets === 1 ? '' : 's'}` : ''
   const secrets = audit.rows.filter(r => r.category === 'secret').length
   const installedApps = appRows.filter(a => a.state === 'installed').length
   const appsNonInstalled = appRows.length - installedApps
@@ -1037,7 +1037,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
     { area: 'skills', count: skills.rows.length, issues: leakedSkills, detail: `${userOnlySkills} user-only, ${unusedSkills} unused, ${leakedSkills} leaked` },
     { area: 'hooks', count: hooks.rows.length, issues: orphanHooks, detail: `${appRows.length} apps, ${orphanHooks} orphan hooks` },
     { area: 'apps', count: appRows.length, issues: appsNonInstalled, detail: `${installedApps} installed, ${appsNonInstalled} without app` },
-    { area: 'unused', count: unusedCount, issues: deadProjects + claudeDisabledPlugins, detail: `${unusedSkills} unused skills, ${deadProjects} dead projects, ${claudeDisabledPlugins} disabled Claude plugins` },
+    { area: 'unused', count: unusedCount, issues: deadProjects + claudeDisabledPlugins, detail: `${unusedSkills} unused skills, ${deadProjects} dead projects, ${claudeDisabledPlugins} disabled Claude plugins${secretDetail}` },
     { area: 'here', count: here.rows.length, issues: 0, detail: `${here.instructions.length} instructions, ${here.configs.length} configs, ${here.localSkills.length} local skills` },
     { area: 'worktrees', count: worktrees.rows.length, issues: dirtyWorktrees + worktrees.totals.prunable + worktrees.totals.missing, detail: `${worktrees.totals.repos} repos, ${worktrees.totals.linked} linked, ${dirtyWorktrees} dirty, ${worktrees.totals.missing} missing` },
     { area: 'plugins', count: plugins.rows.length, issues: disabledPlugins, detail: `${enabledPlugins} enabled, ${disabledPlugins} disabled` },
