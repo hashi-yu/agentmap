@@ -159,7 +159,7 @@ export function runTui({ color = true } = {}) {
     return linked.length ? T.TAG.linked(linked.length) : ''
   }
   const scopeFact = repo => [T.FACT.scope, T.SCOPE.fact(repo, state.project)]
-  const fileInRepo = p => state.configFiles.some(f => f.path === p && f.scope === 'repo') || state.skills.some(k => k.scope === 'repo' && (k.skillFile === p || k.source.record === p))
+  const fileInRepo = p => state.configFiles.some(f => f.path === p && f.scope === 'repo') || state.mcp.some(m => m.file === p && m.scope === 'repo' && m.canOpen) || state.skills.some(k => k.scope === 'repo' && (k.skillFile === p || k.source.record === p))
   const agentName = id => state.agents.find(a => a.id === id)?.name || T.TOOL[id] || id
   // Shortest path ending that tells same-named folders apart: work/app vs personal/app.
   function shortNames(paths) {
@@ -277,7 +277,11 @@ export function runTui({ color = true } = {}) {
       const pick = (tool, on) => s.plugins.filter(p => p.agent === tool && p.enabled === on).map(p => row('plugin:' + p.id, p.name, pluginTag(p)))
       return grouped([...tools.map(t => [T.GROUP.pluginsOff(agentName(t)), pick(t, false)]), ...tools.map(t => [T.GROUP.pluginsOn(agentName(t)), pick(t, true)])])
     },
-    mcp: s => s.mcp.map(m => row('mcp:' + m.id, m.name, m.enabled ? '' : T.TAG.off)),
+    mcp: s => { // by tool; what belongs to this project apart, since the same name can be in both places
+      const title = (tool, own) => agentName(tool) + (own && scope === 'global' ? `  (${T.SCOPE.here(s.project)})` : '')
+      return grouped([...new Set(s.mcp.map(m => m.agent))].flatMap(tool => [false, true].map(own =>
+        [title(tool, own), s.mcp.filter(m => m.agent === tool && (m.scope === 'repo') === own).map(m => row('mcp:' + m.id, m.name, m.enabled ? '' : T.TAG.off))])))
+    },
     worktrees: s => {
       const loss = w => w.commits + w.changedFiles, group = { onlyHere: [], synced: [], emptyProjects: [], unknown: [] }
       for (const w of s.worktrees) group[w.onlyHere ? 'onlyHere' : unchecked(w) ? 'unknown' : w.hasRemote ? 'synced' : 'emptyProjects'].push(w)
@@ -418,8 +422,9 @@ export function runTui({ color = true } = {}) {
       case 'mcp': {
         const m = s.mcp.find(x => x.id === key)
         if (!m) return none
-        return { kind, title: m.name, facts: [[F.status, m.enabled ? V.on : V.off], [F.tool, agentName(m.agent)], [F.connects, m.target], scopeFact(m.scope === 'repo'), ...(m.envKeys.length ? [[F.settings, m.envKeys.join(', ')]] : [])],
-          explain: () => T.explain('mcp', { name: m.name, tool: agentName(m.agent), toolId: m.agent, web: m.transport === 'http', enabled: m.enabled }), rows: () => [row(`file:${m.file}${m.file.endsWith('.json') ? '#mcpServers' : ''}`, base(m.file), T.REL.settings), agentRow(m.agent, T.REL.usesIt)] }
+        return { kind, title: m.name, facts: [[F.status, m.enabled ? V.on : V.off], [F.tool, agentName(m.agent)], ...(m.target ? [[F.connects, m.target]] : []), scopeFact(m.scope === 'repo'), ...(m.canOpen ? [] : [[F.file, m.file]]), ...(m.envKeys.length ? [[F.settings, m.envKeys.join(', ')]] : [])],
+          explain: () => T.explain('mcp', { name: m.name, tool: agentName(m.agent), toolId: m.agent, web: !['stdio', 'unknown'].includes(m.transport), unknown: m.transport === 'unknown', enabled: m.enabled, canOpen: m.canOpen }),
+          rows: () => [...(m.canOpen ? [row(`file:${m.file}${m.focus ? '#' + m.focus : ''}`, base(m.file), T.REL.settings)] : []), ...(s.agents.some(a => a.id === m.agent) ? [agentRow(m.agent, T.REL.usesIt)] : [])] } // Cursor has no page of its own
       }
       case 'wt': {
         const w = s.worktrees.find(x => x.path === key)

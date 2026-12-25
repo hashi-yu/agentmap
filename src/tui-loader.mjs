@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { AGENTS, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
+import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
 
 const execFileAsync = promisify(execFile)
 // Browsing must not touch a repository: no index refresh, no fsmonitor daemon.
@@ -58,38 +59,6 @@ function parseFrontmatter(text) {
   return fields
 }
 
-function parseTomlSections(text) {
-  const sections = []
-  let current = null
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const head = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(line)
-    if (head) { current = { name: head[1].trim(), lines: [] }; sections.push(current) }
-    else if (current) current.lines.push(line)
-  }
-  return sections
-}
-
-function tomlVal(lines, key) {
-  for (const line of lines) {
-    const m = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`).exec(line)
-    if (!m) continue
-    const raw = m[1].trim()
-    if (raw.startsWith('"') && raw.indexOf('"', 1) > 0) return raw.slice(1, raw.indexOf('"', 1))
-    if (raw.startsWith("'") && raw.indexOf("'", 1) > 0) return raw.slice(1, raw.indexOf("'", 1))
-    return raw.split(/\s+#/)[0].trim()
-  }
-  return null
-}
-
-function tomlKeyNames(lines) {
-  const keys = []
-  for (const line of lines) {
-    const m = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=/.exec(line)
-    if (m) keys.push(m[1] || m[2] || m[3])
-  }
-  return keys
-}
-
 // { value, at } of an answer saved less than 24 hours ago, or null.
 function loadWarmCache(name) {
   const st = statSafe(cacheFile(name))
@@ -127,48 +96,21 @@ function findProject(cwd) {
   }
 }
 
-// Claude Code's own list of servers. Only these fields leave this function: never arguments, headers or values.
-const claudeServers = (servers, file, scope, off = []) => Object.entries(servers && typeof servers === 'object' ? servers : {}).filter(([, v]) => v && typeof v === 'object').map(([name, v]) => ({
-  agent: 'claude-code',
-  name,
-  scope,
-  transport: v.url ? 'http' : v.command ? 'stdio' : 'unknown',
-  target: redactInline(v.url || v.command || ''),
-  enabled: v.disabled !== true && !off.includes(name),
-  envKeys: Object.keys(v.env && typeof v.env === 'object' ? v.env : {}),
-  file,
-}))
-
-function codexServers(sections, file, scope) {
-  const found = new Map()
-  for (const sec of sections) {
-    const m = /^mcp_servers\.([^\s.]+)(?:\.(.+))?$/.exec(sec.name)
-    if (!m) continue
-    const name = m[1].replace(/^["']|["']$/g, '')
-    if (!found.has(name)) found.set(name, { lines: [], envKeys: [] })
-    if (m[2] === 'env') found.get(name).envKeys.push(...tomlKeyNames(sec.lines))
-    else if (!m[2]) found.get(name).lines = sec.lines
-  }
-  return [...found].map(([name, s]) => {
-    const url = tomlVal(s.lines, 'url'), cmd = tomlVal(s.lines, 'command')
-    return { agent: 'codex', name, scope, transport: url ? 'http' : cmd ? 'stdio' : 'unknown', target: redactInline(url || cmd || ''), enabled: tomlVal(s.lines, 'enabled') !== 'false', envKeys: [...new Set(s.envKeys)], file }
-  })
-}
-
 /** Phase 1: a synchronous snapshot from file reads alone. No subprocess. Items are tagged scope 'global' or 'repo'. */
 export function loadPhase1({ cwd = process.cwd() } = {}) {
+  const read = fileReader(), json = jsonReader(read) // what the MCP reader needs too is read once
   const found = findProject(cwd)
   const project = { ...found, path: tilde(found.root) }
   const repo = (...parts) => path.join(project.root, ...parts)
   // Started in the home folder, a "project" file can be the same file as a global one: then it is global.
   const globalReal = new Set(['.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.codex/config.toml', '.codex/AGENTS.md'].map(f => realOf(home(f))))
   const isRepoFile = rel => !!statSafe(repo(rel))?.isFile() && !globalReal.has(realOf(repo(rel)))
-  const repoClaude = ['.claude/settings.json', '.claude/settings.local.json'].filter(isRepoFile).map(rel => ({ file: repo(rel), doc: readJson(repo(rel)) || {} }))
-  // The only two parts of this file that are ever kept. It also holds account data.
-  const { skillUsage, mcpServers: claudeUserServers } = readJson(home('.claude.json')) || {}
-  const claudeSettings = readJson(home('.claude/settings.json')) || {}
+  const repoClaude = ['.claude/settings.json', '.claude/settings.local.json'].filter(isRepoFile).map(rel => ({ file: repo(rel), doc: json(repo(rel))?.doc || {} }))
+  // Only this part of the file, and its lists of servers, are ever kept. It also holds account data.
+  const { skillUsage } = json(home('.claude.json'))?.doc || {}
+  const claudeSettings = json(home('.claude/settings.json'))?.doc || {}
   const claudeLocal = readJson(home('.claude/settings.local.json')) || {}
-  const codexTomlText = readText(home('.codex/config.toml'))
+  const codexTomlText = read(home('.codex/config.toml'))?.text || ''
   const codexSections = parseTomlSections(codexTomlText)
   const lock = (readJson(home('.agents/.skill-lock.json')) || {}).skills || {}
   const usageCache = loadWarmCache('usage')?.value
@@ -343,7 +285,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     if (!m) continue
     const full = m[1] || m[2] || m[3]
     const at = full.lastIndexOf('@')
-    plugins.push({ agent: 'codex', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: tomlVal(sec.lines, 'enabled') === 'true', version: null, configFile: '~/.codex/config.toml' })
+    plugins.push({ agent: 'codex', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: tomlBool(sec.lines, 'enabled') === true, version: null, configFile: '~/.codex/config.toml' })
   }
   for (const name of list(home('.pi/agent/extensions'))) plugins.push({ agent: 'pi', name, marketplace: null, enabled: true, version: null, configFile: `~/.pi/agent/extensions/${name}` })
   for (const name of list(home('.config/opencode/plugins'))) plugins.push({ agent: 'opencode', name, marketplace: null, enabled: true, version: null, configFile: `~/.config/opencode/plugins/${name}` })
@@ -356,17 +298,14 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   withIds(plugins, p => `${p.agent}:${p.name}@${p.marketplace || ''}:${p.project || p.configFile}`)
 
   // 5. MCP (fs-only)
-  const repoCodex = isRepoFile('.codex/config.toml') ? parseTomlSections(readText(repo('.codex/config.toml'))) : []
-  const offHere = repoClaude.flatMap(c => Array.isArray(c.doc.disabledMcpjsonServers) ? c.doc.disabledMcpjsonServers : [])
-  const mcp = [
-    ...codexServers(codexSections, '~/.codex/config.toml', 'global'),
-    ...claudeServers(claudeUserServers, '~/.claude.json', 'global'),
-    ...claudeServers(claudeSettings.mcpServers, '~/.claude/settings.json', 'global'),
-    ...claudeServers((readJson(repo('.mcp.json')) || {}).mcpServers, tilde(repo('.mcp.json')), 'repo', offHere),
-    ...repoClaude.flatMap(c => claudeServers(c.doc.mcpServers, tilde(c.file), 'repo')),
-    ...codexServers(repoCodex, tilde(repo('.codex/config.toml')), 'repo'),
-  ]
-  for (const m of mcp) m.id = `${m.file}#${m.name}`
+  const here = new Set([path.resolve(cwd), realOf(cwd), project.root, realOf(project.root), project.mainReal])
+  const isHere = dir => here.has(dir) || ([...here].some(p => path.basename(p) === path.basename(dir)) && here.has(realOf(dir)))
+  const mcp = readMcp({ home: HOME, root: project.root, json, read }).rows.filter(r => !r.project || isHere(r.project)).map(r => ({
+    agent: r.agent, name: r.name, scope: r.scope === 'global' ? 'global' : 'repo', transport: r.transport, target: r.connects, enabled: r.enabled, envKeys: r.envKeys,
+    file: tilde(r.file), focus: r.key,
+    canOpen: !r.project, // this project's entries in ~/.claude.json sit next to its chat history, so that part is never opened
+  }))
+  withIds(mcp, m => `${m.file}#${m.name}`)
 
   // 6. Folders Codex remembers that are gone (fs-only)
   const codexProjectPaths = [...codexTomlText.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => m[1])

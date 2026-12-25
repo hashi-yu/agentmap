@@ -1,0 +1,169 @@
+// The shared MCP reader, alone and through the CLI and the TUI's data. Every HOME here is made up and temporary.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { readMcp, stripJsonc } from '../src/mcp.mjs'
+
+const CLI = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+const LOADER = new URL('../src/tui-loader.mjs', import.meta.url).href
+
+function setup(t, files) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-mcp-'))), root = path.join(home, 'app')
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const put = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true })
+    fs.writeFileSync(path.join(home, rel), typeof text === 'string' ? text : JSON.stringify(text))
+  }
+  fs.mkdirSync(path.join(root, '.git'), { recursive: true })
+  for (const [rel, text] of Object.entries(files)) put(rel, (typeof text === 'string' ? text : JSON.stringify(text)).replaceAll('HOME/', home + '/'))
+  const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const cli = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: root, env, encoding: 'utf8' })
+  const tui = (cwd = root) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `const L = await import(${JSON.stringify(LOADER)}); console.log(JSON.stringify(L.loadPhase1().mcp))`], { cwd, env, encoding: 'utf8' }))
+  const read = (at = root) => readMcp({ home, root: at })
+  return { home, root, put, cli, tui, read, find: name => read().rows.find(r => r.name === name) }
+}
+const servers = (...names) => ({ mcpServers: Object.fromEntries(names.map(n => [n, { command: 'npx' }])) })
+
+const EVERYWHERE = [
+  ['claude-code', 'global', '.claude.json'], ['claude-code', 'global', '.claude/settings.json'],
+  ['claude-code', 'project', 'app/.mcp.json'], ['claude-code', 'project', 'app/.claude/settings.json'], ['claude-code', 'project', 'app/.claude/settings.local.json'],
+  ['codex', 'global', '.codex/config.toml'], ['codex', 'project', 'app/.codex/config.toml'],
+  ['cursor', 'global', '.cursor/mcp.json'], ['cursor', 'project', 'app/.cursor/mcp.json'],
+  ...['.config/opencode/opencode.json', '.config/opencode/opencode.jsonc'].map(f => ['opencode', 'global', f]),
+  ...['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'].map(f => ['opencode', 'project', 'app/' + f]),
+  ['antigravity', 'global', '.gemini/config/mcp_config.json'], ['antigravity', 'project', 'app/.agents/mcp_config.json'],
+  ['pi', 'global', '.pi/agent/mcp.json'], ['pi', 'project', 'app/.pi/mcp.json'],
+]
+const everywhere = () => Object.fromEntries(EVERYWHERE.map(([agent, , file], i) => [file,
+  agent === 'codex' ? `[mcp_servers.s${i}]\ncommand = "npx"\n` : agent === 'opencode' ? { mcp: { [`s${i}`]: { type: 'local', command: ['npx', '-y', 'x'] } } } : servers(`s${i}`)]))
+
+test('all 6 tools are read from their global and project files, and the CLI and TUI agree', t => {
+  const h = setup(t, everywhere())
+  const { rows, malformed } = h.read()
+  assert.deepEqual(malformed, [])
+  const where = r => `${r.agent} ${r.scope} ${path.relative(h.home, r.file)} ${r.name}`
+  assert.deepEqual(rows.map(where).sort(), EVERYWHERE.map(([a, s, f], i) => `${a} ${s} ${f} s${i}`).sort())
+  assert.equal(new Set(rows.map(r => r.agent)).size, 6)
+  const facts = r => [r.agent, r.scope === 'repo' ? 'project' : r.scope, r.name, r.transport, r.enabled, r.envKeys.join(), r.file].join(' ')
+  assert.deepEqual(h.tui().map(facts).sort(), JSON.parse(h.cli('mcp', '--json')).map(facts).sort())
+})
+
+test('the older Antigravity file counts only while the new one is absent, and a blank one is fine', t => {
+  const h = setup(t, { '.gemini/antigravity/mcp_config.json': servers('old') })
+  assert.deepEqual(h.read().rows.map(r => r.name), ['old'])
+  h.put('.gemini/config/mcp_config.json', servers('new'))
+  assert.deepEqual(h.read().rows.map(r => r.name), ['new'])
+  h.put('.gemini/config/mcp_config.json', '\n')
+  assert.deepEqual(h.read(), { rows: [], malformed: [] })
+})
+
+test('url, httpUrl and serverUrl are all addresses', t => {
+  const h = setup(t, { '.gemini/config/mcp_config.json': { mcpServers: Object.fromEntries(['url', 'httpUrl', 'serverUrl'].map(k => [k, { [k]: `https://example.org/${k}` }])) } })
+  for (const list of [JSON.parse(h.cli('mcp', '--json')), h.tui()]) {
+    assert.deepEqual(list.map(r => [r.name, r.transport, r.target]), ['url', 'httpUrl', 'serverUrl'].map(k => [k, 'http', `https://example.org/${k}`]))
+  }
+})
+
+test('a server is off when enabled is false or disabled is true, in every format', t => {
+  const cases = { plain: {}, on: { enabled: true }, off: { enabled: false }, disabled: { disabled: true }, notDisabled: { disabled: false }, both: { enabled: true, disabled: true } }
+  const want = { plain: true, on: true, off: false, disabled: false, notDisabled: true, both: false }
+  const defs = Object.fromEntries(Object.entries(cases).map(([n, c]) => [n, { command: 'x', ...c }]))
+  const toml = Object.entries(cases).map(([n, c]) => `[mcp_servers.${n}]\ncommand = "x"\n${Object.entries(c).map(([k, v]) => `${k} = ${v}\n`).join('')}`).join('')
+  const h = setup(t, { '.claude.json': { mcpServers: defs }, '.cursor/mcp.json': { mcpServers: defs }, '.config/opencode/opencode.json': { mcp: defs }, '.config/opencode/opencode.jsonc': { mcp: { servers: defs } }, '.gemini/config/mcp_config.json': { mcpServers: defs }, '.pi/agent/mcp.json': { mcpServers: defs }, '.codex/config.toml': toml })
+  for (const list of [JSON.parse(h.cli('mcp', '--json')), h.tui()]) {
+    assert.equal(list.length, 7 * 6)
+    for (const r of list) assert.equal(r.enabled, want[r.name], `${r.file} ${r.name}`)
+  }
+})
+
+test('opencode: mcp.servers.<name>, mcp.<name>, and an older server that is itself called "servers"', t => {
+  const file = '.config/opencode/opencode.json', h = setup(t, { [file]: { mcp: { timeout: { startup: 5 }, servers: { docs: { type: 'local', command: ['npx', '-y', 'docs'], disabled: true }, web: { type: 'remote', url: 'https://example.org/mcp' } } } } })
+  const brief = () => h.read().rows.map(r => [r.name, r.transport, r.target, r.connects, r.enabled])
+  assert.deepEqual(brief(), [['docs', 'stdio', 'npx -y docs', 'npx', false], ['web', 'http', 'https://example.org/mcp', 'https://example.org/mcp', true]])
+  h.put(file, { mcp: { servers: { docs: { command: ['new'] } }, docs: { command: ['old'] }, other: { command: ['b'] } } })
+  assert.deepEqual(brief(), [['docs', 'stdio', 'new', 'new', true], ['other', 'stdio', 'b', 'b', true]])
+  h.put(file, { mcp: { servers: { type: 'local', command: ['a'] } } })
+  assert.deepEqual(brief(), [['servers', 'stdio', 'a', 'a', true]])
+  assert.equal(h.tui()[0].focus, 'mcp')
+})
+
+test('a project entry that only switches a server keeps what the global file says about it', t => {
+  const h = setup(t, {
+    '.pi/agent/mcp.json': { mcpServers: { docs: { url: 'https://example.org/docs' }, tool: { command: 'tool', enabled: false } } },
+    'app/.pi/mcp.json': { mcpServers: { docs: { enabled: false }, tool: { enabled: true }, same: { exposure: 'x' } } },
+  })
+  const own = h.read().rows.filter(r => r.scope === 'project')
+  assert.deepEqual(own.map(r => [r.name, r.transport, r.connects, r.enabled]), [['docs', 'http', 'https://example.org/docs', false], ['tool', 'stdio', 'tool', true], ['same', 'unknown', '', true]])
+  assert.deepEqual(h.read().rows.filter(r => r.scope === 'global').map(r => r.enabled), [true, false])
+})
+
+test('servers of .mcp.json that project settings turn off are off in the CLI too', t => {
+  const h = setup(t, { 'app/.mcp.json': servers('a', 'b'), 'app/.claude/settings.local.json': { disabledMcpjsonServers: ['a'] } })
+  for (const list of [JSON.parse(h.cli('mcp', '--json')), h.tui()]) assert.deepEqual(list.map(r => [r.name, r.enabled]), [['a', false], ['b', true]])
+})
+
+test('comments and trailing commas go, strings stay', t => {
+  const text = `{ // note "quoted"
+    "mcp": { /* https://x.example */ "web": { "url": "https://example.org/a/*b*/c", "note": "a \\" // b ,] ,}", "list": [1, 2, ], }, },
+  }`
+  assert.deepEqual(JSON.parse(stripJsonc(text)), { mcp: { web: { url: 'https://example.org/a/*b*/c', note: 'a " // b ,] ,}', list: [1, 2] } } })
+  const h = setup(t, { '.config/opencode/opencode.jsonc': text, 'app/opencode.json': text })
+  assert.deepEqual(h.read().rows.map(r => [r.scope, r.target, r.key]), [['global', 'https://example.org/a/*b*/c', null], ['project', 'https://example.org/a/*b*/c', null]])
+  assert.deepEqual(h.read().malformed, [])
+})
+
+test('malformed files of every tool are reported by mcp and audit, and comments count as malformed where the tool refuses them', t => {
+  const json = EVERYWHERE.filter(([agent]) => agent !== 'codex')
+  const h = setup(t, Object.fromEntries(json.map(([, , file]) => [file, '{"mcpServers": oops_PRIVATE}'])))
+  assert.deepEqual(h.read().malformed.map(f => path.relative(h.home, f)).sort(), json.map(([, , f]) => f).sort())
+  for (const command of ['mcp', 'audit']) {
+    const out = h.cli(command, ...(command === 'audit' ? ['--all'] : []))
+    for (const [, , file] of json) assert.ok(out.includes(`~/${file}`), `${command}: ${file}`)
+    assert.ok(!out.includes('oops_PRIVATE'))
+  }
+  for (const [, , file] of json) h.put(file, '{ /* note */ }')
+  assert.deepEqual(h.read().malformed.map(f => path.relative(h.home, f)).sort(), json.filter(([agent]) => agent !== 'opencode').map(([, , f]) => f).sort())
+})
+
+test('~/.claude.json: the CLI lists the servers of every project, the TUI only those of this one', t => {
+  const h = setup(t, {})
+  const linked = path.join(h.home, 'link')
+  fs.symlinkSync(h.home, linked)
+  h.put('.claude.json', { ...servers('user', 'same'), projects: { [path.join(linked, 'app')]: servers('mine', 'same'), '/no/such/app': servers('gone'), '/elsewhere': servers('other') } })
+  assert.deepEqual(JSON.parse(h.cli('mcp', '--json')).map(r => r.name).sort(), ['gone', 'mine', 'other', 'same', 'same', 'user'])
+  const rows = h.tui()
+  assert.deepEqual(rows.map(r => [r.name, r.scope, r.canOpen]), [['user', 'global', true], ['same', 'global', true], ['mine', 'repo', false], ['same', 'repo', false]])
+  assert.equal(new Set(rows.map(r => r.id)).size, 4)
+})
+
+test('started in the home folder, a global file is not read again as a project file', t => {
+  const h = setup(t, { '.cursor/mcp.json': servers('c'), '.claude/settings.json': servers('s'), '.codex/config.toml': '[mcp_servers.x]\ncommand = "x"\n' })
+  assert.deepEqual(h.read(h.home).rows.map(r => [r.name, r.scope]), [['s', 'global'], ['x', 'global'], ['c', 'global']])
+  assert.deepEqual(h.tui(h.home).map(r => r.scope), ['global', 'global', 'global'])
+})
+
+test('no secret leaves the reader, and sign-in stores are never opened', t => {
+  let n = 0
+  const secrets = [], secret = () => { const s = `Zq${n}vK7x${n++}Lw9TbR4mYc2HdNfJp6s`; secrets.push(s); return s }
+  const def = address => ({ [address]: `https://me:${secret()}@example.org/${secret()}/mcp?token=${secret()}`, headers: { Authorization: `Bearer ${secret()}` }, env: { MY_KEY: secret() }, oauth: { clientSecret: secret() } })
+  const local = () => ({ command: ['npx', '--token', secret()], environment: { OTHER_KEY: secret() } })
+  const h = setup(t, {
+    '.cursor/mcp.json': { mcpServers: { a: def('url'), b: { command: `API_KEY=${secret()} run`, args: ['--api-key', secret()], env: { B_KEY: secret() } } } },
+    '.gemini/config/mcp_config.json': { mcpServers: { a: def('serverUrl') } }, '.pi/agent/mcp.json': { mcpServers: { a: def('httpUrl') } },
+    '.config/opencode/opencode.jsonc': `// ${secret()}\n${JSON.stringify({ mcp: { servers: { a: def('url'), b: local() }, c: local() } })}`,
+    '.claude.json': { note: secret(), projects: { 'HOME/app': { history: [secret()], mcpServers: { p: def('url') } } } },
+    '.local/share/opencode/mcp-auth.json': { mcpServers: { [secret()]: { url: 'https://example.org' } } }, '.gemini/mcp_oauth_tokens.json': { mcpServers: { [secret()]: { url: 'https://example.org' } } },
+  })
+  fs.mkdirSync(path.join(h.root, '.cursor')); fs.symlinkSync(path.join(h.home, '.local/share/opencode/mcp-auth.json'), path.join(h.root, '.cursor/mcp.json'))
+  fs.symlinkSync(path.join(h.home, '.gemini/mcp_oauth_tokens.json'), path.join(h.root, '.mcp.json'))
+  for (const [what, out] of Object.entries({ reader: JSON.stringify(h.read()), tui: JSON.stringify(h.tui()), mcp: h.cli('mcp', '--all'), json: h.cli('mcp', '--json') })) {
+    assert.ok(/MY_KEY/.test(out) && /OTHER_KEY/.test(out), what)
+    for (const s of secrets) for (let i = 0; i + 6 <= s.length; i++) assert.ok(!out.includes(s.slice(i, i + 6)), `${what}: secret ${secrets.indexOf(s)}`)
+  }
+  assert.ok(h.tui().some(r => r.name === 'p' && !r.canOpen))
+  assert.ok(!h.tui().some(r => /\s/.test(r.target)), 'arguments are never part of what the TUI shows')
+})

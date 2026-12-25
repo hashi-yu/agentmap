@@ -13,7 +13,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/redact.test.mjs",
+    "test": "node --test test/redact.test.mjs test/mcp.test.mjs",
     "test:pty": "python3 -B test/tui-pty.py"
   },
   "engines": {

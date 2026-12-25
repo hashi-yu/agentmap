@@ -8,7 +8,8 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { tilde, AGENTS, collectSkills, collectHooks, collectApps, collectUnused, repoRoots } from './collect.mjs'
-import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
+import { isBlockedCredentialFile } from './redact.mjs'
+import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 
 const HOME = os.homedir()
 const home = (...parts) => path.join(HOME, ...parts)
@@ -20,12 +21,7 @@ const isDir = p => { const st = statSafe(p); return !!st && st.isDirectory() }
 const isFile = p => { const st = statSafe(p); return !!st && st.isFile() }
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
 const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
-function readJson(file, malformed) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch (error) {
-    if (error instanceof SyntaxError) malformed?.push(tilde(file))
-    return null
-  }
-}
+const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 const unique = values => [...new Set(values)]
 const preview = (values, max = 8) => values.length <= max ? values.join(', ') : `${values.slice(0, max).join(', ')}, +${values.length - max} more`
 
@@ -100,99 +96,6 @@ function catalogEntryBytes(file) {
   if (block) return Buffer.byteLength(block, 'utf8')
   const firstLine = text.split(/\r?\n/).find(line => line.trim()) || text.slice(0, 400)
   return Buffer.byteLength(firstLine, 'utf8')
-}
-
-// ---- minimal TOML readers (no dependencies; key names only where values are sensitive) ----
-function parseTomlSections(text) {
-  const sections = []
-  let current = null
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const head = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(line)
-    if (head) {
-      current = { name: head[1].trim(), lines: [] }
-      sections.push(current)
-    } else if (current) {
-      current.lines.push(line)
-    }
-  }
-  return sections
-}
-
-function tomlString(lines, key) {
-  for (const line of lines) {
-    const m = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`).exec(line)
-    if (!m) continue
-    const raw = m[1].trim()
-    if (raw.startsWith('"')) {
-      let out = ''
-      for (let i = 1; i < raw.length; i++) {
-        const ch = raw[i]
-        if (ch === '\\' && i + 1 < raw.length) {
-          i++
-          out += raw[i] === 'n' ? '\n' : raw[i] === 't' ? '\t' : raw[i]
-          continue
-        }
-        if (ch === '"') break
-        out += ch
-      }
-      return out
-    }
-    if (raw.startsWith("'")) {
-      const end = raw.indexOf("'", 1)
-      return end > 0 ? raw.slice(1, end) : raw.slice(1)
-    }
-    const bare = /^[^\s#]+/.exec(raw)
-    return bare ? bare[0] : ''
-  }
-  return null
-}
-
-function tomlBool(lines, key) {
-  for (const line of lines) {
-    const m = new RegExp(`^\\s*${key}\\s*=\\s*(true|false)\\b`).exec(line)
-    if (m) return m[1] === 'true'
-  }
-  return null
-}
-
-// Returns ONLY the key names on `key = value` lines. Values are never captured or returned.
-function tomlKeyNames(lines) {
-  const keys = []
-  let inMulti = null
-  for (const line of lines) {
-    if (inMulti) {
-      if (line.includes(inMulti)) inMulti = null
-      continue
-    }
-    const head = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*/.exec(line)
-    if (!head) continue
-    keys.push(head[1] || head[2] || head[3])
-    const rest = line.slice(head[0].length)
-    const triple = /^("""|''')/.exec(rest)
-    if (triple && !rest.slice(3).includes(triple[1])) inMulti = triple[1]
-  }
-  return keys
-}
-
-function mcpSection(header) {
-  const m = /^mcp_servers\.(.+)$/.exec(header)
-  if (!m) return null
-  const rest = m[1].trim()
-  let name = null
-  let sub = null
-  if (rest.startsWith('"') || rest.startsWith("'")) {
-    const quote = rest[0]
-    const end = rest.indexOf(quote, 1)
-    if (end > 0) {
-      name = rest.slice(1, end)
-      const tail = rest.slice(end + 1)
-      if (tail.startsWith('.')) sub = tail.slice(1)
-    }
-  } else {
-    const dot = rest.indexOf('.')
-    if (dot >= 0) { name = rest.slice(0, dot); sub = rest.slice(dot + 1) } else name = rest
-  }
-  return name ? { name, sub } : null
 }
 
 const splitPluginName = full => {
@@ -614,151 +517,13 @@ export function collectPlugins() {
 }
 
 // ---- mcp ----
-const transportOf = def => {
-  if (typeof def.type === 'string' && def.type) {
-    const type = def.type.toLowerCase()
-    if (type === 'local' || type === 'stdio') return 'stdio'
-    if (type === 'remote') return 'http'
-    return type
-  }
-  if (def.url || def.httpUrl) return 'http'
-  if (def.command) return 'stdio'
-  return 'unknown'
-}
-const SECRET_ARG = /(?:^|[-_])(key|token|secret|password|passwd|auth|bearer|credential)(?:$|[-_])/i
-function redactTarget(raw) {
-  if (typeof raw !== 'string' || !raw) return null
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
-    try {
-      const u = new URL(raw)
-      const base = redactInline(`${u.protocol}//${u.host}${u.pathname}`)
-      return u.search ? `${base}?<redacted>` : base
-    } catch {
-      return REDACTED
-    }
-  }
-  const parts = raw.split(/\s+/)
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i], eq = p.indexOf('=')
-    if (eq > 0 && SECRET_ARG.test(p.slice(0, eq))) parts[i] = p.slice(0, eq + 1) + '<redacted>'
-    else if (p.startsWith('-') && SECRET_ARG.test(p.replace(/^-+/, '')) && i + 1 < parts.length && !parts[i + 1].startsWith('-')) {
-      parts[i + 1] = '<redacted>'
-      i++
-    }
-  }
-  return redactInline(parts.join(' '))
-}
-const targetOf = def => {
-  if (typeof def.url === 'string' && def.url) return redactTarget(def.url)
-  if (typeof def.httpUrl === 'string' && def.httpUrl) return redactTarget(def.httpUrl)
-  if (Array.isArray(def.command)) return redactTarget(def.command.join(' '))
-  if (typeof def.command === 'string' && def.command) return redactTarget(def.command)
-  return null
-}
-// Key names only: values are never copied out.
-const envKeysOf = def => {
-  const keys = []
-  for (const field of ['env', 'environment']) {
-    const obj = def[field]
-    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-      for (const key of Object.keys(obj)) if (!keys.includes(key)) keys.push(key)
-    }
-  }
-  return keys
-}
-
-function addMcpRows(agent, scope, defs, file, rows) {
-  if (!defs || typeof defs !== 'object' || Array.isArray(defs)) return
-  for (const [name, def] of Object.entries(defs)) {
-    if (name.startsWith('$') || !def || typeof def !== 'object' || Array.isArray(def)) continue
-    rows.push({
-      agent,
-      scope,
-      name,
-      transport: transportOf(def),
-      target: targetOf(def),
-      enabled: typeof def.enabled === 'boolean' ? def.enabled : true,
-      envKeys: envKeysOf(def),
-      file: tilde(file),
-    })
-  }
-}
-
-function mcpJsonFiles(root) {
-  return { claudeFile: home('.claude.json'), projectMcpFile: path.join(root, '.mcp.json'), cursorFile: home('.cursor/mcp.json') }
-}
-
 export function collectMcp({ cwd = process.cwd() } = {}) {
-  const rows = []
-  const malformed = []
   const { abs, repoRoot } = projectRoot(cwd)
-  const { claudeFile, projectMcpFile, cursorFile } = mcpJsonFiles(repoRoot || abs)
-
-  // Claude Code: ~/.claude.json global and project-scoped servers.
-  const claude = readJson(claudeFile, malformed)
-  if (claude && typeof claude === 'object') {
-    addMcpRows('claude-code', 'global', claude.mcpServers, claudeFile, rows)
-    if (claude.projects && typeof claude.projects === 'object') {
-      for (const projectPath of Object.keys(claude.projects).sort()) {
-        const project = claude.projects[projectPath]
-        if (project && typeof project === 'object') addMcpRows('claude-code', 'project', project.mcpServers, claudeFile, rows)
-      }
-    }
-  }
-
-  // Project .mcp.json at the repo root (or cwd).
-  const projectMcp = readJson(projectMcpFile, malformed)
-  if (projectMcp && typeof projectMcp === 'object') {
-    const defs = projectMcp.mcpServers && typeof projectMcp.mcpServers === 'object' ? projectMcp.mcpServers : projectMcp
-    addMcpRows('claude-code', 'project', defs, projectMcpFile, rows)
-  }
-
-  // Codex: [mcp_servers.<name>] and [mcp_servers.<name>.env] (key names only).
-  const codexFile = home('.codex/config.toml')
-  const codexServers = new Map()
-  for (const section of parseTomlSections(readText(codexFile))) {
-    const parsed = mcpSection(section.name)
-    if (!parsed) continue
-    if (!codexServers.has(parsed.name)) codexServers.set(parsed.name, { lines: [], envKeys: [] })
-    const server = codexServers.get(parsed.name)
-    if (parsed.sub === 'env') server.envKeys.push(...tomlKeyNames(section.lines))
-    else if (!parsed.sub) server.lines = section.lines
-  }
-  for (const [name, server] of codexServers) {
-    const command = tomlString(server.lines, 'command')
-    const url = tomlString(server.lines, 'url')
-    const enabled = tomlBool(server.lines, 'enabled')
-    const type = tomlString(server.lines, 'type')
-    rows.push({
-      agent: 'codex',
-      scope: 'global',
-      name,
-      transport: transportOf({ type: type || undefined, command: command || undefined, url: url || undefined }),
-      target: redactTarget(url || command || null),
-      enabled: enabled === null ? true : enabled,
-      envKeys: unique(server.envKeys),
-      file: tilde(codexFile),
-    })
-  }
-
-  // opencode: mcp / mcpServers keys in JSON config files.
-  for (const file of [home('.config/opencode/opencode.json'), home('.config/opencode/cli.json')]) {
-    const json = readJson(file)
-    if (!json || typeof json !== 'object') continue
-    for (const key of ['mcp', 'mcpServers']) addMcpRows('opencode', 'global', json[key], file, rows)
-  }
-
-  // Antigravity / Gemini and Cursor JSON configs.
-  for (const file of [home('.gemini/settings.json'), home('.gemini/antigravity/mcp_config.json')]) {
-    const json = readJson(file)
-    if (json && typeof json === 'object') addMcpRows('antigravity', 'global', json.mcpServers, file, rows)
-  }
-  const cursor = readJson(cursorFile, malformed)
-  if (cursor && typeof cursor === 'object') addMcpRows('cursor', 'global', cursor.mcpServers, cursorFile, rows)
-
+  const { rows: found, malformed } = readMcp({ home: HOME, root: repoRoot || abs })
+  const rows = found.map(({ agent, scope, name, transport, target, enabled, envKeys, file }) => ({ agent, scope, name, transport, target, enabled, envKeys, file: tilde(file) }))
   const byAgent = {}
   for (const row of rows) byAgent[row.agent] = (byAgent[row.agent] || 0) + 1
-  return { rows, malformed, totals: { total: rows.length, byAgent } }
+  return { rows, malformed: malformed.map(tilde), totals: { total: rows.length, byAgent } }
 }
 
 // ---- bloat ----
@@ -975,12 +740,12 @@ function auditDuplicates(rows) {
 }
 
 function auditConfigs(root, rows) {
-  for (const file of [...JSON_CONFIG_FILES.map(fromTilde), ...Object.values(mcpJsonFiles(root))]) {
+  const broken = JSON_CONFIG_FILES.map(fromTilde).filter(file => {
+    if (!isFile(file)) return false
+    try { JSON.parse(fs.readFileSync(file, 'utf8')); return false } catch { return true }
+  })
+  for (const file of unique([...broken, ...readMcp({ home: HOME, root }).malformed])) {
     const spec = tilde(file)
-    if (!isFile(file)) continue
-    let valid = true
-    try { JSON.parse(fs.readFileSync(file, 'utf8')) } catch { valid = false }
-    if (valid) continue
     rows.push({
       severity: 'bad',
       category: 'config',

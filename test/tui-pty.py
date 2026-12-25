@@ -1554,11 +1554,89 @@ def redaction_smoke(cols, rows):
     return out, a.screens, a.summaries
 
 
+def mcp_servers(cols, rows):
+    """MCP servers of all 6 tools: grouped by tool, each opens, and each leads only to pages that exist."""
+    tag, out = f'MCP servers {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-mcp-{cols}'))
+    rng, app = random.Random(46), os.path.join(home, 'projects/app')
+
+    def c(label):
+        secrets[label] = ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32))
+        return secrets[label]
+    f = lambda rel, doc, note='': write(os.path.join(home, rel), note + json.dumps(doc, indent=2))
+    web = lambda name, key='url': {key: f'https://me:{c(name + " login")}@{name}.example.com/mcp?token={c(name + " query")}', 'headers': {'X-Custom': c(name + ' header')}, 'env': {name.upper().replace('-', '_') + '_KEY': c(name + ' env')}}
+    tool = lambda name: {'type': 'local', 'command': ['npx', 'plain-argument', '--token', c(name + ' argument')], 'environment': {'PLAIN': c(name + ' env')}}
+    f('.cursor/mcp.json', {'mcpServers': {'cursor-web': web('cursor-web'), 'cursor-tool': {'command': 'npx', 'args': ['plain-argument', '--api-key', c('cursor args')], 'disabled': True}}})
+    f('projects/app/.cursor/mcp.json', {'mcpServers': {'cursor-own': web('cursor-own')}})
+    f('.config/opencode/opencode.json', {'theme': 'opencode-theme', 'mcp': {'servers': {'open-tool': dict(tool('open-tool'), disabled=True)}}})
+    f('projects/app/opencode.jsonc', {'mcp': {'open-own': web('open-own')}}, f'// see https://example.com {c("comment")}\n')
+    f('.gemini/config/mcp_config.json', {'mcpServers': {'gravity-web': web('gravity-web', 'serverUrl')}})
+    f('.pi/agent/mcp.json', {'mcpServers': {'pi-web': web('pi-web')}})
+    f('projects/app/.pi/mcp.json', {'mcpServers': {'pi-web': {'enabled': False}}})
+    doc = json.loads(read(os.path.join(home, '.claude.json')))
+    doc['projects'][os.path.realpath(app)] = {'history': [c('own history')], 'mcpServers': {'claude-own': web('claude-own')}}
+    f('.claude.json', doc)
+    before = fingerprint(home)
+    flat = lambda a: re.sub(r'\s+', ' ', a.text())
+
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready()
+        ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+        a.goto('cat:mcp').key(ENTER); snapshot(a, 'mcp-all')
+        heads, items, last = [], [], None
+        while a.st['sel'] != last:
+            last = a.st['sel']; items.append(last)
+            for l in a.list_rows():
+                m = re.match(r'^ *((?:Claude Code|Codex|Cursor|opencode|Antigravity|pi)(?:  \(This project: app\))?)$', l)
+                if m and m[1] not in heads:
+                    heads.append(m[1])
+            a.key(DOWN)
+        here = '  (This project: app)'
+        ok('grouped by tool, with this project apart', heads == ['Claude Code', 'Claude Code' + here, 'Codex', 'Codex' + here, 'Cursor', 'Cursor' + here, 'opencode', 'opencode' + here, 'Antigravity', 'pi', 'pi' + here], heads)
+        ok('every server is listed once', len(items) == len(set(items)) == a.st['items'] == 18, items)
+
+        for id_, name, facts, below in (
+                ('mcp:~/.cursor/mcp.json#cursor-web', 'Cursor', ['Connects to https://<REDACTED>@cursor-web.example.com', 'CURSOR_WEB_KEY', 'All projects (global)'], ['file:~/.cursor/mcp.json#mcpServers']),
+                ('mcp:~/.cursor/mcp.json#cursor-tool', 'Cursor', ['Status Off', 'Connects to npx'], ['file:~/.cursor/mcp.json#mcpServers']),
+                ('mcp:~/projects/app/.cursor/mcp.json#cursor-own', 'Cursor', ['This project (app)'], ['file:~/projects/app/.cursor/mcp.json#mcpServers']),
+                ('mcp:~/.config/opencode/opencode.json#open-tool', 'opencode', ['Status Off', 'Connects to npx'], ['file:~/.config/opencode/opencode.json#mcp', 'agent:opencode']),
+                ('mcp:~/projects/app/opencode.jsonc#open-own', 'opencode', ['Status On', 'This project (app)'], ['file:~/projects/app/opencode.jsonc', 'agent:opencode']),
+                ('mcp:~/.gemini/config/mcp_config.json#gravity-web', 'Antigravity', ['Connects to https://<REDACTED>@gravity-web.example.com'], ['file:~/.gemini/config/mcp_config.json#mcpServers', 'agent:antigravity']),
+                ('mcp:~/projects/app/.pi/mcp.json#pi-web', 'pi', ['Status Off', 'Connects to https://<REDACTED>@pi-web.example.com', 'This project (app)'], ['file:~/projects/app/.pi/mcp.json#mcpServers', 'agent:pi']),
+                ('mcp:~/.claude.json#claude-own', 'Claude Code', ['File ~/.claude.json', 'This project (app)'], ['agent:claude-code'])):
+            a.goto(id_, UP).key(SPACE)
+            ok(f'Explain for {id_}', a.explained() and f'lets {name} use' in a.pane(), a.pane())
+            a.keys(SPACE, ENTER); snapshot(a, 'mcp-' + re.sub(r'\W+', '-', id_))
+            t = flat(a)
+            ok(f'{id_} opens with its facts', a.st['page'] == id_ and all(x in t for x in [f'Tool {name}', *facts]) and 'plain-argument' not in t, t)
+            got = []
+            for _ in range(a.st['items']):
+                got.append(a.st['sel']); a.key(ENTER)
+                ok(f'{got[-1]} opens from {id_}', a.st['page'] == got[-1] and 'This item is no longer here' not in a.text() and 'cannot be read' not in a.text(), a.text())
+                if got[-1].startswith('file:~/projects/app/'):
+                    ok(f'{got[-1]} belongs to this project', 'All projects (global)' not in a.text(), a.text())
+                if got[-1].endswith('#mcp'):
+                    ok('the opencode settings file opens at its servers', '"open-tool"' in a.text() and 'opencode-theme' not in a.text() and 'Only the "mcp" part is shown.' in flat(a), a.text())
+                a.key(LEFT).key(DOWN)
+            ok(f'{id_} leads to its file and tool, and nowhere else', got == below, got)
+            a.key(LEFT)
+        a.key(TAB).goto('cat:mcp').key(ENTER); own = a.st['items']
+        ok('This project shows only its own servers', own == 8 and 'Cursor' in a.text() and 'cursor-web' not in a.text(), (own, a.text()))
+        code = a.finish()
+        ok('q exits 0', code == 0)
+        words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
+        ok('0 banned words', not words, words)
+        out.update(a.verdicts(tag))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
 # ───────────────────────── words ─────────────────────────
 DUMP = '''
 const T = await import(process.argv[1])
 const S = { n: 3, total: 9, key: 'KEY_NAME', app: 'app', name: 'name', tool: 'Tool', toolId: 'codex', script: 'run.sh', moment: 'when a chat starts', by: 'App', role: 'A file.', manual: 3, hooks: 2, changed: 2, commits: 4, other: 1, linked: 5, hasRemote: true, file: 'settings.json' }
-const variants = [S, { ...S, linked: 1, off: 2 }, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
+const variants = [S, { ...S, linked: 1, off: 2, canOpen: true }, { ...S, n: 1, manual: 0, changed: 0, hooks: 0, codex: true, unused: true, isMain: true, enabled: true, web: true, state: 'installed', skill: true },
   { ...S, checked: true, codex: true, state: 'missing', event: 'script', unused: true, appGone: true, secret: true, open: true }, { ...S, checked: true, manual: 1, state: 'checking', enabled: true }, { ...S, checked: true, manual: 0, state: 'running-no-app', codex: true, missing: true, project: true, commits: 0, unknown: true, changed: 0, standing: true }, { ...S, here: true, commits: 0, changed: 0, off: true, hasRemote: false, inRepo: true }]
 const strings = new Set(), titles = new Set(), explains = []
 const walk = v => {
@@ -1592,7 +1670,7 @@ def copy_checks(check):
     hints = sorted({e['hint'] for _, e in cat['explains'] if e.get('hint')})
     real = [subprocess.run(['node', CLI, h.split()[1], '--help'], capture_output=True).returncode == 0 for h in hints]
     check('copy: every Terminal check is a real command', hints and all(real), hints)
-    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs'):
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs'):
         src = read(os.path.join(REPO, 'src', fn))
         code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
         check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
@@ -1749,6 +1827,7 @@ SCENARIO_DOCS = {
     'mock_upgrades': '80x24 and 160x45 (--size picks one): worktree, skill-use and source states in mock HOME',
     'linked_skills': '80x24 and 160x45 (--size picks one): linked vs loaded skills per tool',
     'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
+    'mcp_servers': '80x24 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
     'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
     'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
     'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize keeps item and Explain',
@@ -1825,6 +1904,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('chat_memory', 'chat memory', [
             task('chat_memory', chat_memory, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('mcp_servers', 'MCP servers of every tool', [
+            task('mcp_servers', mcp_servers, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('changes', 'fix, preview and undo', [
             task('changes', changes, c, r, size=(c, r)) for c, r in sizes

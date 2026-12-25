@@ -5,7 +5,7 @@
 
 export const APP_NAME = 'mamemop'
 
-export const TOOL = { shared: 'Shared' } // everything else uses the tool's own name
+export const TOOL = { shared: 'Shared', cursor: 'Cursor' } // everything else uses the tool's own name
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
 const linkedCount = (n, off) => `${n} linked${off ? `, ${off} off` : ''}`
 const daysSince = ms => { const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5; return Math.max(0, day(new Date()) - day(new Date(ms))) } // calendar days
@@ -318,6 +318,11 @@ export const FILE_ROLE = {
   '~/.codex/AGENTS.md': 'Your standing instructions for Codex.',
   '~/.gemini/GEMINI.md': 'Your standing instructions for Antigravity.',
   '~/.claude.json': 'Services you added to Claude Code.',
+  '~/.cursor/mcp.json': 'Services you added to Cursor.',
+  '~/.pi/agent/mcp.json': 'Services you added to pi.',
+  '~/.gemini/config/mcp_config.json': 'Services you added to Antigravity.',
+  '~/.gemini/antigravity/mcp_config.json': 'Services you added to Antigravity.',
+  '~/.gemini/settings.json': 'Services you added to Antigravity.',
 }
 const FILE_ROLE_RULES = [
   [/^~\/\.codex\/[^/]+\.sh$/, "A shell script in Codex's settings folder."],
@@ -325,7 +330,9 @@ const FILE_ROLE_RULES = [
   [/\/\.claude\/settings\.json$/, 'Claude Code settings shared by everyone on this project.'],
   [/\/\.claude\/settings\.local\.json$/, 'Your own Claude Code settings for this project.'],
   [/\/\.codex\/config\.toml$/, 'Codex settings for this project.'],
-  [/\/\.mcp\.json$/, 'Outside services for this project.'],
+  [/^~\/\.config\/opencode\/(?:opencode|cli)\.jsonc?$/, 'Main opencode settings, with the services you added.'],
+  [/\/opencode\.jsonc?$/, 'opencode settings for this project.'],
+  [/\/(?:\.mcp\.json|\.cursor\/mcp\.json|\.pi\/mcp\.json|\.agents\/mcp_config\.json)$/, 'Outside services for this project.'],
   [/\/(?:CLAUDE|AGENTS|GEMINI)\.md$/, 'Instructions your AI tools read in this project.'],
 ]
 export const fileRole = p => FILE_ROLE[p] || FILE_ROLE_RULES.find(([re]) => re.test(p))?.[1] || (p.endsWith('/SKILL.md') ? 'The instructions inside this skill.' : 'A file used by your AI tools.')
@@ -524,9 +531,9 @@ export const EXPLAIN = {
     hint: 'mamemop plugins',
   }),
   mcp: d => ({
-    means: `${d.name} lets ${d.tool} use ${d.web ? 'a service on the web' : 'a program on this Mac'}. It is turned ${d.enabled ? 'on' : 'off'}.`,
+    means: `${d.name} lets ${d.tool} use ${d.web ? 'a service on the web' : d.unknown ? 'an outside program or website' : 'a program on this Mac'}. It is turned ${d.enabled ? 'on' : 'off'}.`,
     matters: !d.enabled ? 'Harmless clutter. It is not used while it is off.' : d.web ? 'Chat data can be sent to this website, and its tools use some chat memory. Keep it only if you trust it.' : 'It runs with your permissions, and its tools use some chat memory. Keep it only if you trust it.',
-    todo: 'Press Enter to see the settings file behind it.',
+    todo: d.canOpen ? 'Press Enter to see the settings file behind it.' : 'Press Enter to see which settings file lists it.',
     hint: 'mamemop mcp',
   }),
   worktree: d => ({
