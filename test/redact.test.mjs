@@ -956,15 +956,33 @@ test('skill lock URLs hide credentials in skill listings, details, unused skills
   } finally { h.end() }
 })
 
+function runCliIn(h) {
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin' }
+  return (...args) => {
+    const r = spawnSync(process.execPath, [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8' })
+    return { code: r.status, out: r.stdout, err: r.stderr }
+  }
+}
+
+test('CLI rejects Object.prototype names in commands, options and sort keys', t => {
+  const h = changeHome('prototype')
+  t.after(() => h.end())
+  const run = runCliIn(h)
+  const reject = (args, message) => assert.deepEqual(run(...args), { code: 1, out: '', err: `mamemop: ${message}\n` }, args.join(' '))
+  for (const name of ['toString', 'constructor', 'hasOwnProperty', 'valueOf', '__proto__']) {
+    const flag = `--${name}`
+    for (const args of [[name], ['help', name]]) reject(args, `unknown command "${name}" (see mamemop --help)`)
+    for (const args of [[flag], ['help', flag], [`${flag}=x`]]) reject(args, `unknown option ${flag} (see mamemop --help)`)
+    reject(['skills', flag], `unknown option ${flag} for "skills" (see mamemop skills --help)`)
+    reject(['skills', '--sort', name], `unknown sort key "${name}" (use name, uses, source, created, links)`)
+  }
+})
+
 test('without a terminal, mamemop on its own prints status', () => {
   const h = changeHome('bare')
   try {
-    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
-    const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin' }
-    const run = (...args) => {
-      const r = spawnSync(process.execPath, [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8' })
-      return { code: r.status, out: r.stdout, err: r.stderr }
-    }
+    const run = runCliIn(h)
     run('status') // the first run ever also says that it is counting transcripts
     for (const flags of [[], ['--json'], ['--no-color'], ['--all']]) {
       const bare = run(...flags)
