@@ -198,10 +198,15 @@ export function isInStandardSkillDir(real) {
 }
 
 // ---- skills ----
+export function skillFrontmatter(text) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text.replace(/^\uFEFF/, ''))
+  return match ? { block: match[0], lines: match[1].split(/\r?\n/) } : { block: '', lines: [] }
+}
+
 function frontmatter(file) {
-  const block = /^---\n([\s\S]*?)\n---/.exec(fs.readFileSync(file, 'utf8'))
+  const { lines } = skillFrontmatter(fs.readFileSync(file, 'utf8'))
   const fields = {}
-  for (const line of (block?.[1] || '').split('\n')) { const kv = /^([A-Za-z_-]+):\s*(.*)/.exec(line); if (kv) fields[kv[1]] = kv[2] }
+  for (const line of lines) { const kv = /^([A-Za-z_-]+):\s*(.*)/.exec(line); if (kv) fields[kv[1]] = kv[2] }
   return fields
 }
 

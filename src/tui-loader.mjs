@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest } from './collect.mjs'
+import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
@@ -46,10 +46,8 @@ const THROWAWAY = new Set(['test', 'tests', 'playground', 'toy'])
 const SECRET_KEY_RE = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 
 function parseFrontmatter(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
+  const { lines } = skillFrontmatter(text)
   const fields = {}
-  if (!m) return fields
-  const lines = m[1].split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
     const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[i])
     if (!kv) continue
