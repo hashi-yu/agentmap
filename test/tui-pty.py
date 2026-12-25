@@ -326,9 +326,17 @@ class App:
     def text(self):
         return self.P.text()
 
+    def goto_first(self):
+        while self.st['index'] > 0:
+            self.key(PGUP)
+
+    def pane_rows(self):
+        cut, top = (self.st['div'] + 1, self.st['bodyTop']) if self.st['div'] is not None else (0, self.st['listEnd'] + 1)
+        return [''.join(' ' if c is None else c[0] for c in self.P.g[r][cut:]).rstrip() for r in range(top, self.st['bodyEnd'])]
+
     def list_rows(self):
         cut = self.st['div'] if self.st['div'] is not None else self.st['cols']
-        for r in range(self.st['bodyTop'], self.st['bodyEnd']):
+        for r in range(self.st['bodyTop'], self.st['listEnd']):
             yield ''.join(' ' if c is None else c[0] for c in self.P.g[r][:cut]).rstrip()
 
     def flag(self, rule, detail):
@@ -358,6 +366,10 @@ class App:
                 self.flag('footer', 'no close key: ' + foot)
             if st['filter'] and listing and not st['explain'] and not st['typing'] and 'Esc clear search' not in foot:
                 self.flag('footer', 'no "Esc clear search": ' + foot)
+        if st['cols'] >= 80 and st['view'] and st['items'] and st['page'] == st['frame'] != 'top' and not st['explain'] and not st['typing'] and 'v next view' not in foot:
+            self.flag('footer', 'no "v next view": ' + foot)
+        if st['split'] and (st['listEnd'] - st['bodyTop'] > 5 or self.P.row_text(st['listEnd']) != '  ' + '-' * (st['cols'] - 4) or not any(l.startswith('  > ') for l in self.list_rows())):
+            self.flag('list above, view below', text)
         left = list(self.list_rows())
         last = left[-1] if left else ''
         heading = re.match(r'  [^ >]', last) and st['page'] == st['frame']
@@ -370,9 +382,10 @@ class App:
                 self.flag('one blank row after Explain', after[:3])
 
     def pane(self):
-        """What the screen says about the selected item, as one line: the right side when there is one."""
+        """What the screen says about the selected item, as one line: the right side or the part below the list when there is one."""
         cut = self.st['div'] + 1 if self.st['div'] is not None else 0
-        return re.sub(r'\s+', ' ', ' '.join(''.join(' ' if c is None else c[0] for c in self.P.g[r][cut:]) for r in range(self.st['bodyTop'], self.st['bodyEnd'])))
+        top = self.st['listEnd'] + 1 if self.st['split'] else self.st['bodyTop']
+        return re.sub(r'\s+', ' ', ' '.join(''.join(' ' if c is None else c[0] for c in self.P.g[r][cut:]) for r in range(top, self.st['bodyEnd'])))
 
     def explained(self):
         t = self.text()
@@ -408,7 +421,7 @@ class App:
     def verdicts(self, tag):
         """What must be true of the whole session, once it is over."""
         out = {f'{tag}: 0 overflows and 0 split characters in 3 width models ({self.P.frames} frames)': not any(s.overflow + s.split for s in self.scr.values())}
-        for rule in ('divider', 'footer', 'heading alone on the last row', 'one blank row after Explain'):
+        for rule in ('divider', 'footer', 'list above, view below', 'heading alone on the last row', 'one blank row after Explain'):
             b = self.bad.get(rule, [])
             out[f'{tag}: rule "{rule}" holds on every screen{"  " + str(b[:3]) if b else ""}'] = not b
         hits = leaked(self.secrets, self.raw)
@@ -2057,6 +2070,97 @@ console.log(JSON.stringify({ strings: [...strings], short: [...titles, ...Object
 '''
 
 
+def views(cols, rows):
+    """v on the lists: Overview, Read, Tools and Memory of the selected row, beside the list or below it."""
+    tag, out = f'views {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-views-{cols}'))
+    at, wide = lambda rel: os.path.join(home, rel), cols >= 110
+    for label in ('views description', 'views heading', 'views body', 'views code', 'views late', 'views big'):
+        secrets[label] = hashlib.sha256(label.encode()).hexdigest()[:32]
+    S = secrets
+    write(at('.agents/skills/guide/SKILL.md'), f'---\nname: guide\ndescription: Helps with guides. DEMO_API_KEY={S["views description"]}\n---\n# Guide title\n\nOpening words with password: {S["views body"]}\n\n## First step\n\nDo this.\n\n'
+          f'```sh\n# not a heading\nexport API_KEY={S["views code"]}\n```\n\n## Then api_key={S["views heading"]}\n\nDone.\n')
+    write(at('.agents/skills/long/SKILL.md'), '---\nname: long\ndescription: A long one.\n---\n# Long title\n' + 'Some words.\n' * 500 + f'token: {S["views late"]}\n# After the cut\n')
+    write(at('projects/app/AGENTS.md'), '# Project rules\n\nBe kind.\n\n## Style\n\nShort lines.\n')
+    write(at('.codex/AGENTS.md'), '# Huge\n' + f'{"x " * 500}\n' * 300 + f'password: {S["views big"]}\n')
+    before, app = fingerprint(home), at('projects/app')
+    row = lambda text: next((l for l in a.pane_rows() if text in l), '')
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app) as a:
+        a.ready(); first = a.text()
+        a.key(b'v'); ok('v does nothing on the top screen', a.text() == first and a.st['view'] is None)
+        a.goto('cat:skills').key(ENTER).goto('skill:~/.agents/skills/guide')
+        plain_ = a.text()
+        ok('a list opens in Overview, with no view names on it', a.st['view'] == 'overview' and 'Tools  Memory' not in plain_ and a.st['split'] is False)
+        seen = []
+        for name in ('Read', 'Tools', 'Memory', 'Overview'):
+            a.key(b'v'); t = a.text(); seen.append(a.st['view'])
+            want = '  '.join(f'[{n}]' if n == name else n for n in ('Overview', 'Read', 'Tools', 'Memory'))
+            ok(f'{name}: the bar marks it, and the layout is right', (want in t) == (wide or name != 'Overview') and a.st['split'] == (not wide and name != 'Overview') and '…' not in a.pane(), t)
+        ok('v goes through the four views and back to the first', seen == ['read', 'tools', 'memory', 'overview'], seen)
+        ok('Overview after a full round is what it was' + (', plus the bar' if wide else ''), wide and plain_.split('\n')[-1] == a.text().split('\n')[-1] and 'Where it works' in a.pane() or a.text() == plain_, a.text())
+
+        a.key(b'v'); t = a.pane()
+        ok('Read: how the skill starts, its size, its headings with lines', all(w in t for w in ('Helps with guides. DEMO_API_KEY=<REDACTED>', 'Starts when you ask or the AI decides', 'when a chat starts', 'IN THIS FILE', 'values hidden for safety')), t)
+        ok('Read: every heading has its line and length', re.search(r'\b5 +Guide title +4 lines', row('  5  ')) and re.search(r'\b9 +First step +9 lines', row('First step')) and re.search(r'\b18 +Then api_key=<REDACTED>', row('Then api')), t)
+        ok('Read: a comment in a code block is no heading, and text follows', not re.search(r'\d +not a heading', t) and t.count('Guide title') == 2, t)
+        a.goto('skill:~/.agents/skills/long'); t = a.pane()
+        ok('the view stays while moving, and a cut file says so', a.st['view'] == 'read' and 'only its first 400 lines are covered' in t and '396+ lines' in t and 'After the cut' not in t and 'Press Enter to read those lines.' in t, t)
+        a.goto('skill:~/.agents/skills/manual-0'); t = a.pane()
+        ok('a file without headings is shown with line numbers', 'IN THIS FILE' not in t and re.search(r'\b1 ---', t) and 'only when you ask' in t, t)
+        a.goto('skill:~/.agents/skills/long', UP); listed = a.text(); a.key(ENTER)
+        ok('Enter in Read opens the whole file', a.st['page'] == 'file:~/.agents/skills/long/SKILL.md' and 'Line 1 of' in a.text(), a.text())
+        a.keys(DOWN, DOWN); ok('and it scrolls', 'Line 3 of' in a.text(), a.text())
+        a.key(b'v'); ok('v does nothing in a file', 'Line 3 of' in a.text())
+        a.key(LEFT); ok('Left goes back to the same list, row and view', a.text() == listed, a.text())
+        ok('Space explains over the view, and Esc brings it back', a.roundtrip(SPACE) and a.roundtrip(ESC))
+        a.key(b'/'); a.type('v'); ok('while searching, v is a letter', a.st['filter'] == 'v' and a.st['view'] == 'read'); a.keys(ESC)
+
+        a.key(b'v').goto('skill:~/.agents/skills/manual-2'); t = a.pane()
+        ok('Tools: turned off', a.st['view'] == 'tools' and 'Claude Code turned off in settings' in t, t)
+        a.goto('skill:~/.agents/skills/demo'); ok('Tools: no link', 'Claude Code no link' in a.pane(), a.pane())
+        a.goto('skill:~/.agents/skills/auto-one'); t = a.pane()
+        ok('Tools: loads it, linked, and what linked means', 'Claude Code loads it' in t and re.search(r'opencode linked', t) and 'Linked means' in t, t)
+        a.key(ENTER); ok('Enter outside Read opens the item page, which has no views', a.st['page'].startswith('skill:') and a.st['view'] is None and not a.st['split']); a.key(LEFT)
+        a.key(b'v'); t = a.pane(); m = re.search(r'Rank (\d+) of (\d+) measured in this list', t)
+        ok('Memory: size, rank and share', 'when a chat starts' in t and m and int(m[1]) <= int(m[2]) and re.search(r'\d+% of what is measured', t), t)
+        a.goto('skill:~/.agents/skills/manual-2'); ok('Memory: says why a skill has no size', 'No tool is known to read this skill before it runs' in a.pane(), a.pane())
+        a.key(LEFT).goto('cat:files').key(ENTER).keys(b'v', b'v').goto('file:~/projects/app/AGENTS.md'); t = a.pane()
+        ok('instructions: headings with lengths, then the text', re.search(r'1 Project rules 4 lines', t) and re.search(r'5 Style 4 lines', t) and 'Be kind.' in t, t)
+        a.goto('file:~/.codex/AGENTS.md'); ok('a file over 256 KB says it was cut', re.search(r'Long file: only its first \d+ lines are covered', a.pane()), a.pane())
+        a.key(ENTER); ok('Enter opens the instructions', a.st['page'] == 'file:~/.codex/AGENTS.md'); a.key(LEFT)
+        a.goto('file:~/.codex/config.toml'); ok('settings are shown with line numbers and hidden values', '1 model = "gpt"' in a.pane() and 'api_token = "<REDACTED>"' in a.pane(), a.pane())
+        a.key(LEFT).goto('cat:worktrees').key(ENTER); ok('an item without a file says so', 'There is no single file to read here' in a.pane(), a.pane())
+        want = a.st['sel']; a.key(ENTER); ok('and Enter opens its page', a.st['page'] == want); a.keys(LEFT, LEFT)
+
+        n, off = 0, []  # every row of every list, in every view and both scopes
+        for scope in ('global', 'repo'):
+            for c in sorted(CATEGORIES):
+                a.goto('cat:' + c).key(ENTER)
+                for _ in range(4):
+                    a.goto_first()
+                    for i in range(a.st['items']):
+                        n += 1
+                        if a.st['view'] != 'overview' and not a.pane().strip():
+                            off.append((c, a.st['view'], a.st['sel']))
+                        a.key(DOWN)
+                    a.key(b'v') if a.st['items'] else None
+                a.key(LEFT)
+            a.key(TAB)
+        ok(f'every row has something to show in every view ({n} looks)', n > 200 and not off, off[:5])
+        a.type('/guide').key(ENTER); a.key(b'v'); ok('search results have views too, and clearing the search ends them', a.st['view'] and a.key(ESC).st['view'] is None, a.text())
+        a.goto('cat:skills').key(ENTER)
+        while a.st['view'] != 'read':
+            a.key(b'v')
+        for size in ((40, 12), (60, 16), (109, 30), (110, 30), (cols, rows)):
+            a.resize(*size); ok(f'still in Read at {size[0]}x{size[1]}', a.st['view'] == 'read' and a.st['split'] == (size[0] < 110), a.text())
+        slow = statistics.quantiles(a.lat, n=20)[-1]
+        ok(f'95% of keys draw within 200 ms ({slow:.0f} ms)', slow < 200)
+        ok('q exits 0', a.finish() == 0); out.update(a.verdicts(tag))
+    ok('0 changes under HOME, including .git', fingerprint(home) == before)
+    return out, {}, {}
+
+
 def copy_checks(check):
     cat = json.loads(subprocess.run(['node', '--input-type=module', '-e', DUMP, os.path.join(REPO, 'src/tui-copy.mjs')], capture_output=True, text=True, check=True).stdout)
     strings, bad = cat['strings'], lambda rx: [s for s in cat['strings'] if rx.search(s)]
@@ -2071,7 +2175,7 @@ def copy_checks(check):
     hints = sorted({e['hint'] for _, e in cat['explains'] if e.get('hint')})
     real = [subprocess.run(['node', CLI, h.split()[1], '--help'], capture_output=True).returncode == 0 for h in hints]
     check('copy: every Terminal check is a real command', hints and all(real), hints)
-    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs'):
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-preview.mjs'):
         src = read(os.path.join(REPO, 'src', fn))
         code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
         check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
@@ -2235,6 +2339,7 @@ SCENARIO_DOCS = {
     'names_in_column': '80x24 and 160x45 (--size picks one): files of same-named MCP servers stay readable beside a longer name',
     'tool_files': '80x24 and 160x45 (--size picks one): add-ons, shared skills, instructions and what is off, per tool',
     'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
+    'views': '80x24 and 160x45 (--size picks one): v shows Overview, Read, Tools and Memory of a row, redacted, beside or below the list',
     'finding_titles': '80x24 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
     'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
     'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize keeps item and Explain',
@@ -2329,6 +2434,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('changes', 'fix, preview and undo', [
             task('changes', changes, c, r, size=(c, r)) for c, r in sizes
+        ]),
+        group('views', 'v: views of the selected row', [
+            task('views', views, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('finding_titles', 'repeated findings name their key or skill', [
             task('finding_titles', finding_titles, c, r, size=(c, r)) for c, r in sizes

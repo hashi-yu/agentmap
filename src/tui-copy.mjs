@@ -138,6 +138,7 @@ export const FOOTER = {
   scopeFolder: ['Tab this folder', 'Tab this folder'],
   scopeAll: ['Tab all Mac', 'Tab all Mac'],
   refresh: ['r refresh', 'r refresh'],
+  view: ['v next view', 'v next view'],
   quit: ['q quit', 'q quit'],
   fix: ['f fix', 'f preview fix'],
   undo: ['u undo', 'u undo'],
@@ -231,7 +232,7 @@ export const TAG = {
 
 // ── How a related row is connected to the item above it ──
 export const REL = {
-  instructions: 'instructions', record: 'install record', addedIt: 'added it', runsIt: 'runs it', usesIt: 'uses it',
+  instructions: 'instructions', record: 'install record', addedIt: 'added it', runsIt: 'runs it', usesIt: 'uses it', readsIt: 'reads it when a chat starts', remembersIt: 'remembers it', runsAdded: 'runs what it added', unstated: 'lists it, on or off not stated',
   script: 'script', settings: 'settings file', mainFolder: 'main folder',
 }
 
@@ -316,6 +317,29 @@ export const PREVIEW = {
   nothingHidden: 'Nothing needed hiding.',
   short: n => `Only the first ${n} lines are shown.`,
   missing: 'This file cannot be read.',
+}
+
+// ── Views: what v shows about the selected row of a list. ──
+export const VIEW = {
+  names: { overview: 'Overview', read: 'Read', tools: 'Tools', memory: 'Memory' },
+  outline: 'IN THIS FILE',
+  text: 'Text',
+  lines: n => plural(n, 'line'),
+  atLeast: n => `${n}+ lines`,
+  moreHeadings: n => `and ${plural(n, 'more heading')}`,
+  cut: n => `Long file: only its first ${plural(n, 'line')} are covered here.`,
+  readOn: 'Press Enter to read all of it.',
+  readCut: 'Press Enter to read those lines.',
+  noFile: 'There is no single file to read here. Press Enter to open this item.',
+  whichTools: 'Which tools use it',
+  linkedNote: 'Linked means the tool can find it. That does not confirm that it loads.',
+  noTools: 'No tool is known to use this one.',
+  rank: 'Rank', share: 'Share',
+  ranked: (rank, of) => `${rank} of ${of} measured in this list${rank === 1 && of > 1 ? ', the biggest' : ''}`,
+  shared: share => `${share > 0 && share < 0.01 ? 'under 1' : Math.round(share * 100)}% of what is measured in this list`,
+  skillNotRead: 'Not measured. No tool is known to read this skill before it runs.',
+  serverNotMeasured: 'Not measured. A server can add to every chat, but its size is not known here.',
+  notRead: 'Not measured. This is not something this app counts when a chat starts.',
 }
 
 // ── Files ──
