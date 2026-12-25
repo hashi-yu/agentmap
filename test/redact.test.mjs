@@ -49,6 +49,26 @@ test('credential files are never opened', () => {
   for (const f of ['/x/settings.json', '/x/SKILL.md', '/x/config.toml', '/x/author.json', '/x/environment.md']) assert.ok(!isBlockedCredentialFile(f), f)
 })
 
+const privateStores = ['mcp-auth.json', 'mcp_oauth_tokens.json', '.pi/agent/models.json', 'project/.pi/models.json']
+
+test('MCP and pi credential paths are blocked without hiding project models', () => {
+  for (const file of privateStores) {
+    for (const name of [file, '~/' + file, 'C:\\work\\' + file.replaceAll('/', '\\')]) {
+      assert.equal(isBlockedCredentialFile(name), true, name)
+    }
+  }
+  for (const file of ['project/models.json', 'project/src/models.json', 'project/.pilot/models.json', 'project.pi/models.json', 'C:\\work\\src\\models.json']) {
+    assert.equal(isBlockedCredentialFile(file), false, file)
+  }
+  assert.equal(preview('project/models.json', '{"name":"public"}').blocked, false)
+})
+
+test('MCP and pi credential files are withheld from previews', () => {
+  for (const file of privateStores) {
+    assert.equal(preview(file, JSON.stringify({ value: secret() })).blocked, true, file)
+  }
+})
+
 test('a link to a credential file is blocked too', () => {
   preview('.codex/auth.json', `{"token":"${secret()}"}`)
   fs.symlinkSync(path.join(home, '.codex/auth.json'), path.join(home, 'notes.md'))
@@ -1018,6 +1038,32 @@ test('mcp, audit and status identify malformed MCP files without exposing their 
   const out = run(subdir, 'mcp')
   for (const name of ['demo0', 'demo1', 'demo2']) assert.ok(out.includes(name))
   assert.doesNotMatch(out, /malformed JSON/)
+})
+
+test('backup --apply and export plans exclude links to MCP and pi credential files', () => {
+  const h = changeHome('private-stores')
+  try {
+    const links = ['.codex/hooks.json', '.agents/.skill-lock.json', '.codex/AGENTS.md', '.gemini/GEMINI.md']
+    for (const [i, file] of privateStores.entries()) {
+      h.put(file, JSON.stringify({ value: secret() }))
+      fs.mkdirSync(path.dirname(h.at(links[i])), { recursive: true })
+      fs.symlinkSync(h.at(file), h.at(links[i]))
+    }
+    const { rows } = M.createExportBackup({ homeDir: h.homeDir })
+    for (const link of links) assert.ok(!rows.some(row => row.source === '~/' + link), link)
+
+    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+    const output = execFileSync(process.execPath, [cli, 'backup', '--apply'], {
+      cwd: h.homeDir, env: { HOME: h.homeDir, TMPDIR: h.homeDir }, encoding: 'utf8',
+    })
+    assertClean(output, 'backup output')
+    const root = h.at('.mamemop-backups', fs.readdirSync(h.at('.mamemop-backups')).find(id => id.endsWith('-export')))
+    assert.deepEqual(fs.readdirSync(path.join(root, 'files')).sort(), ['claude-settings.json', 'codex-config.toml', 'skill-inventory.json'])
+    for (const rel of fs.readdirSync(root, { recursive: true })) {
+      const file = path.join(root, rel)
+      if (fs.statSync(file).isFile()) assertClean(fs.readFileSync(file, 'utf8'), rel)
+    }
+  } finally { h.end() }
 })
 
 test('export skips credential links and refuses to write a partial preview', () => {
