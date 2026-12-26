@@ -1197,6 +1197,35 @@ test('CLI help matches options, table mode and summaries with CLI behavior', () 
   } finally { h.end() }
 })
 
+test('CLI help scopes automatic rollback backups to clean/fix and warns restore overwrites without a new backup', () => {
+  const h = changeHome('help-restore-backup')
+  try {
+    const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+    const env = { HOME: h.homeDir, TMPDIR: h.homeDir, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+    const run = (...args) => {
+      const r = spawnSync(process.execPath, [cli, ...args], { cwd: h.homeDir, env, encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+      return r.stdout
+    }
+    const top = run('--help')
+    const maintain = top.split('\n').find(line => /^Maintain\b/.test(line))
+    assert.ok(maintain, 'top-level help has a Maintain group')
+    assert.match(maintain, /clean and fix take an automatic rollback backup first/)
+    assert.match(maintain, /backup --restore --apply overwrites current paths without a new backup/)
+    assert.doesNotMatch(maintain, /backup executes,? after an automatic rollback backup/)
+    assert.doesNotMatch(maintain, /backup --apply[^\n]*automatic rollback backup/)
+    for (const name of ['clean', 'fix']) assert.match(run(name, '--help'), /automatic rollback backup first/)
+
+    const backup = run('backup', '--help')
+    assert.match(backup, /rollback backups: list, restore \(overwrites; no new backup\), or write a redacted export/)
+    assert.match(backup, /write a redacted export \(not a rollback backup\) or apply --restore/)
+    assert.match(backup, /Only rollback backups \(written by clean --apply and fix --apply\) can be restored/)
+    assert.match(backup, /--restore <id>[^\n]*with --apply, overwrites current paths without a new backup/)
+    assert.match(backup, /Restoring \(--restore --apply\) overwrites current paths and does not take a new backup/)
+    assert.doesNotMatch(backup, /backup --apply[^\n]*automatic rollback backup/)
+  } finally { h.end() }
+})
+
 test('CLI help states the confirmed-change TUI behavior and fix/undo keys', () => {
   const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
   const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }

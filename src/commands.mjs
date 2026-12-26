@@ -928,16 +928,20 @@ function backupOverview(opts) {
   const rollbacks = backups.filter(r => r.kind === 'rollback')
   findings(rollbacks.length ? [['info', `${plural(rollbacks.length, 'rollback backup')} can be restored`, `mamemop backup --restore ${rollbacks[0].id}`]] : [['ok', 'nothing to restore']])
   console.log(`\n  ${yellow('dry-run')} — nothing written · run with --apply to write this export`)
-  note('restore: mamemop backup --restore <id> previews · add --apply to execute   help: mamemop backup --help')
+  note('restore: mamemop backup --restore <id> previews · add --apply to execute (overwrites current paths, no new backup)   help: mamemop backup --help')
 }
 
 const backup = {
-  summary: 'rollback backups: list, restore, or write a redacted export',
+  summary: 'rollback backups: list, restore (overwrites; no new backup), or write a redacted export',
   flags: {
-    apply: 'write export backup (secrets redacted) or apply --restore',
-    restore: { arg: '<id>', help: 'preview restoring a rollback backup; combine with --apply to execute' },
+    apply: 'write a redacted export (not a rollback backup) or apply --restore',
+    restore: { arg: '<id>', help: 'preview restoring a rollback backup; with --apply, overwrites current paths without a new backup' },
   },
-  notes: ['Dry-run by default: without --apply nothing is written or restored.', `Backups live in ${tilde(BACKUP_ROOT)}. Only rollback backups (written by clean --apply and fix --apply) can be restored.`],
+  notes: [
+    'Dry-run by default: without --apply nothing is written or restored.',
+    `Backups live in ${tilde(BACKUP_ROOT)}. Only rollback backups (written by clean --apply and fix --apply) can be restored.`,
+    'Restoring (--restore --apply) overwrites current paths and does not take a new backup; only clean --apply and fix --apply save an automatic rollback backup first.',
+  ],
   run: (args, opts) => opts.restore !== undefined ? backupRestore(opts) : opts.apply ? backupExport(opts) : backupOverview(opts),
 }
 
@@ -1062,6 +1066,6 @@ export const COMMANDS = {
 export const GROUPS = [
   { title: 'Inspect', note: 'read-only except tui (changes only after you confirm)', commands: ['status', 'tui', 'here', 'skills', 'skill', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees'] },
   { title: 'Diagnose', note: 'read-only', commands: ['bloat', 'audit', 'unused', 'diff'] },
-  { title: 'Maintain', note: 'dry-run by default; --apply with clean, fix or backup executes, after an automatic rollback backup', commands: ['clean', 'fix', 'backup'] },
+  { title: 'Maintain', note: 'dry-run by default; --apply with clean, fix or backup executes (clean and fix take an automatic rollback backup first; backup --restore --apply overwrites current paths without a new backup)', commands: ['clean', 'fix', 'backup'] },
   { title: 'Export', note: '', commands: ['json', 'help'] },
 ]
