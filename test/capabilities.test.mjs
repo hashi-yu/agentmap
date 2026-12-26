@@ -9,10 +9,17 @@ import { ORDER, SETTINGS, TOOLS, readOverview, tomlIsWhole } from '../src/capabi
 import { CAPABILITY, SETTING, explain } from '../src/tui-copy.mjs'
 
 const IDS = ['claude-code', 'codex', 'antigravity', 'pi', 'opencode']
+const CONFIG_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR']
 // Files are { 'path under HOME': text or value }; the project is ~/app unless `root` says otherwise.
-function setUp(t, files = {}, root = 'app') {
+function setUp(t, files = {}, root = 'app', env = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-capabilities-')))
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const saved = Object.fromEntries(CONFIG_ENV.map(k => [k, process.env[k]]))
+  for (const k of CONFIG_ENV) delete process.env[k]
+  for (const [k, v] of Object.entries(env)) process.env[k] = v
+  t.after(() => {
+    for (const k of CONFIG_ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k] }
+    fs.rmSync(home, { recursive: true, force: true })
+  })
   fs.mkdirSync(path.join(home, 'app'))
   for (const [rel, body] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true })
@@ -198,6 +205,50 @@ test('what the loader would list is no claim here either', t => {
 test('a tool without its folder is not found', t => {
   const o = setUp(t, { '.codex/config.toml': '', '.pi': 'a file' }).read()
   assert.deepEqual(IDS.filter(id => o[id].found), ['codex'])
+})
+
+test('custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR are read across settings and capabilities', t => {
+  const o = setUp(t, {
+    'alt-claude/settings.json': { model: 'opus-alt', permissions: { defaultMode: 'plan' }, sandbox: { enabled: true } },
+    'alt-claude/CLAUDE.md': 'alt', 'alt-claude/rules/style.md': 'rule',
+    'alt-claude/skills/alt-skill/SKILL.md': '---\nname: alt-skill\n---\n',
+    'alt-claude/plugins/installed_plugins.json': { plugins: { 'alt@m': [{ version: '1' }] } },
+    'alt-codex/config.toml': 'model = "gpt-alt"\nmodel_reasoning_effort = "high"\n',
+    'alt-codex/AGENTS.md': 'alt', 'alt-codex/hooks.json': { hooks: { Stop: [{ hooks: [{ command: 'x' }] }] } },
+    'alt-pi/settings.json': { defaultProvider: 'alt', defaultModel: 'alt-model', defaultThinkingLevel: 'high', theme: 'dark' },
+    'alt-pi/AGENTS.md': 'alt', 'alt-pi/mcp.json': { mcpServers: { docs: { command: 'npx' } } },
+    'alt-pi/extensions/ext.ts': 'export default function ext() {}\n', 'alt-pi/prompts/p.md': '# p\n',
+    '.claude/settings.json': { model: 'old-claude' }, '.codex/config.toml': 'model = "old-codex"\n', '.pi/agent/settings.json': { defaultModel: 'old-pi' },
+  }, 'app', { CLAUDE_CONFIG_DIR: '~/alt-claude', CODEX_HOME: '  ~/alt-codex  ', PI_CODING_AGENT_DIR: '~/alt-pi' }).read()
+  assert.deepEqual(values(o['claude-code']), { model: 'opus-alt', mode: 'plan', sandbox: 'true' })
+  assert.deepEqual(values(o.codex), { model: 'gpt-alt', effort: 'high', approval: 'absent', sandbox: 'absent' })
+  assert.deepEqual(values(o.pi), { provider: 'alt', model: 'alt-model', thinking: 'high', theme: 'dark' })
+  assert.deepEqual(o['claude-code'].settings.global.files, [{ path: '~/alt-claude/settings.json', state: 'ok' }])
+  assert.deepEqual(o.codex.settings.global.files, [{ path: '~/alt-codex/config.toml', state: 'ok' }])
+  assert.deepEqual(o.pi.settings.global.files, [{ path: '~/alt-pi/settings.json', state: 'ok' }])
+  assert.deepEqual(o['claude-code'].caps.instructions.items.map(i => i.path), ['~/alt-claude/CLAUDE.md'])
+  assert.deepEqual(o['claude-code'].caps.rules.items.map(i => i.path), ['~/alt-claude/rules/style.md'])
+  assert.equal(o['claude-code'].caps.skills.main.global, '~/alt-claude/skills/')
+  assert.equal(o.codex.caps.skills.main.global, '~/.agents/skills/')
+  assert.deepEqual(o.codex.caps.instructions.items.map(i => i.path), ['~/alt-codex/AGENTS.md'])
+  assert.deepEqual(o.pi.caps.instructions.items.map(i => i.path), ['~/alt-pi/AGENTS.md'])
+  assert.deepEqual(o.pi.caps.prompts.items.map(i => i.path), ['~/alt-pi/prompts/p.md'])
+  assert.deepEqual(o.pi.caps.mcp.unsure.global, [{ path: '~/alt-pi/mcp.json', broken: false }])
+  assert.ok(['claude-code', 'codex', 'pi'].every(id => o[id].found), 'custom folders count as the tool being here')
+})
+
+test('blank config root overrides fall back to the default home paths', t => {
+  const o = setUp(t, {
+    '.claude/settings.json': { model: 'home-claude' },
+    '.codex/config.toml': 'model = "home-codex"\n',
+    '.pi/agent/settings.json': { defaultProvider: 'home', defaultModel: 'home-pi' },
+  }, 'app', { CLAUDE_CONFIG_DIR: '   ', CODEX_HOME: '\t', PI_CODING_AGENT_DIR: '' }).read()
+  assert.deepEqual(values(o['claude-code']).model, 'home-claude')
+  assert.deepEqual(values(o.codex).model, 'home-codex')
+  assert.deepEqual(values(o.pi).model, 'home-pi')
+  assert.deepEqual(o['claude-code'].settings.global.files, [{ path: '~/.claude/settings.json', state: 'ok' }])
+  assert.deepEqual(o.codex.settings.global.files, [{ path: '~/.codex/config.toml', state: 'ok' }])
+  assert.deepEqual(o.pi.settings.global.files, [{ path: '~/.pi/agent/settings.json', state: 'ok' }])
 })
 
 test('a project has its own settings and items, and a file never counts twice', t => {

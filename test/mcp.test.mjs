@@ -11,16 +11,23 @@ import { readMcp, stripJsonc } from '../src/mcp.mjs'
 const CLI = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
 const LOADER = new URL('../src/tui-loader.mjs', import.meta.url).href
 
-function setup(t, files) {
+const CONFIG_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR']
+function setup(t, files, { env: overrides = {} } = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-mcp-'))), root = path.join(home, 'app')
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const saved = Object.fromEntries(CONFIG_ENV.map(k => [k, process.env[k]]))
+  for (const k of CONFIG_ENV) delete process.env[k]
+  for (const [k, v] of Object.entries(overrides)) process.env[k] = v
+  t.after(() => {
+    for (const k of CONFIG_ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k] }
+    fs.rmSync(home, { recursive: true, force: true })
+  })
   const put = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true })
     fs.writeFileSync(path.join(home, rel), typeof text === 'string' ? text : JSON.stringify(text))
   }
   fs.mkdirSync(path.join(root, '.git'), { recursive: true })
   for (const [rel, text] of Object.entries(files)) put(rel, (typeof text === 'string' ? text : JSON.stringify(text)).replaceAll('HOME/', home + '/'))
-  const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', NO_COLOR: '1', ...overrides }
   const cli = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: root, env, encoding: 'utf8' })
   const tui = (cwd = root) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `const L = await import(${JSON.stringify(LOADER)}); console.log(JSON.stringify(L.loadPhase1().mcp))`], { cwd, env, encoding: 'utf8' }))
   const read = (at = root) => readMcp({ home, root: at })
@@ -50,6 +57,43 @@ test('all 6 tools are read from their global and project files, and the CLI and 
   assert.equal(new Set(rows.map(r => r.agent)).size, 6)
   const facts = r => [r.agent, r.scope === 'repo' ? 'project' : r.scope, r.name, r.transport, r.enabled, r.envKeys.join(), r.file].join(' ')
   assert.deepEqual(h.tui().map(facts).sort(), JSON.parse(h.cli('mcp', '--json')).map(facts).sort())
+})
+
+test('custom config roots replace global MCP files', t => {
+  const h = setup(t, {
+    'alt-claude/settings.json': servers('cc-alt'),
+    'alt-codex/config.toml': '[mcp_servers.cx-alt]\ncommand = "npx"\n',
+    'alt-pi/mcp.json': servers('pi-alt'),
+    '.claude/settings.json': servers('cc-old'),
+    '.codex/config.toml': '[mcp_servers.cx-old]\ncommand = "npx"\n',
+    '.pi/agent/mcp.json': servers('pi-old'),
+    'app/.mcp.json': servers('project'),
+  }, { env: { CLAUDE_CONFIG_DIR: '~/alt-claude', CODEX_HOME: '  ~/alt-codex  ', PI_CODING_AGENT_DIR: '~/alt-pi' } })
+  const names = list => list.map(r => r.name).sort()
+  const want = ['cc-alt', 'cx-alt', 'pi-alt', 'project']
+  assert.deepEqual(names(h.read().rows), want)
+  assert.deepEqual(names(h.tui()), want)
+  assert.deepEqual(names(JSON.parse(h.cli('mcp', '--json'))), want)
+  assert.equal(h.find('cc-alt').file, path.join(h.home, 'alt-claude/settings.json'))
+  assert.equal(h.find('cx-alt').file, path.join(h.home, 'alt-codex/config.toml'))
+  assert.equal(h.find('pi-alt').file, path.join(h.home, 'alt-pi/mcp.json'))
+  for (const row of JSON.parse(h.cli('mcp', '--json'))) {
+    if (row.name === 'cc-alt') assert.equal(row.file, '~/alt-claude/settings.json')
+    if (row.name === 'cx-alt') assert.equal(row.file, '~/alt-codex/config.toml')
+    if (row.name === 'pi-alt') assert.equal(row.file, '~/alt-pi/mcp.json')
+  }
+})
+
+test('blank config root overrides fall back to the default home MCP files', t => {
+  const h = setup(t, {
+    '.claude/settings.json': servers('cc-home'),
+    '.codex/config.toml': '[mcp_servers.cx-home]\ncommand = "npx"\n',
+    '.pi/agent/mcp.json': servers('pi-home'),
+  }, { env: { CLAUDE_CONFIG_DIR: '   ', CODEX_HOME: '\t', PI_CODING_AGENT_DIR: '' } })
+  const names = list => list.map(r => r.name).sort()
+  assert.deepEqual(names(h.read().rows), ['cc-home', 'cx-home', 'pi-home'])
+  assert.deepEqual(names(h.tui()), ['cc-home', 'cx-home', 'pi-home'])
+  assert.deepEqual(names(JSON.parse(h.cli('mcp', '--json'))), ['cc-home', 'cx-home', 'pi-home'])
 })
 
 test('the older Antigravity file counts only while the new one is absent, and a blank one is fine', t => {
