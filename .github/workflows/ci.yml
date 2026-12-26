@@ -172,10 +172,16 @@ jobs:
   pty:
     name: pty
     needs: pty-linux
+    if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     steps:
       - name: Confirm all PTY shards passed
-        run: echo "All 4 pty-linux shards passed."
+        run: |
+          if [ "${{ needs.pty-linux.result }}" != "success" ]; then
+            echo "pty-linux did not succeed: ${{ needs.pty-linux.result }}" >&2
+            exit 1
+          fi
+          echo "All 4 pty-linux shards passed."
 
   pty-macos:
     name: pty-macos

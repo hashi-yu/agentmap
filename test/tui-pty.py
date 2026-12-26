@@ -30,6 +30,7 @@ SHIM, CODEX_LOG, GREP_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-c
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'XDG_CONFIG_HOME') and not k.startswith(('MAMEMOP_', 'GIT_'))}
 DARWIN = sys.platform == 'darwin'
 REAL_HOME_BEFORE = None
+EXPECTED_CODEX_CALLS = 0
 
 
 def write(path, text, mode=0o644):
@@ -2916,7 +2917,9 @@ def invariants_check():
     out = {}
     out[f'{len(REAL)} real credential values were loaded for comparison'] = len(REAL) > 0
     out['nothing ever searched files with grep'] = not read(GREP_LOG)
-    out[f'codex was never started by any launch or walk ({codex_calls()} calls)'] = codex_calls() == 0
+    calls = codex_calls()
+    expected = EXPECTED_CODEX_CALLS
+    out[f'codex was never started by any launch or walk ({calls} calls' + (f', {expected} from the explicit r-refresh test' if expected else '') + ')'] = calls == expected
     if DARWIN:
         probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.mamemop-write-probe')], capture_output=True)
         out['the sandbox around every session on this Mac really denies writes to HOME'] = probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.mamemop-write-probe'))
@@ -2966,6 +2969,7 @@ def bare_status(check):
 
 
 def codex_only_on_r(check):
+    global EXPECTED_CODEX_CALLS
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-codex'))
     cache = os.path.join(tmp, 'mamemop-cache/codex-native.json')
     fresh, unchecked = 'Codex loads 3 manual-only skills', 'Codex skills not checked. Press r to check.'
@@ -3012,6 +3016,7 @@ def codex_only_on_r(check):
         a.ready().key(b'r').wait(lambda: a.st['ready'], what='refresh')
         check('a failing codex is reported and the last answer is kept', 'Could not check Codex' in a.text() and read(cache) == json.dumps(saved, separators=(',', ':')))
         a.finish()
+    EXPECTED_CODEX_CALLS += codex_calls() - n0
 
 
 OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
@@ -3243,6 +3248,7 @@ def unknown_only(args, groups):
 
 
 SCREEN_KEYS = {'real_scenario', 'real_upgrades', 'real_sizes', 'real_resize', 'redaction_smoke'}
+PER_SHARD_KEYS = {'invariants', 'repo_unchanged'}
 # Relative runtime weights (measured seconds; size-specific where it matters) used to balance --shard runs.
 TASK_WEIGHTS = {
     'startup': 1.4,
@@ -3289,7 +3295,8 @@ def task_weight(task):
 
 
 def assign_shards(tasks, n):
-    """Assign every selected task to one shard, keeping screen_checks and its screen contributors together."""
+    """Partition selected scenario tasks across shards; per-shard checks run on every shard at the end."""
+    tasks = [t for t in tasks if t['key'] not in PER_SHARD_KEYS]
     if any(t['key'] == 'screen_checks' for t in tasks):
         bundle = [t for t in tasks if t['key'] in SCREEN_KEYS or t['key'] == 'screen_checks']
         bundled = {id(t) for t in bundle}
@@ -3327,6 +3334,10 @@ def main(args, groups):
             fails.append(name)
 
     files0 = sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs)
+
+    def check_repo_unchanged():
+        check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
+
     screens, summaries, mocks = {}, {}, []
     for group in groups:
         tasks = [t for t in group['tasks'] if selected(t, group, args) and (args.shard is None or t.get('_shard') == args.shard[0])]
@@ -3350,7 +3361,7 @@ def main(args, groups):
                 elif t['key'] == 'codex_only_on_r':
                     codex_only_on_r(check)
                 elif t['key'] == 'repo_unchanged':
-                    check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
+                    check_repo_unchanged()
             continue
         for t in tasks:
             res = isolated(t['fn'], *t['args'])
@@ -3360,6 +3371,12 @@ def main(args, groups):
             for k, ok in results.items():
                 check(k, ok)
             screens.update(scr); summaries.update(sums)
+
+    if args.shard:
+        results, *_ = isolated(invariants_check)
+        for k, ok in results.items():
+            check(k, ok)
+        check_repo_unchanged()
 
     totals = [r[3] for r in mocks if len(r) > 3]
     if totals:
