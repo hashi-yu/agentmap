@@ -1103,8 +1103,8 @@ test('planImpact sees a private value as soon as it is written', () => {
   } finally { h.end() }
 })
 
-for (const variant of ['script', 'extra file', 'empty directory', 'link target', 'entry kind']) {
-  test(`duplicate-skill blocks differing ${variant} in preview and apply`, () => {
+for (const variant of ['script', 'extra file', 'empty directory', 'link target', 'entry kind', 'cyclic link', 'FIFO']) {
+  test(`duplicate-skill blocks unsafe bundles with ${variant} in preview and apply`, () => {
     const h = changeHome('bundle')
     try {
       const roots = ['.agents/skills/demo', '.codex/skills/demo']
@@ -1113,6 +1113,8 @@ for (const variant of ['script', 'extra file', 'empty directory', 'link target',
         h.put(`${root}/scripts/check.sh`, i && variant === 'script' ? 'echo B' : 'echo A')
         if (i && variant === 'extra file') h.put(`${root}/.extra`, 'extra')
         if (!i && variant === 'empty directory') fs.mkdirSync(h.at(root, 'empty'))
+        if (variant === 'FIFO') assert.equal(spawnSync('mkfifo', [h.at(root, 'pipe')]).status, 0)
+        if (variant === 'cyclic link') fs.symlinkSync('loop', h.at(root, 'loop'))
         if (i && variant === 'entry kind') h.put(`${root}/ref`, 'SKILL.md')
         else fs.symlinkSync(i && variant === 'link target' ? './SKILL.md' : 'SKILL.md', h.at(root, 'ref'))
       }
