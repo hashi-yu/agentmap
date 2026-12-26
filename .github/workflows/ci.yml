@@ -4,31 +4,40 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 18 * * *'  # 18:00 UTC = 03:00 JST
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
-    name: unit
+    name: unit (${{ matrix.node }})
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - name: Unit and redaction tests
         run: npm test
 
   public-hygiene:
     name: public-hygiene
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Public hygiene check
@@ -37,24 +46,177 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 .github/scripts/check-hygiene.py
 
-  pty:
-    name: pty-macos
-    runs-on: macos-latest
+  package-smoke:
+    name: package-smoke (${{ matrix.node }})
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Pack and verify in a clean room
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mamemop-package-smoke.XXXXXX")"
+          trap 'rm -rf "$WORK"' EXIT
+          PACK_DIR="$WORK/pack"
+          CLEAN_DIR="$WORK/clean"
+          HOME_DIR="$WORK/home"
+          TMP_DIR="$WORK/tmp"
+          OUT_DIR="$WORK/out"
+          mkdir -p "$PACK_DIR" "$CLEAN_DIR" "$HOME_DIR/.claude" "$TMP_DIR" "$OUT_DIR"
+          case "$CLEAN_DIR" in
+            "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*)
+              echo "clean room must be outside the repository" >&2
+              exit 1
+              ;;
+          esac
+          TGZ="$(npm pack --pack-destination "$PACK_DIR" | tail -n 1)"
+          test -f "$PACK_DIR/$TGZ"
+          tar -xzf "$PACK_DIR/$TGZ" -C "$CLEAN_DIR"
+          test -f "$CLEAN_DIR/package/mamemop.mjs"
+          python3 - "$HOME_DIR/.claude/settings.json" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          with open(path, 'w', encoding='utf-8') as f:
+              json.dump({
+                  'env': {'OPENCODE_API_KEY': 'CANARYENVSECRET9911AABCDEF012345'},
+                  'hooks': {'PreToolUse': [{'hooks': [{'type': 'command', 'command': 'echo ok --token CANARYHOOKSECRET4466FF0123456789'}]}]},
+              }, f, indent=2)
+          PY
+          snapshot() {
+            python3 - "$1" <<'PY'
+          import hashlib, os, sys
+          root = sys.argv[1]
+          for d, dirs, files in os.walk(root):
+              dirs.sort()
+              files.sort()
+              for n in dirs + files:
+                  p = os.path.join(d, n)
+                  st = os.lstat(p)
+                  digest = ''
+                  if os.path.isfile(p) and not os.path.islink(p):
+                      with open(p, 'rb') as f:
+                          digest = hashlib.sha256(f.read()).hexdigest()
+                  print(os.path.relpath(p, root), oct(st.st_mode), st.st_size, st.st_mtime_ns, digest)
+          PY
+          }
+          snapshot "$HOME_DIR" > "$WORK/home.before"
+          export HOME="$HOME_DIR"
+          export TMPDIR="$TMP_DIR"
+          export XDG_CONFIG_HOME="$HOME_DIR/.config"
+          cd "$CLEAN_DIR"
+          node "$CLEAN_DIR/package/mamemop.mjs" --help > "$OUT_DIR/help.out" 2> "$OUT_DIR/help.err"
+          node "$CLEAN_DIR/package/mamemop.mjs" status --json > "$OUT_DIR/status.out" 2> "$OUT_DIR/status.err"
+          node "$CLEAN_DIR/package/mamemop.mjs" audit --json > "$OUT_DIR/audit.out" 2> "$OUT_DIR/audit.err"
+          node "$CLEAN_DIR/package/mamemop.mjs" tui --help > "$OUT_DIR/tui-help.out" 2> "$OUT_DIR/tui-help.err"
+          snapshot "$HOME_DIR" > "$WORK/home.after"
+          if ! diff -u "$WORK/home.before" "$WORK/home.after" > "$OUT_DIR/home.diff"; then
+            echo "HOME was modified by package-smoke commands:" >&2
+            cat "$OUT_DIR/home.diff" >&2
+            exit 1
+          fi
+          python3 - "$OUT_DIR" <<'PY'
+          import json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          for name in ('status', 'audit'):
+              data = json.loads((out / f'{name}.out').read_text(encoding='utf-8'))
+              if not data:
+                  raise SystemExit(f'{name} --json produced empty JSON')
+          if 'mamemop' not in (out / 'help.out').read_text(encoding='utf-8'):
+              raise SystemExit('mamemop --help did not print help')
+          if 'mamemop tui' not in (out / 'tui-help.out').read_text(encoding='utf-8'):
+              raise SystemExit('mamemop tui --help did not print tui help')
+          PY
+          if grep -R -F -e 'CANARYENVSECRET9911AABCDEF012345' -e 'CANARYHOOKSECRET4466FF0123456789' "$OUT_DIR"; then
+            echo "secret canary leaked into package-smoke output" >&2
+            exit 1
+          fi
+          echo "package-smoke passed on Node $(node --version)"
+
+  pty-linux:
+    name: pty-linux (${{ matrix.shard }}/4)
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Mark checkout commit as already on a remote
         run: git update-ref "refs/remotes/origin/ci-checkout-${GITHUB_SHA}" HEAD
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Seed isolated HOME and run PTY tests
+      - name: Seed isolated HOME and run PTY shard ${{ matrix.shard }}/4
         shell: bash
         run: |
+          set -euo pipefail
           ROOT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mamemop-pty.XXXXXX")"
+          trap 'rm -rf "$ROOT"' EXIT
           python3 .github/scripts/seed-pty-home.py "$ROOT" > "$ROOT/env"
           set -a
           . "$ROOT/env"
           set +a
-          npm run test:pty
+          python3 -B test/tui-pty.py --shard "${{ matrix.shard }}/4"
+
+  pty:
+    name: pty
+    needs: pty-linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm all PTY shards passed
+        run: echo "All 4 pty-linux shards passed."
+
+  pty-macos:
+    name: pty-macos
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Mark checkout commit as already on a remote
+        run: git update-ref "refs/remotes/origin/ci-checkout-${GITHUB_SHA}" HEAD
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Native npm install of the packed tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mamemop-macos-install.XXXXXX")"
+          trap 'rm -rf "$WORK"' EXIT
+          PACK_DIR="$WORK/pack"
+          APP_DIR="$WORK/app"
+          NPM_HOME="$WORK/npm-home"
+          NPM_TMP="$WORK/npm-tmp"
+          mkdir -p "$PACK_DIR" "$APP_DIR" "$NPM_HOME" "$NPM_TMP"
+          TGZ="$(npm pack --pack-destination "$PACK_DIR" | tail -n 1)"
+          test -f "$PACK_DIR/$TGZ"
+          cd "$APP_DIR"
+          HOME="$NPM_HOME" TMPDIR="$NPM_TMP" npm init -y >/dev/null 2>&1
+          HOME="$NPM_HOME" TMPDIR="$NPM_TMP" npm install --no-audit --no-fund "$PACK_DIR/$TGZ"
+          test -x node_modules/.bin/mamemop
+          HOME="$NPM_HOME" TMPDIR="$NPM_TMP" ./node_modules/.bin/mamemop --help >/dev/null
+      - name: Seed isolated HOME and run macOS PTY checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mamemop-pty-macos.XXXXXX")"
+          trap 'rm -rf "$ROOT"' EXIT
+          python3 .github/scripts/seed-pty-home.py "$ROOT" > "$ROOT/env"
+          set -a
+          . "$ROOT/env"
+          set +a
+          python3 -B test/tui-pty.py --smoke
+          python3 -B test/tui-pty.py --only invariants,real_upgrades,restore
