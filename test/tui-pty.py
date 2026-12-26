@@ -255,6 +255,7 @@ class App:
         self.P = next(iter(self.scr.values()))
         self.st, self.first_ms, self.lat = {}, None, []
         self.bad, self.screens, self.summaries = {}, {}, {}
+        self.states = bytearray()  # all the app ever told the tests about itself
         self.secrets = secrets if secrets is not None else REAL
         e = dict(CLEAN_ENV, TERM='xterm-256color', PATH=SHIM + ':' + os.environ['PATH'], TMPDIR=tmpdir or REAL_TMP, MAMEMOP_TUI_STATE_FD=str(sw), **(env or {}))
         cmd = ['node', CLI, *command, *args]
@@ -286,7 +287,8 @@ class App:
             for sc in self.scr.values():
                 sc.feed(t)
         try:
-            self.sbuf += os.read(self.sr, 1 << 20)
+            got = os.read(self.sr, 1 << 20)
+            self.sbuf += got; self.states += got
         except OSError:
             pass
         *done, self.sbuf = self.sbuf.split(b'\n')
@@ -511,7 +513,7 @@ class App:
         for rule in ('frames', 'footer', 'background only behind the bean', 'list above, view below', 'heading alone on the last row', 'one blank row after Explain'):
             b = self.bad.get(rule, [])
             out[f'{tag}: rule "{rule}" holds on every screen{"  " + str(b[:3]) if b else ""}'] = not b
-        hits = leaked(self.secrets, self.raw)
+        hits = leaked(self.secrets, self.raw, self.states)
         out[f'{tag}: 0 characters of {len(self.secrets)} secrets in {len(self.raw)} bytes{"  LEAKED " + str(sorted(hits)) if hits else ""}'] = not hits
         return out
 
@@ -553,7 +555,7 @@ def real_scenario(cols, rows):
         ok(f'the Codex finding opens its {MANUAL} skills', a.st['items'] == MANUAL)
         # 4 hops down, then back up
         trail = [(a.st['page'], a.st['sel'])]
-        for step in (ENTER, 'agent:', 'list:codex/skills'):
+        for step in (ENTER, 'agent:', 'cap:codex/skills'):
             a.key(step) if step == ENTER else a.goto(step).key(ENTER)
             trail.append((a.st['page'], a.st['sel']))
         a.key(ENTER)
@@ -1033,7 +1035,7 @@ def fingerprint(root):
     return out
 
 
-PAGE_KINDS = {'top', 'cat', 'list', 'agent', 'skill', 'hook', 'app', 'plugin', 'mcp', 'wt', 'file', 'memory'}
+PAGE_KINDS = {'top', 'cat', 'list', 'agent', 'cap', 'skill', 'hook', 'app', 'plugin', 'mcp', 'wt', 'file', 'memory'}
 FINDING_KINDS = {'secret', 'codex', 'changes', 'claude-missing', 'hook', 'folders', 'plugins', 'shortcut'}
 CATEGORIES = {'agents', 'memory', 'skills', 'hooks', 'apps', 'plugins', 'mcp', 'worktrees', 'files'}
 
@@ -1220,7 +1222,7 @@ def scope_toggle(cols, rows):
             a.key(SPACE); ok(f'{c}: Explain still works there', a.st['explain'] and a.st['page'] == 'cat:' + c and HEADINGS[0] in a.text(), a.text())
             a.keys(SPACE, ENTER, DOWN, LEFT); ok(f'{c}: Left leaves it', at(a) == ('repo', 'top', 'cat:' + c), at(a)); a.key(TAB)
         a.home().goto('cat:agents').key(ENTER).goto('agent:codex').key(ENTER).key(TAB)
-        ok('a tool without anything of the project stays and says so', at(a) == ('repo', 'agent:codex', None) and says(a, EMPTY), a.text()); snapshot(a, 'scope-empty-codex')
+        ok('a tool without anything of the project stays and says so', at(a)[:2] == ('repo', 'agent:codex') and says(a, 'Not set up in this project') and not says(a, 'Not set up yet'), a.text()); snapshot(a, 'scope-empty-codex')
         a.key(LEFT); ok('and Left leads to AI Tools', at(a) == ('repo', 'cat:agents', None), at(a))
         ok('q exits 0', a.finish() == 0)
         out.update(a.verdicts(tag + ', empty'))
@@ -1389,34 +1391,35 @@ def linked_skills(cols, rows):
             a.key(SPACE)
             ok(f'Explain for {tool} counts, claims nothing about chats and names the command', a.explained() and f'{len(want)} linked skill' in a.pane() and 'does not confirm which skills load' in a.pane() and 'mamemop skills --ask' in a.pane(), a.pane())
             a.keys(SPACE, ENTER)
-            ok(f'the {tool} page says {len(want)} linked (not confirmed)', f'{len(want)} linked (not confirmed)' in flat() and 'not checked' not in flat() and 'press r' not in flat(), a.text())
+            ok(f'the {tool} page says {len(want)} linked', re.search(rf'Skills +{len(want)} linked\b', a.text()) and 'loaded' not in a.text(), a.text())
             if want:
-                a.goto(f'list:{tool}/linked').key(SPACE)
-                ok(f'Explain for the linked skills of {tool}', a.explained() and 'does not confirm which ones load' in a.pane(), a.pane())
+                a.goto(f'cap:{tool}/skills').key(SPACE)
+                ok(f'Explain for the skills of {tool}', a.explained() and 'A skill is a set of written instructions' in a.pane(), a.pane())
                 a.keys(SPACE, ENTER)
+                ok(f'the skills of {tool} do not point to r', 'not checked' not in flat() and 'Press r' not in flat(), a.text())
                 ok(f'the linked skills of {tool} are listed', 'Linked skills (not confirmed)' in a.text() and names() == want, a.text())
                 a.goto('skill:~/.agents/skills/manual-1').key(ENTER)
                 ok(f'a skill opened from there is linked to {tool}, not loaded by it', re.search(rf'^    {name} +linked\b', a.text(), re.M) and not re.search(rf'^    {name} +loads it', a.text(), re.M), a.text())
                 a.keys(ESC, ESC)
             a.key(ESC)
-        for tool, fact, listed in (('codex', '4 loaded, 3 of them manual-only', ['auto-one', 'demo', 'manual-0', 'manual-1']), ('claude-code', '1 loaded, 0 of them manual-only', ['auto-one'])):
+        for tool, fact, listed in (('codex', '4 loaded, 3 manual-only', ['auto-one', 'demo', 'manual-0', 'manual-1']), ('claude-code', '1 loaded', ['auto-one'])):
             a.goto(f'agent:{tool}', UP)
             ok(f'{tool} was asked, so its tag never says linked', 'linked' not in row(), row())
             a.key(ENTER)
-            ok(f'{tool} still says what it loads', fact in flat() and 'not confirmed' not in flat() and 'Linked skills' not in flat(), a.text())
-            a.goto(f'list:{tool}/skills').key(ENTER)
-            ok(f'{tool} still lists the skills it loads', 'All skills it loads' in a.text() and names() == listed, a.text())
+            ok(f'{tool} still says what it loads', re.search(rf'Skills +{fact}', a.text()) and 'linked' not in flat(), a.text())
+            a.goto(f'cap:{tool}/skills').key(ENTER); t = a.text(); got = [n for n in names() if n != 'missing']
+            ok(f'{tool} still lists the skills it loads', ('All skills it loads' in t) == (tool != 'codex') and ('Manual-only skills it loads' in t) == (tool == 'codex') and 'not confirmed' not in t and set(listed) < set(got) and all(n in t.split('Linked, but not loaded')[0] for n in listed), (t, got))
             a.goto('skill:~/.agents/skills/auto-one').key(ENTER)
             ok(f'a skill {tool} loads says so', re.search(r'Claude Code, Codex: loads it|Codex, Claude Code: loads it', flat()), a.text())
             a.keys(ESC, ESC, ESC)
         a.home().key(TAB).goto('cat:agents').key(ENTER).goto('agent:claude-code').key(ENTER)
-        ok('in a project, an answer from outside it confirms nothing', '1 linked (not confirmed)' in flat() and ' loaded' not in flat(), a.text())
-        a.goto('list:claude-code/linked').key(ENTER)
+        ok('in a project, an answer from outside it confirms nothing', re.search(r'Skills +1 linked', a.text()) and ' loaded' not in flat(), a.text())
+        a.goto('cap:claude-code/skills').key(ENTER)
         ok('in a project, only its own skills are listed', names() == ['app-skill'], a.text())
         a.keys(ESC, ESC).goto('agent:codex').key(SPACE)
         ok('in a project, Explain counts only its own skills and does not blame this Mac', a.explained() and 'Codex has 0 linked skills.' in a.pane() and 'on this Mac' not in a.pane() and 'Terminal check' not in a.pane() and 'skills --ask' not in a.pane(), a.pane())
         a.keys(SPACE, ENTER)
-        ok('in a project, Codex is not confirmed, and r is not offered as the way to do it', '0 linked (not confirmed)' in flat() and 'Checked' not in flat(), a.text())
+        ok('in a project, Codex is not confirmed, and r is not offered as the way to do it', re.search(r'Skills +set for all projects', a.text()) and 'loaded' not in flat() and 'Checked' not in flat() and 'Press r' not in flat(), a.text())
         a.finish(); out.update(a.verdicts(tag))
 
     os.symlink('../../.agents/skills/manual-2', os.path.join(home, '.claude/skills/manual-2'))  # linked, and turned off in settings.json
@@ -1426,13 +1429,10 @@ def linked_skills(cols, rows):
         ok('the tag leaves out what is turned off', row() == '> Claude Code 6 linked', row())
         a.key(SPACE); ok('Explain mentions the skill that is turned off', a.explained() and '6 linked skills, and 1 more turned off' in a.pane(), a.pane())
         a.keys(SPACE, ENTER)
-        ok('Claude Code says 6 linked, 1 off (not confirmed)', '6 linked, 1 off (not confirmed)' in flat(), a.text())
-        a.goto('list:claude-code/linked').key(ENTER)
-        ok('the linked list leaves out the skill that is off', names() == sorted([*claude, 'app-skill']), a.text())
-        a.key(ESC).goto('list:claude-code/off').key(SPACE)
-        ok('Explain for skills turned off', a.explained() and 'turned off in its settings' in a.pane(), a.pane())
-        a.keys(SPACE, ENTER)
-        ok('the other list holds just that skill', 'Linked skills turned off' in a.text() and names() == ['manual-2'], a.text())
+        ok('Claude Code says 6 linked, 1 off', '6 linked, 1 off' in flat(), a.text())
+        a.goto('cap:claude-code/skills').key(ENTER)
+        t, got = a.text(), names()
+        ok('the skill that is off is listed last, under a heading of its own', t.index('Linked skills (not confirmed)') < t.index('Linked skills turned off') < t.rindex('manual-2') and got == sorted(['missing', 'manual-2', *claude, 'app-skill']) and a.st['sel'].endswith('/manual-2'), (t, got))
         a.key(ENTER); ok('and the skill agrees', 'Claude Code: turned off in settings' in flat(), a.text())
         a.finish(); out.update(a.verdicts(tag + ', one off'))
 
@@ -1450,8 +1450,8 @@ def linked_skills(cols, rows):
         ok('a link inside one project does not hide that Claude Code misses the skill elsewhere', "Claude Code can't see 2 skills" in a.text(), a.text())
         a.goto('cat:agents').key(ENTER).goto('agent:claude-code')
         ok('links and settings of a project leave the global count alone', row() == '> Claude Code 6 linked', row())
-        a.key(ENTER); ok('and the global number of skills turned off', '6 linked, 1 off (not confirmed)' in flat(), a.text())
-        a.goto('list:claude-code/linked').key(ENTER).goto('skill:~/.agents/skills/auto-one').key(ENTER)
+        a.key(ENTER); ok('and the global number of skills turned off', '6 linked, 1 off' in flat(), a.text())
+        a.goto('cap:claude-code/skills').key(ENTER).goto('skill:~/.agents/skills/auto-one').key(ENTER)
         ok('a skill only this project turns off is still linked globally', re.search(r'^    Claude Code +linked\b', a.text(), re.M), a.text())
         a.home().key(TAB).goto('cat:agents').key(ENTER)
         ok('in a project, tools without a link there are not listed', not re.search(r'^  (?:  |> )(?:pi|Antigravity)\b', a.text(), re.M), a.text())
@@ -1460,16 +1460,14 @@ def linked_skills(cols, rows):
         a.goto('agent:claude-code', UP).key(SPACE)
         ok('in a project, Explain counts its links and names no command that only checks outside it', a.explained() and '2 linked skills, and 1 more turned off' in a.pane() and 'Terminal check' not in a.pane(), a.pane())
         a.keys(SPACE, ENTER)
-        ok('in a project, Claude Code says 2 linked, 1 off (not confirmed)', '2 linked, 1 off (not confirmed)' in flat(), a.text())
-        a.goto('list:claude-code/linked').key(ENTER)
-        ok('a global skill linked into the project is listed there', names() == ['app-skill', 'demo'], a.text())
-        a.goto('skill:~/.agents/skills/demo').key(SPACE)
+        ok('in a project, Claude Code says 2 linked, 1 off', '2 linked, 1 off' in flat(), a.text())
+        a.goto('cap:claude-code/skills').key(ENTER)
+        ok('a global skill linked into the project is listed there, and one the project turns off as off', names() == ['app-skill', 'auto-one', 'demo'] and 'Linked skills turned off' in a.text() and a.st['sel'].endswith('/auto-one'), a.text())
+        a.goto('skill:~/.agents/skills/demo', UP).key(SPACE)
         ok('Explain does not say Claude Code misses a skill this project links', a.explained() and "can't see" not in a.pane(), a.pane())
         a.keys(SPACE, ENTER)
         ok('and its page agrees, without losing what is known globally', re.search(r'^    Claude Code +linked\b', a.text(), re.M) and re.search(r'^    Codex +loads it\b', a.text(), re.M), a.text())
-        a.keys(ESC, ESC).goto('list:claude-code/off').key(ENTER)
-        ok('a global skill the project turns off is listed as off', names() == ['auto-one'], a.text())
-        a.key(ENTER); ok('and its page agrees', 'Claude Code: turned off in settings' in flat(), a.text())
+        a.key(ESC).goto('skill:~/.agents/skills/auto-one').key(ENTER); ok('and the page of the other one agrees', 'Claude Code: turned off in settings' in flat(), a.text())
         a.finish(); out.update(a.verdicts(tag + ', linked into a project'))
     return out, {}, {}
 
@@ -1612,7 +1610,7 @@ def chat_memory(cols, rows):
         a.ready().goto('cat:memory').key(ENTER)
         ok('a tool that reads nothing is not under By tool', [i for i, _ in walk_rows() if i == 'memory:tool/antigravity'] == [], a.text())
         a.key(LEFT).goto('cat:agents').key(ENTER).goto('agent:antigravity').key(ENTER)
-        ok('its own page says none, and offers no empty list', re.search(r'Chat memory +none', a.text()) and 'breakdown' not in a.text() and 'Nothing here' not in a.text(), a.text())
+        ok('its own page offers no empty list either', 'Chat memory' not in a.text() and 'Nothing here' not in a.text() and 'Not set up yet' in a.text(), a.text())
         a.finish(); out.update(a.verdicts(f'{tag}, nothing read'))
     os.rename(os.path.join(tmp, 'GEMINI.md'), at('.gemini/GEMINI.md')); os.rename(os.path.join(tmp, 'skills'), at('.agents/skills'))
     ok('codex was not started', codex_calls() == calls)
@@ -1666,7 +1664,7 @@ def changes(cols, rows):
         ('missing skill shortcuts', ['find:claude-missing'], ['Add 2 shortcuts for Claude Code', '~/.claude/skills/demo', '~/.claude/skills/manual-0'], lambda: linked('demo') and linked('manual-0') and not os.path.lexists(f'{skills}/manual-2') and not os.path.lexists(at('.gemini/config/skills')), gone("Claude Code can't see"), False),
         ('one missing skill shortcut', ['cat:skills', 'skill:~/.agents/skills/demo'], ['Add 1 shortcut for Claude Code', '~/.claude/skills/demo'], lambda: linked('demo') and not os.path.lexists(f'{skills}/manual-0'), lambda t: "Claude Code can't see 1 skill" in t, False),
         ('deleted Codex folders', ['find:folders'], ['Remove 2 deleted folders from Codex config', '/no/such/folder/one', '/no/such/folder/two', '~/.codex/config.toml'], lambda: '/no/such' not in read(config) and 'enabled = false' in read(config) and secrets['toml args'] in read(config), gone('deleted folder'), True),
-        ('one deleted Codex folder', ['cat:agents', 'agent:codex', 'list:codex/folders', 'folder:/no/such/folder/two'], ['Remove 1 deleted folder from Codex config', '/no/such/folder/two'], lambda: 'folder/two' not in read(config) and 'folder/one' in read(config), lambda t: '1 deleted folder in' in t, True),
+        ('one deleted Codex folder', ['cat:agents', 'agent:codex', 'cap:codex/files', 'list:codex/folders', 'folder:/no/such/folder/two'], ['Remove 1 deleted folder from Codex config', '/no/such/folder/two'], lambda: 'folder/two' not in read(config) and 'folder/one' in read(config), lambda t: '1 deleted folder in' in t, True),
         ('disabled plugin', ['find:plugins'], ['Remove 1 disabled plugin from settings', 'offplugin@market', '1 other item here cannot be fixed'], lambda: off() == {'onplugin@market': True} and json.loads(read(settings))['env']['OPENCODE_API_KEY'] == secrets['settings env key'], lambda t: '1 disabled plugin still' in t, True),
         ('broken shortcut', ['find:shortcut'], ['Delete 1 broken shortcut', '~/.claude/skills/ghost', 'Claude Code, opencode'], lambda: not os.path.lexists(f'{skills}/ghost'), gone('Broken skill shortcut'), False),
         ('leftover script', ['cat:hooks', 'hook:codex:script:plain.sh'], ['Delete 1 leftover script', '~/.codex/plain.sh', 'No Codex setting uses this'], lambda: not os.path.exists(at('.codex/plain.sh')) and os.path.exists(at('.codex/herdr-helper.sh')), lambda t: True, True),
@@ -1732,7 +1730,7 @@ def changes(cols, rows):
         end('apply and undo')
 
     with session() as a:  # two changes to one file, undone in turn; then edits made elsewhere
-        a.ready(); page_of('cat:agents', 'agent:codex', 'list:codex/folders', 'folder:/no/such/folder/one')
+        a.ready(); page_of('cat:agents', 'agent:codex', 'cap:codex/files', 'list:codex/folders', 'folder:/no/such/folder/one')
         do(b'f', ENTER, ENTER); ok('the cursor stays in the list, on the row that is left', a.st['page'] == 'list:codex/folders' and a.st['sel'] == 'folder:/no/such/folder/two', a.text())
         do(b'f', ENTER, ENTER); ok('an emptied list says so', 'Nothing here' in a.text(), a.text())
         do(b'u', ENTER, ENTER); half = read(config)
@@ -1877,7 +1875,7 @@ def inspector(cols, rows):
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
             a.ready()
             for (cat, id_), (first, facts, inside, path) in want.items():
-                if not wide and cat in ('files', 'memory'):  # there these pages are the text itself, and the list itself
+                if not wide and cat in ('files', 'memory', 'agents'):  # there these pages are the text itself, and the list itself
                     continue
                 a.home().goto('cat:' + cat).key(ENTER).goto(id_)
                 if not wide:  # there an item is read on its own page, or in the Read view
@@ -1889,7 +1887,7 @@ def inspector(cols, rows):
                 ok(f'{t_}{id_} has its facts', all(f.replace(' ', '') in t.replace(' ', '') for f in facts), t)
                 ok(f'{t_}{id_} leaves out what goes without saying', 'All projects (global)' not in t and '\u2026' not in t and not re.search(r'\b0 (?:values|secrets)|Nothing needed', t), t)
                 ok(f'{t_}{id_} is whole, without shouting or brackets', not re.search(r'\b(?:FACTS|INSIDE|SAFETY|KEY SETTINGS|PREVIEW)\b|\[(?:ON|OFF|SECRET)\]', t), t)
-                if wide or not cat in ('skills', 'mcp', 'agents'):
+                if wide or not cat in ('skills', 'mcp'):
                     ok(f'{t_}{id_} says what is in it, under a heading with a line', all(re.search(p if i else re.escape(p), t) for i, p in enumerate(inside)) and (not inside or re.search(rf'^ +{inside[0]} {RULE}', '\n'.join(a.region(box)), re.M)), shown)
                 if wide and path:
                     ok(f'{t_}{id_} ends with its path, on the last row', shown[-1].strip() == path, shown)
@@ -2336,9 +2334,10 @@ def same_names(cols, rows):
         a.key(b'/').type('browser-dev').key(ENTER); snapshot(a, 'names-long'); t = re.sub(r'\s+', ' ', ' '.join(a.list_rows()))
         ok('a long name: both files can be read in full', all(f'browser-devtools Claude Code, app/.claude/{f}' in t for f in ('settings.json', 'settings.local.json')) and '\u2026' not in t, t); a.key(ESC)
         a.goto('cat:agents', UP).key(ENTER).goto('agent:codex').key(ENTER); snapshot(a, 'names-codex')
-        check('AI Tools, Codex', ['~/.codex/config.toml', '~/.codex/hooks.json', '~/.codex/herdr-helper.sh', '~/.codex/plain.sh', '~/.codex/AGENTS.md', '.codex/config.toml for app'], 'file:')
+        a.goto('cap:codex/files').key(ENTER)
+        check('AI Tools, Codex', ['~/.codex/config.toml', '~/.codex/hooks.json', '.codex/config.toml for app'], 'file:')
         a.goto('file:~/projects/app/.codex/config.toml', UP).key(ENTER)
-        ok('AI Tools, Codex: the project file opens', a.st['page'] == 'file:~/projects/app/.codex/config.toml', a.st['page']); a.keys(LEFT, LEFT, LEFT)
+        ok('AI Tools, Codex: the project file opens', a.st['page'] == 'file:~/projects/app/.codex/config.toml', a.st['page']); a.keys(LEFT, LEFT, LEFT, LEFT)
 
         # this project: its name goes without saying
         a.key(TAB).goto('cat:mcp', UP).key(ENTER)
@@ -2347,7 +2346,7 @@ def same_names(cols, rows):
         own = ['docs Claude Code, ~/.claude.json', 'docs Claude Code, .mcp.json', 'docs Claude Code, .claude/settings.json', 'docs Codex']
         check('This project, Chat Memory', own)
         a.key(LEFT).key(b'/').type('docs').key(ENTER); check('This project, Search', own); a.key(ESC)
-        a.goto('cat:agents', UP).key(ENTER).goto('agent:codex').key(ENTER)
+        a.goto('cat:agents', UP).key(ENTER).goto('agent:codex').key(ENTER).goto('cap:codex/files').key(ENTER)
         check('This project, AI Tools, Codex', ['.codex/config.toml'], 'file:')
         ok('q exits 0', a.finish() == 0)
         words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
@@ -2428,7 +2427,7 @@ def tool_files(cols, rows):
         a.goto('plugin:pi:herdr-state.ts').key(ENTER); ok('which opens as a plugin that says who added it', a.st['page'].startswith('plugin:pi:herdr-state.ts') and 'Added by herdr' in flat(), a.text())
         a.goto('app:herdr').keys(LEFT, LEFT, LEFT, LEFT).goto('cat:agents', UP).key(ENTER)
 
-        a.goto('agent:pi', UP).key(ENTER); ok('pi has no hooks', 'Hooks none' in flat() and 'list:pi/hooks' not in ids(), a.text())
+        a.goto('agent:pi', UP).key(ENTER); ok('pi has no hooks, but extensions', 'Extensions 5 files' in flat() and 'cap:pi/hooks' not in ids(), a.text())
         a.goto('memory:tool/pi', UP).key(ENTER); notes = [i for i in ids() if i.startswith('file:')]
         ok('pi reads its own instructions', notes == ['file:~/.pi/agent/AGENTS.md'], a.text())
         a.goto(notes[0], UP).key(SPACE); ok('which Explain names', a.explained() and 'Your standing instructions for pi.' in a.pane(), a.text())
@@ -2438,11 +2437,11 @@ def tool_files(cols, rows):
         a.key(LEFT); a.goto('memory:tool/opencode', UP).key(SPACE); ok('and Explain says why', a.explained() and "shares Claude Code's CLAUDE.md" in a.pane(), a.text())
         a.keys(SPACE, LEFT).goto('agent:claude-code', UP).key(ENTER).goto('memory:tool/claude-code', UP).key(ENTER)
         ok('for Claude Code itself it is not marked', '~/.claude/CLAUDE.md' in a.text() and '(shared)' not in a.text(), a.text())
-        a.keys(LEFT, LEFT).goto('agent:antigravity').key(ENTER).goto('list:antigravity/linked').key(ENTER)
+        a.keys(LEFT, LEFT).goto('agent:antigravity').key(ENTER).goto('cap:antigravity/skills').key(ENTER)
         ok('Antigravity reads the shared skills', [i.split('/')[-1] for i in ids()] == ['auto-one', 'demo', 'manual-0', 'manual-1', 'manual-2'], a.text())
         a.keys(LEFT, LEFT).goto('agent:codex', UP).key(ENTER)
-        ok('Codex is not said to load a skill it was told to turn off', '3 loaded, 3 of them manual-only' in flat(), a.text())
-        a.goto('list:codex/off').key(ENTER); ok('it is listed as off', ids() == ['skill:~/.agents/skills/auto-one'], a.text())
+        ok('Codex is not said to load a skill it was told to turn off', 'Skills 3 loaded, 3 manual-only' in flat(), a.text())
+        a.goto('cap:codex/skills').key(ENTER); ok('it is listed as off', ids()[-1] == 'skill:~/.agents/skills/auto-one' and 'Linked skills turned off' in a.text(), a.text())
         a.key(ENTER); ok('and its page agrees', 'Codex: turned off in settings' in flat(), a.text())
         ok('q exits 0', a.finish() == 0)
         words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
@@ -2454,6 +2453,234 @@ def tool_files(cols, rows):
         a.ready().goto('cat:memory').key(ENTER).goto('memory:tool/opencode').key(ENTER)
         ok('with a file of its own, opencode reads that one and shares nothing', [i for i in ids() if i.startswith('file:')] == ['file:~/.config/opencode/AGENTS.md'] and '(shared)' not in a.text(), a.text())
         a.finish(); out.update(a.verdicts(tag + ', own instructions'))
+    return out, {}, {}
+
+
+def build_tools(home, secrets, bare):
+    """Settings of all 5 tools, with a made-up secret in every key that must never be shown, beside the few that may.
+    bare: nothing about these secrets gives them away, so only the list of allowed keys keeps them off the pages of the tools."""
+    rng = random.Random(56)
+
+    def c(label, prefix=''):
+        prefix = prefix or ('' if bare else 'sk-proj-')
+        secrets['tools ' + label] = ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32))
+        return prefix + secrets['tools ' + label]
+    f = lambda rel, text: write(os.path.join(home, rel), text)
+    J = lambda v: json.dumps(v, indent=2)
+    f('.claude/settings.json', J({'model': 'opus[1m]', 'permissions': {'defaultMode': 'acceptEdits', 'allow': [f'Bash(run {c("claude permission")})']}, 'env': {'PLAIN': c('claude env')}, 'apiKeyHelper': c('claude helper'),
+                                  'httpProxy': c('claude proxy'), 'sandboxProxy': c('claude sandbox proxy'), 'statusLine': {'type': 'command', 'command': c('claude status line')}, 'somethingNew': c('claude unknown key'), 'enabledPlugins': {'helper@market': True, 'idle@market': False},
+                                  'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': f'./done.sh --token {c("claude hook")}'}]}]}}))
+    f('.claude/CLAUDE.md', 'Be brief.\n'); f('.claude/rules/style.md', 'Two spaces.\n'); f('.claude/rules/web/css.md', 'No floats.\n')
+    f('.claude/agents/reviewer.md', f'---\nname: reviewer\n---\npassword: {c("claude agent file")}\n'); f('.claude/commands/old.md', 'Old.\n')
+    f('.claude/skills/tidy/SKILL.md', '---\nname: tidy\ndescription: Tidies.\n---\nBody.\n')
+    f('.claude.json', J({'mcpServers': {'docs': {'command': 'npx', 'env': {'A': c('claude server env')}}}, 'primaryApiKey': c('claude account key')}))
+    f('.codex/config.toml', f"""model = "gpt-6"
+model_reasoning_effort = "high"
+sandbox_mode = "{c('codex wrong word')}"
+experimental_bearer = "{c('codex top level')}"
+notify = ["run", "{c('codex notify')}"]
+[model_providers.own]
+base_url = "https://x/{c('codex provider')}"
+[mcp_servers.docs]
+command = "npx"
+[mcp_servers.docs.env]
+A = "{c('codex server env')}"
+[projects."/no/such/folder/one"]
+trust_level = "trusted"
+""")
+    f('.codex/AGENTS.md', 'Be brief.\n'); f('.codex/agents/reviewer.toml', f'api_key = "{c("codex agent file")}"\n'); f('.codex/auth.json', J({'OPENAI_API_KEY': c('codex login')}))
+    f('.gemini/antigravity-cli/settings.json', '{\n  // a note\n  "model": "Gemini Pro (High)", "agentMode": "plan", "enableTerminalSandbox": true, "colorScheme": "%s",\n  "trustedWorkspaces": ["%s"], "gcp": {"project": "%s"},\n}\n' % (c('antigravity theme'), c('antigravity workspace'), c('antigravity project')))
+    f('.gemini/config/hooks.json', '{ "broken": "%s", ' % c('antigravity broken hooks')); f('.gemini/antigravity/mcp_oauth_tokens.json', J({'t': c('antigravity login')})); f('.gemini/GEMINI.md', 'Be brief.\n')
+    f('.pi/agent/settings.json', J({'defaultProvider': 'example', 'defaultModel': f'arn:aws:bedrock:us-east-1:123456789012:{c("pi model address")}', 'defaultThinkingLevel': 'high', 'shellCommandPrefix': c('pi prefix'), 'npmCommand': [c('pi npm')], 'httpProxy': c('pi proxy'),
+                                    'packages': ['npm:@acme/pi-notes@1.2.0', f'git:https://me:{c("pi package login")}@example.com/pack', {'source': 'npm:pi-web', 'note': c('pi package note')}]}))
+    f('.pi/agent/AGENTS.md', 'Be brief.\n'); f('.pi/agent/extensions/hello.ts', 'export default function hello(pi) {}\n')
+    for name in ('auth.json', 'mcp-auth.json', 'models.json'):
+        f('.pi/agent/' + name, J({'x': c('pi ' + name)}))
+    f('.config/opencode/opencode.json', J({'model': '{env:OPENCODE_MODEL}', 'default_agent': 'build', 'provider': {'own': {'options': {'apiKey': c('opencode key'), 'baseURL': c('opencode address')}}}, 'agents': {'writer': {'system': c('opencode agent text')}}, 'commands': {'audit': {'template': c('opencode command text')}}}))
+    f('.config/opencode/cli.json', J({'theme': {'name': 'tokyonight', 'mode': 'dark'}, 'other': c('opencode cli')}))
+    p = 'projects/app/'
+    f(p + '.claude/settings.json', J({'model': 'sonnet', 'env': {'B': c('project env')}})); f(p + '.claude/settings.local.json', J({'permissions': {'defaultMode': 'plan'}, 'apiKeyHelper': c('project helper')}))
+    f(p + 'AGENTS.md', 'Notes.\n'); f(p + '.pi/prompts/review.md', f'token: {c("project prompt file")}\n')
+
+
+ODD_KEYS = ('top', 'sections', 'toString', 'model', 'permissions', 'sandbox', 'outputStyle', 'hooks', 'env', 'enabledPlugins', 'skillOverrides', 'skillUsage', 'mcpServers', 'mcp', 'projects', 'plugins', 'skills', 'packages', 'extensions', 'prompts', 'themes', 'theme', 'agents', 'commands', 'command', 'default_agent')
+
+
+def tool_overview(cols, rows):
+    """The page of each tool: its key settings, what is set up, what is not, and none of the values that are not on the list."""
+    tag, out = f'tool overview {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:1200]}', bool(v))
+    root = os.path.join(TMP, f'mock-overview-{cols}-{rows}'); home, tmp, secrets = os.path.join(root, 'home'), os.path.join(root, 'tmp'), {}
+    build_tools(home, secrets, False); os.makedirs(tmp)
+    before, app = fingerprint(home), os.path.join(home, 'projects/app')
+    flat = lambda t: re.sub(r'\s+', ' ', t)
+    N = 'Not set up yet'
+    want = {  # tool: (its settings, what is set up, what is not, what could not be checked)
+        'claude-code': (['Model opus[1m]', 'Starting mode acceptEdits', 'Sandbox not set here', 'Written in ~/.claude/settings.json'],
+                        ['Instructions', 'Rule files 2', 'Skills 1 linked', 'Helper agents 1', 'Hooks 1', 'MCP servers 1', 'Plugins 2, 1 off', 'Commands 1', 'Chat memory', 'Settings files'], ['Output styles change how it writes to you', 'Themes use your own colors'], []),
+        'codex': (['Model gpt-6', 'Reasoning high', 'Approvals not set here', 'Sandbox custom value set', 'Written in ~/.codex/config.toml'],
+                  ['Instructions', 'Helper agents 1', 'MCP servers 1', 'Chat memory', 'Settings files 1, 1 deleted folder'], ['Skills', 'Hooks', 'Plugins'], []),
+        'antigravity': (['Model Gemini Pro (High)', 'Starting mode plan', 'Sandbox true', 'Theme custom value set', 'Written in ~/.gemini/antigravity-cli/settings.json'],
+                        ['Instructions', 'Chat memory', 'Settings files 2'], ['Rule files', 'Skills', 'Helper agents', 'MCP servers', 'Plugins', 'Themes'], ['Hooks']),
+        'pi': (['Provider example', 'Model custom value set', 'Thinking high', 'Theme not set here', 'Written in ~/.pi/agent/settings.json'],
+               ['Instructions', 'Extensions 1 file, 3 packages', 'Prompt templates 1', 'Chat memory', 'Settings files 1'], ['Skills', 'MCP servers', 'Themes'], []),
+        'opencode': (['Model from an environment variable', 'Starting agent build', 'Theme tokyonight', 'Written in ~/.config/opencode/opencode.json ~/.config/opencode/cli.json'],
+                     ['Instructions', 'Skills 1 linked', 'Helper agents 1', 'Commands 1', 'Chat memory', 'Settings files 2'], ['MCP servers', 'Plugins', 'Themes'], []),
+    }
+
+    def page_text(a):  # a long path may go on below, after a /
+        return flat(' '.join(a.region(a.st['lists'][0]))).replace('/ ', '/')
+
+    def walk(a):
+        """Every row of a page from its first one, by the heading above it, and all the text that was seen on the way."""
+        a.goto_first(); seen, got, last = a.text(), [], None
+        while a.st['sel'] != last:
+            last = a.st['sel']; got.append((last, flat(next(l for l in a.list_rows() if l.startswith('  > '))[4:]).strip())); a.key(DOWN); seen += '\n' + a.text()
+        a.goto_first()
+        return got, seen
+
+    looks = [('bean', {}, 1), ('two cells', {}, 2), ('NO_COLOR', {'NO_COLOR': '1'}, 1), ('retro', {'MAMEMOP_THEME': 'retro'}, 1), ('pastel', {'MAMEMOP_THEME': 'pastel'}, 2), ('toy', {'MAMEMOP_THEME': 'toy'}, None), ('outside UTF-8', {'LC_ALL': 'C'}, None)]
+    for name, env, told in looks:
+        t_ = name + ': '
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env={**env, 'XDG_CONFIG_HOME': os.path.join(root, 'config-' + name.replace(' ', '-'))}, ambiguous=told) as a:
+            a.ready(); ok(f'{t_}first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+            first = a.text(); a.goto('cat:agents').key(ENTER)
+            for tool, (settings, done, todo, unsure) in want.items():
+                a.goto('agent:' + tool, UP).key(ENTER); snapshot(a, f'overview-{tool}-{name.replace(" ", "-")}')
+                shown = page_text(a)
+                ok(f'{t_}{tool}: its settings are on top, as the files have them', shown.strip().startswith(' '.join(settings).replace('/ ', '/')), shown)
+                got, seen = walk(a); texts = [t for _, t in got]
+                ok(f'{t_}{tool}: what is set up, then what is not, in one order', len(got) == len(done) + len(todo) + len(unsure) and all(t.startswith(w) for t, w in zip(texts, [*done, *todo, *unsure])), texts)
+                ok(f'{t_}{tool}: under their headings', 'Set up' in seen and N in seen and ('Could not check' in seen) == bool(unsure), seen[-900:])
+                for id_, text in got:
+                    a.goto(id_); page = a.st['page']
+                    ok(f'{t_}{tool}: Space explains {text!r}, and closes again', a.roundtrip(SPACE), a.text())
+                    a.key(ENTER); t = flat(a.text())
+                    if text in texts[:len(done)]:
+                        ok(f'{t_}{tool}: {text!r} opens what is there', a.st['page'] == id_ and a.st['items'] > 0 and 'cannot be read' not in t, a.text())
+                        sel = a.st['sel']; a.key(ENTER)
+                        ok(f'{t_}{tool}: and its first row opens too', a.st['page'] != id_ and 'cannot be read' not in a.text() and 'no longer here' not in a.text(), (sel, a.text())); a.key(LEFT)
+                    else:
+                        ok(f'{t_}{tool}: {text!r} opens a page that says what it is and where it goes', a.st['page'] == id_ and a.st['items'] == 0 and f'Status {N if text not in texts[len(done) + len(todo):] else "Could not check"}' in t and 'For all projects ~/' in t and 'cannot be read' not in t and 'Nothing here' not in t, a.text())
+                        if name == 'bean':
+                            snapshot(a, f'overview-{tool}-{id_.split("/")[-1]}')
+                        ok(f'{t_}{tool}: f does nothing there, and Space explains it', a.key(b'f').st['page'] == id_ and 'f fix' not in a.P.row_text(rows - 1) and a.roundtrip(SPACE), a.text())
+                    a.key(LEFT); ok(f'{t_}{tool}: Left comes back to {text!r}', a.st['page'] == page and a.st['sel'] == id_, (a.st['page'], a.st['sel']))
+                a.key(LEFT)
+            # items that only these pages list
+            for tool, cap, item, says in (('claude-code', 'rules', 'file:~/.claude/rules/web/css.md', 'No floats.'), ('claude-code', 'agents', 'file:~/.claude/agents/reviewer.md', 'password: <REDACTED>'), ('codex', 'agents', 'file:~/.codex/agents/reviewer.toml', 'api_key = "<REDACTED>"'),
+                                          ('pi', 'plugins', 'entry:pi/plugins/global/npm:@acme/pi-notes@1.2.0', 'packages'), ('opencode', 'agents', 'entry:opencode/agents/global/writer', 'default_agent')):
+                a.goto('agent:' + tool, UP).key(ENTER).goto(f'cap:{tool}/{cap}').key(ENTER).goto(item).key(SPACE)
+                ok(f'{t_}{item}: Space explains it', a.explained(), a.text()); a.keys(SPACE, ENTER)
+                ok(f'{t_}{item}: opens its file with hidden values', a.st['page'].startswith('file:') and says in a.text(), a.text())
+                a.keys(LEFT, LEFT, LEFT)
+            # Tab, themes, help and search on such a page
+            a.goto('agent:claude-code', UP).key(ENTER).key(TAB); t, (got, seen) = page_text(a), walk(a); snapshot(a, f'overview-project-{name.replace(" ", "-")}')
+            ok(f'{t_}in a project: the settings of its own files', 'Model sonnet Starting mode plan Sandbox not set here Written in ~/projects/app/.claude/settings.json ~/projects/app/.claude/settings.local.json Set up' in re.sub(' [─╌═━╍-]+', '', t), t)
+            ok(f'{t_}in a project: what is set up everywhere is not called missing', 'Not set up in this project' in seen and N not in seen and ('cap:claude-code/rules', 'Rule files set for all projects') in got and ('cap:claude-code/styles', 'Output styles change how it writes to you') in got and not any(i == 'cap:claude-code/themes' for i, _ in got), got)
+            a.goto('cap:claude-code/rules').key(ENTER); t = page_text(a)
+            ok(f'{t_}in a project: and its page says so', 'Status Set for all projects' in t and 'For one project .claude/rules/in the project folder' in t, a.text())
+            a.key(TAB); ok(f'{t_}Tab keeps the page', a.st['page'] == 'cap:claude-code/rules' and a.st['items'] == 2, a.text()); a.key(LEFT)
+            was = a.text().split('\n')[1:]
+            for _ in range(4):
+                a.key(b't')
+            ok(f'{t_}t goes through the themes and back', a.text().split('\n')[1:] == was, a.text()); a.keys(b'?', b'?')
+            a.key(b'/').type('style').key(ENTER); ok(f'{t_}/ finds a row of the page', a.st['sel'] == 'cap:claude-code/styles' and a.st['items'] == 1, a.text())
+            a.key(ESC); a.home()
+            ok(f'{t_}the first screen is as it was', a.goto_first() or a.text() == first, a.text())
+            code, raw = a.finish(), bytes(a.raw)
+            ok(t_ + 'q exits 0, and colour is used only when allowed', code == 0 and bool(COLOR_SGR.search(raw)) == (name != 'NO_COLOR'))
+            words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
+            ok(t_ + '0 banned words', not words, words)
+            out.update(a.verdicts(f'{tag}, {name}'))
+    ok('0 changes under HOME', fingerprint(home) == before)
+
+    # Secrets that look like any other word: every page of every tool in both scopes, without opening the files themselves.
+    plain, hidden = os.path.join(root, 'plain'), {}
+    build_tools(plain, hidden, True)
+    with App(cols, rows, home=plain, tmpdir=tmp, secrets=hidden, cwd=os.path.join(plain, 'projects/app')) as a:
+        a.ready()
+        a.goto('cat:agents').key(ENTER)
+        for tool in want:
+            a.goto('agent:' + tool, UP).key(ENTER)
+            for _ in ('all of this Mac', 'this project'):
+                for id_, _ in walk(a)[0]:
+                    a.goto(id_).keys(SPACE, SPACE, ENTER)
+                    for i, _ in walk(a)[0] if a.st['items'] else []:
+                        a.goto(i).keys(SPACE, SPACE)
+                    a.key(LEFT)
+                a.key(TAB)
+            a.key(LEFT)
+        a.home()
+        for label, value in hidden.items():  # what is hidden cannot be found by its start either
+            a.key(b'/').type(value[:4]); ok(f'searching for {label} finds nothing', a.st['items'] == 0, a.text()); a.key(ESC)
+        a.goto('cat:agents').key(ENTER)
+        for tool in want:
+            a.goto('agent:' + tool, UP).key(ENTER)
+            for label, value in hidden.items():
+                if label.split()[1] == tool.split('-')[0]:
+                    a.key(b'/').type(value[:4]); ok(f'nor on the page of {tool}, for {label}', a.st['items'] == 0, a.text()); a.key(ESC)
+            a.key(LEFT)
+        a.finish()
+        shown = [k for k, v in hidden.items() if any(v[i:i + 5] in json.dumps(json.loads(l)) for l in a.states.decode().split('\n') if l for i in range(28)) ]
+        ok('none of them is in what the app tells the tests', not shown, shown)
+        out.update(a.verdicts(tag + ', secrets that look like words'))
+    clean = os.path.join(root, 'clean'); os.makedirs(os.path.join(clean, '.codex'))
+    with App(cols, rows, home=clean, tmpdir=tmp, secrets={}, cwd=clean) as a:
+        a.ready().goto('cat:agents').key(ENTER).goto('agent:pi').key(ENTER); t = a.text(); snapshot(a, 'overview-absent')
+        ok('a tool that is not here says so in one line, without lists', 'Not found on this Mac' in t and 'Set up' not in t and N not in t and a.st['items'] == 0, t)
+        a.key(LEFT).goto('agent:codex', UP).key(ENTER); t = flat(a.text())
+        ok('one with an empty folder has everything still to set up', 'Model not set here' in t and '(not created yet)' in t and N in t and a.st['items'] == 6, t)
+        a.finish(); out.update(a.verdicts(tag + ', nothing there'))
+    proj = os.path.join(clean, 'proj'); os.makedirs(os.path.join(proj, '.git')); open(os.path.join(proj, 'CLAUDE.md'), 'w').write('# Notes\n')
+    with App(cols, rows, home=clean, tmpdir=tmp, secrets={}, cwd=proj) as a:
+        a.ready().goto('cat:agents').key(ENTER).goto('agent:pi').key(ENTER); t = a.text(); snapshot(a, 'overview-absent-in-project')
+        ok('a tool that is not here, in a project with a file it reads, says so first and lists only that', 'Related' not in t and 0 < t.find('Not found on this Mac') < t.find('Set up') and N not in t and a.st['items'] == 1, t)
+        a.finish(); out.update(a.verdicts(tag + ', a project file only'))
+    return out, {}, {}
+
+
+TOOL_IDS = ('claude-code', 'codex', 'antigravity', 'pi', 'opencode')
+
+
+def tool_overview_edges(cols, rows):
+    """The page of a tool that is not here but has shared skills, and of every tool when its files hold what nobody expects."""
+    tag, out = f'tool overview edges {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:1200]}', bool(v))
+    root = os.path.join(TMP, f'mock-overview-edges-{cols}-{rows}'); tmp = os.path.join(root, 'tmp'); os.makedirs(tmp)
+    flat, N = lambda t: re.sub(r'\s+', ' ', t), 'Not set up yet'
+    ready = os.path.join(root, 'ready'); write(os.path.join(ready, '.agents/skills/tidy/SKILL.md'), '---\nname: tidy\ndescription: Tidies.\n---\nBody.\n'); os.makedirs(os.path.join(ready, 'proj', '.git'))
+    with App(cols, rows, home=ready, tmpdir=tmp, secrets={}, cwd=os.path.join(ready, 'proj')) as a:
+        a.ready().goto('cat:agents').key(ENTER)
+        for tool in ('codex', 'pi', 'opencode'):
+            a.goto('agent:' + tool, UP).key(ENTER); t = a.text(); snapshot(a, 'overview-shared-skills-' + tool)
+            ok(f'{tool} is not here, but the skills in the folder it shares are set up', 'Not found on this Mac' in t and 'Set up' in t and N not in t and a.st['sel'] == f'cap:{tool}/skills' and a.st['items'] == 1, t)
+            a.key(TAB); ok(f'and {tool} still says so from the project', a.st['page'] == 'agent:' + tool and 'for all projects' in flat(a.text()), a.text()); a.key(TAB)
+            a.goto(f'cap:{tool}/skills').key(ENTER); ok(f'and they open from {tool}', a.st['items'] == 1 and a.st['sel'].startswith('skill:'), a.text())
+            a.key(ENTER); ok(f'down to the skill itself, from {tool}', a.st['page'].startswith('skill:') and 'tidy' in a.text(), a.text())
+            a.keys(LEFT, LEFT, LEFT)
+        a.finish(); out.update(a.verdicts(tag + ', shared skills only'))
+    ODD = ('{"top": true}', '[7]', '{%s}' % ', '.join(f'"{k}": true' for k in ODD_KEYS), '{%s}' % ', '.join(f'"{k}": {{"a": [null, true, {{"hooks": [null, {{"command": {{"toString": 1}}}}]}}], "constructor": {{"command": true, "version": {{}}}}, "__proto__": {{"command": "x", "args": 7}}}}' for k in ODD_KEYS))
+    for n, doc in enumerate(ODD):
+        odd = os.path.join(root, f'odd{n}'); proj = os.path.join(odd, 'proj'); os.makedirs(os.path.join(proj, '.git'))
+        for rel in ('.claude/settings.json', '.claude/settings.local.json', '.claude.json', '.claude/plugins/installed_plugins.json', '.codex/hooks.json', '.pi/agent/settings.json', '.pi/agent/mcp.json', '.gemini/settings.json', '.gemini/antigravity-cli/settings.json', '.gemini/config/hooks.json', '.gemini/config/mcp_config.json', '.config/opencode/opencode.json', '.config/opencode/cli.json', 'proj/opencode.json', 'proj/.mcp.json', 'proj/.claude/settings.json', 'proj/.codex/hooks.json', 'proj/.pi/settings.json'):
+            write(os.path.join(odd, rel), doc)
+        with App(cols, rows, home=odd, tmpdir=os.path.join(odd, 'tmp'), secrets={}, cwd=proj) as a:
+            a.ready(); opened = 0
+            a.goto('cat:agents').key(ENTER)
+            for tool in TOOL_IDS:
+                a.goto('agent:' + tool, UP).key(ENTER)
+                for scope in ('all projects', 'this one'):
+                    a.goto_first()
+                    for i in range(a.st['items']):
+                        a.keys(SPACE, SPACE, ENTER); opened += 1
+                        if a.st['items']: a.keys(ENTER, LEFT)
+                        a.keys(LEFT, DOWN)
+                    a.key(TAB)
+                a.key(LEFT)
+            a.key(LEFT)
+            ok(f'files with keys and values nobody expects ({n + 1} of {len(ODD)}): every page still opens', a.st['page'] == 'top' and opened > 20, (opened, a.st['page']))
+            a.finish(); out.update(a.verdicts(tag + f', unexpected values {n + 1}'))
     return out, {}, {}
 
 
@@ -2586,7 +2813,7 @@ def copy_checks(check):
     hints = sorted({e['hint'] for _, e in cat['explains'] if e.get('hint')})
     real = [subprocess.run(['node', CLI, h.split()[1], '--help'], capture_output=True).returncode == 0 for h in hints]
     check('copy: every Terminal check is a real command', hints and all(real), hints)
-    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-preview.mjs', 'tui-theme.mjs'):
+    for fn in ('tui.mjs', 'tui-loader.mjs', 'tui-copy.mjs', 'redact.mjs', 'mcp.mjs', 'tui-preview.mjs', 'tui-theme.mjs', 'capabilities.mjs'):
         src = read(os.path.join(REPO, 'src', fn))
         code = src.replace(next((l for l in src.split('\n') if l.startswith('const NO_START')), '\0'), '').replace(r'[\s,、]', '')
         check(f'{fn}: 0 Japanese and 0 personal paths in the source', src and not JP.search(code) and not re.search(r'/Users/|/home/', src))
@@ -2700,8 +2927,9 @@ def codex_only_on_r(check):
         check('Explain for unchecked Codex counts linked skills and points to r', a.explained() and '5 linked skills' in a.pane() and 'Press r to check' in a.pane() and 'mamemop skills --ask' not in a.pane(), a.pane())
         a.keys(SPACE, ENTER)
         t = re.sub(r'\s+', ' ', a.text())
-        check('its page says what is linked, and that r confirms it', '5 linked (not confirmed, press r)' in t and 'Linked skills (not confirmed)' in t and 'loaded' not in t, t)
-        a.keys(ESC, ESC)
+        a.goto('cap:codex/skills').key(ENTER); u = re.sub(r'\s+', ' ', a.text())
+        check('its page says what is linked, and that r confirms it', 'Skills 5 linked' in t and 'loaded' not in t and 'Linked skills (not confirmed)' in u and unchecked in u, (t, u))
+        a.keys(ESC, ESC, ESC)
         a.key(b'r').wait(lambda: a.st['ready'], what='refresh')
         check('r starts codex exactly once and the finding appears', codex_calls() == n0 + 1 and 'Codex loads 2 manual-only skills' in a.text())
         a.goto('cat:memory').key(ENTER).goto('skill:~/.agents/skills/manual-0')
@@ -2711,17 +2939,17 @@ def codex_only_on_r(check):
     for where in ('page', 'list'):  # r where the linked skills are shown: the selected row goes away when the answer comes
         os.utime(cache, (old, old))
         with session() as a:
-            a.ready().goto('cat:agents').key(ENTER).goto('agent:codex').key(ENTER).goto('list:codex/linked')
+            a.ready().goto('cat:agents').key(ENTER).goto('agent:codex').key(ENTER).goto('cap:codex/skills')
             if where == 'list':
                 a.key(ENTER)
             a.key(b'r').wait(lambda: a.st['ready'], what='refresh')
             if where == 'list':
-                check('r inside the linked list keeps the list usable', a.st['page'] == 'list:codex/linked' and (a.st['sel'] or '').startswith('skill:'), a.text())
+                check('r inside the list of skills keeps it usable', a.st['page'] == 'cap:codex/skills' and (a.st['sel'] or '').startswith('skill:') and 'Checked just now' in a.text(), a.text())
                 a.key(ESC)
             t = re.sub(r'\s+', ' ', a.text())
-            check(f'r from the Codex {where} turns linked into loaded, with a live row selected', a.st['page'] == 'agent:codex' and a.st['sel'] and '  > ' in a.text() and '2 loaded, 2 of them manual-only' in t and 'All skills it loads' in t and 'not confirmed' not in t, a.text())
-            a.goto('list:codex/skills', UP).key(ENTER)
-            check(f'and the loaded list opens from there ({where})', a.st['page'] == 'list:codex/skills' and a.st['items'] == 2, a.text())
+            check(f'r from the Codex {where} turns linked into loaded, with a live row selected', a.st['page'] == 'agent:codex' and a.st['sel'] and '  > ' in a.text() and 'Skills 2 loaded, 2 manual-only' in t and 'linked' not in t, a.text())
+            a.goto('cap:codex/skills', UP).key(ENTER)
+            check(f'and the loaded list opens from there ({where})', a.st['page'] == 'cap:codex/skills' and a.st['items'] == 5 and 'Linked, but not loaded when it was asked' in a.text(), a.text())
             a.finish()
     saved = json.loads(read(cache))
     check('r saves the parsed answer in TMPDIR', saved['skills'] == ['manual-0', 'manual-1'] and time.time() * 1000 - saved['checkedAt'] < 60000)
@@ -2736,6 +2964,8 @@ OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in (*SIZES, (110, 30))}
 SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'restore')
 SCENARIO_DOCS = {
+    'tool_overview_edges': '80x24, 110x30 and 160x45 (--size picks one): a tool that is not here but shares skills, and settings files with keys and values nobody expects',
+    'tool_overview': '80x24, 110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, in every theme and without colour, with 0 leaks',
     'list_design': '80x24, 110x30 and 160x45 (--size picks one): the first screen with its bean, and the rows of every list',
     'startup': '80x24 and 160x45 (--size picks one): first-frame latency for tui and bare mamemop',
     'real_scenario': '80x24 and 160x45 (--size picks one): browse, navigation, search, Explain and 0 leaks on this Mac',
@@ -2868,6 +3098,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         ]),
         group('themes', 't: the 4 themes', [
             task('themes', themes, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+        ]),
+        group('tool_overview', 'the page of each tool', [
+            task(key, fn, c, r, size=(c, r)) for key, fn in (('tool_overview', tool_overview), ('tool_overview_edges', tool_overview_edges)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
         ]),
         group('finding_titles', 'repeated findings name their key or skill', [
             task('finding_titles', finding_titles, c, r, size=(c, r)) for c, r in sizes

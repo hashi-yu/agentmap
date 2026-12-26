@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { loadPhase1, startPhase2, TOOL_SKILL_DIRS } from './tui-loader.mjs'
 import { tilde } from './collect.mjs'
+import { ORDER } from './capabilities.mjs'
 import { FIX_KINDS, planClean, planFix, planImpact, executePlan, restoreBackup } from './mutate.mjs'
 import { safeReadPreview, redactInline, stripAnsiControls } from './redact.mjs'
 import { findScript, isMarkdown, outline, rankOf } from './tui-preview.mjs'
@@ -162,7 +163,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     return agent.manualLoaded ? to('', { dot: 'attention', note: T.TAG.loads(agent.manualLoaded) }) : to('', loaded.length ? { dot: 'on', note: T.TAG.loaded(loaded.length) } : {})
   }
   const scopeFact = repo => repo ? [[T.FACT.scope, T.SCOPE.fact(state.project)]] : [] // being global is the normal case, so it goes without saying
-  const fileInRepo = p => state.configFiles.some(f => f.path === p && f.scope === 'repo') || state.mcp.some(m => m.file === p && m.scope === 'repo' && m.canOpen) || state.skills.some(k => k.scope === 'repo' && (k.skillFile === p || k.source.record === p))
+  const fileInRepo = p => state.configFiles.some(f => f.path === p && f.scope === 'repo') || state.mcp.some(m => m.file === p && m.scope === 'repo' && m.canOpen) || state.skills.some(k => k.scope === 'repo' && (k.skillFile === p || k.source.record === p)) || !!setUpFiles().get(p)?.repo
   const agentName = id => state.agents.find(a => a.id === id)?.name || T.TOOL[id] || id
   // Shortest path ending that tells same-named folders apart: work/app vs personal/app.
   function shortNames(paths) {
@@ -306,6 +307,115 @@ export function runTui({ color = true, theme: wanted } = {}) {
   }
   const memoryNote = () => state.memory ? [] : [NOTE(state.loading.memory ? T.VALUE.counting : T.MEMORY.failed), GAP]
 
+  function pluginRows(s, tool) { // what is off first
+    const order = [false, null, true]
+    return s.plugins.filter(p => p.agent === tool).sort((a, b) => order.indexOf(a.enabled) - order.indexOf(b.enabled)).map(p => p.enabled === null ? pluginRow(p, [T.TAG.notStated, pluginTag(p)].filter(Boolean).join(', ')) : pluginRow(p, pluginTag(p), { status: onOff(p.enabled) }))
+  }
+
+  // ---- the page of one tool: its key settings, what is set up, and what is not ----
+  const setUpFiles = () => once('files of capabilities', () => { // path -> { agents, repo }: files only the pages of the tools list
+    const out = new Map()
+    for (const [agent, { caps, files }] of Object.entries(state.overview)) for (const { path, scope: where } of [...files, ...Object.values(caps).flatMap(c => c.items)]) {
+      if (!out.has(path)) out.set(path, { agents: new Set(), repo: where === 'repo' })
+      out.get(path).agents.add(agent)
+    }
+    return out
+  })
+  const own = (list, tool) => list.filter(x => x.agent === tool)
+  /** The settings on the allowlist, as the files of this scope have them, and those files. Values were checked in capabilities.mjs. */
+  function settingFacts(tool) {
+    const { found, settings } = state.overview[tool], S = T.SETTING, from = settings[scope]
+    if (!found || !from) return []
+    return [...from.rows.map(r => [S.name[r.id], r.state === 'value' ? r.value : S[r.state]]), ...from.files.map((f, i) => [i ? '' : S.writtenIn, f.state === 'ok' ? f.path : S.file[f.state](f.path)])]
+  }
+  // What the loader and capabilities.mjs found of one capability, all of it or only this project's.
+  function capParts(tool, cap, where) {
+    const part = where === scope ? scoped() : state, extra = (state.overview[tool].caps[cap]?.items || []).filter(i => where === 'global' || i.scope === 'repo')
+    const { linked, off, loaded } = agentSkillState(state.agents.find(a => a.id === tool), part, where)
+    const listed = { skills: () => [...new Set([...linked, ...off, ...loaded, ...(tool === 'claude-code' ? part.missingClaudeSkills : [])])], hooks: () => own(part.hooks, tool), mcp: () => own(part.mcp, tool), plugins: () => own(part.plugins, tool) }[cap]?.() || []
+    return { part, extra, listed, total: extra.length + listed.length }
+  }
+  const settingsFiles = (tool, part) => { // instructions and scripts have rows of their own
+    const listed = own(part.configFiles, tool).filter(f => !/\.(?:md|sh)$/.test(f.path)), paths = new Set(listed.map(f => f.path))
+    return [...listed, ...state.overview[tool].files.filter(f => (scope === 'global' || f.scope === 'repo') && !paths.has(f.path))]
+  }
+  /**
+   * One capability of one tool in the active scope, or null when the tool has none. state: set, unset, unsure (something could not be read),
+   * or global (set up, but not in this project). Only what every place was read for without trouble can be unset.
+   */
+  function capability(tool, cap) {
+    const spec = state.overview[tool].caps[cap]
+    if (!spec) return null
+    const here = capParts(tool, cap, scope), doubts = [...spec.unsure.global, ...spec.unsure.repo]
+    const now = here.total ? 'set' : scope === 'repo' && capParts(tool, cap, 'global').total ? 'global' : doubts.length ? 'unsure' : 'unset'
+    return { ...here, spec, state: now, doubts: now === 'set' ? doubts.filter(d => d.broken) : doubts }
+  }
+  const nameOfCap = (tool, cap) => T.CAP.ofTool[tool]?.[cap] || T.CAPABILITY[cap].name
+  /** What stands beside a capability that is set up: [quiet facts, what is worth a look]. */
+  function capFacts(tool, cap, { part, extra, listed, total }) {
+    const C = T.CAP, off = count(listed, x => x.enabled === false)
+    if (cap === 'skills') {
+      const { mode, linked, off: out, loaded, manual } = agentSkillState(state.agents.find(a => a.id === tool), part, scope), unseen = tool === 'claude-code' ? part.missingClaudeSkills.length : 0
+      return [mode === 'confirmed' ? C.loaded(loaded.length) : C.linked(linked.length + extra.length, out.length), [mode === 'confirmed' && manual.length && C.early(manual.length), unseen && C.unseen(unseen)].filter(Boolean).join(', ')]
+    }
+    if (cap === 'instructions' && total === 1) return [extra[0].shared ? C.shared : extra[0].label, '']
+    if (tool === 'pi' && cap === 'plugins') { const packs = count(extra, i => i.pack); return [C.extensions(total - packs, packs), ''] }
+    return [C.count(total, off), '']
+  }
+  function extraRows(cap, items) { // what only capabilities.mjs found
+    const of = i => scope === 'global' && i.scope === 'repo' ? T.TAG.forProject(state.project.name) : ''
+    return items.map(i => row(i.id, cap === 'instructions' ? inProject(i.path) && i.scope === 'repo' ? inProject(i.path) : i.path : i.label, [i.entry && T.CAP.listedIn(base(i.path)), i.shared && T.CAP.shared, of(i)].filter(Boolean).join(', '), { dot: null }))
+  }
+  function capRows(tool, cap, { part, extra, doubts = [] }) { // the page of a capability that is set up
+    const more = extraRows(cap, extra), L = T.LISTS, trouble = doubts.length ? [GAP, NOTE(T.CAP.partly(doubts.map(d => d.path).join(', ')))] : []
+    if (cap === 'skills') {
+      const { mode, codexRefresh, linked, off, loaded, manual } = agentSkillState(state.agents.find(a => a.id === tool), part, scope), early = new Set(manual), on = loaded.filter(k => !off.includes(k))
+      const asked = tool !== 'codex' || !codexRefresh ? '' : mode !== 'confirmed' ? state.codexFailed ? T.LABEL.codexFailed : T.LABEL.codexUnchecked : state.codexCheckedAt ? T.CAP.checked(T.VALUE.ago(state.codexCheckedAt)) : ''
+      const missing = tool === 'claude-code' && part.missingClaudeSkills.length
+      return [...(asked ? [NOTE(asked), GAP] : []), ...(missing ? [row('list:claude-code/missing', L.claudeMissing, String(missing), { dot: 'leftover' }), GAP] : []),
+        ...grouped([...(mode === 'confirmed' ? [[L.toolManual, on.filter(k => early.has(k)).map(skillRow)], [early.size ? L.toolOther : L.toolSkills, on.filter(k => !early.has(k)).map(skillRow)], [L.toolNotLoaded, linked.filter(k => !on.includes(k)).map(skillRow)]] : [[L.toolLinked, linked.map(skillRow)]]), [L.toolMore, more], [L.toolOff, off.map(skillRow)]]), ...trouble]
+    }
+    const rows = { hooks: () => hookGroups(own(part.hooks, tool), { tool: false }), mcp: () => mcpRows(own(part.mcp, tool), { project: true, status: true, words: true }), plugins: () => pluginRows(part, tool) }[cap]?.() || []
+    return [...rows, ...(rows.some(r => r.h) && more.length ? [GAP] : []), ...more, ...trouble]
+  }
+  function toolRows(tool) { // everything on the page of a tool, below its settings
+    const { found, caps } = state.overview[tool], part = scoped(), C = T.CAP, start = memory(part, tool), files = settingsFiles(tool, part), dead = tool === 'codex' ? part.deadProjects.length : 0
+    const set = [], unset = [], unsure = [], to = (cap, tag, note = '') => row(`cap:${tool}/${cap}`, nameOfCap(tool, cap), tag, { dot: null, note })
+    for (const cap of ORDER) {
+      if (cap === 'memory') { if (found && (start.measured.length || start.servers.length)) set.push(row('memory:tool/' + tool, T.CAPABILITY.memory.name, memoryTag(start), { dot: null })) }
+      else if (cap === 'files') { if (found && (files.length || dead)) set.push(to(cap, String(files.length), dead ? T.CAP.deadFolders(dead) : '')) }
+      else {
+        const c = caps[cap] && capability(tool, cap)
+        if (!c) continue
+        const ready = found || cap === 'skills' // skills in a folder that tools share are there for a tool that is not
+        if (c.state === 'set' && (ready || [...c.extra, ...c.listed].some(x => x.scope === 'repo'))) set.push(to(cap, ...capFacts(tool, cap, c)))
+        else if (c.state === 'global' && ready) set.push(to(cap, C.forAll))
+        else if (!found || c.state === 'set') continue
+        else if (c.spec.old || scope === 'repo' && !c.spec.main.repo) continue // never suggested, or not a thing a project can have
+        else if (c.state === 'unsure') unsure.push(to(cap, C.notRead))
+        else unset.push(to(cap, T.CAPABILITY[cap].short))
+      }
+    }
+    return [...(found ? [] : [NOTE(C.absent)]), ...(!found && set.length ? [GAP] : []), ...grouped([[C.setUp, set], [scope === 'repo' ? C.notHere : C.notYet, unset], [C.unsure, unsure]])]
+  }
+  function capNode(tool, cap) {
+    const agent = state.agents.find(a => a.id === tool), C = T.CAP, words = T.CAPABILITY[cap], F = T.FACT
+    if (!agent || !words) return null
+    const title = nameOfCap(tool, cap), told = { tool: agent.name, name: title, inProject: scope === 'repo' }
+    if (cap === 'files') {
+      const part = scoped(), files = settingsFiles(tool, part)
+      const rows = () => [...(tool === 'codex' && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length), { dot: 'leftover' }), GAP] : []), ...files.map(f => configRow(f, f.scope === 'repo' && scope === 'global' ? T.TAG.forProject(state.project.name) : ''))]
+      return { kind: 'list', title, line: words.line, facts: [[F.tool, agent.name], [F.count, String(files.length)]], inside: rows, rows, explain: () => T.explain('cap:files', { ...told, state: 'set' }) }
+    }
+    const c = capability(tool, cap)
+    if (!c) return null
+    const { main, example } = c.spec, place = scope === 'repo' && main.repo ? main.repo : main.global
+    const where = [...(main.global ? [[C.forAllProjects, main.global]] : []), ...(main.repo ? [[C.forOneProject, C.inFolder(main.repo)]] : [])]
+    const explain = () => T.explain('cap:' + cap, { ...told, state: c.state, at: place + (example || ''), folder: !example && place.endsWith('/'), plugins: capability(tool, 'plugins')?.state === 'set' ? C.onePlugin(tool) : '' })
+    if (c.state === 'set') return { kind: 'list', title, line: words.line, facts: [[F.tool, agent.name], [F.count, String(c.total)], ...where], inside: () => capRows(tool, cap, { ...c, doubts: [] }), rows: () => capRows(tool, cap, c), explain }
+    return { kind: 'cap', title, line: words.line, facts: [[F.status, scope === 'repo' && c.state === 'unset' ? C.notHere : C.status[c.state]], ...where, ...c.doubts.map(d => [d.broken ? C.broken : C.unknown, d.path])], rows: () => [], explain }
+  }
+
   const CATS = {
     memory: (s, whole) => { // whole: every item in a row of its own, for searching
       const all = memory(s), kinds = ['instruction', 'skill'].map(kind => [kind, all.measured.filter(m => m.kind === kind)]).filter(([, list]) => list.length).sort((a, b) => bytesOf(b[1]) - bytesOf(a[1]))
@@ -322,10 +432,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     skills: s => grouped([[T.GROUP.autoSkills, s.skills.filter(k => k.mode === 'auto').map(skillRow)], [T.GROUP.manualSkills, s.skills.filter(k => k.mode === 'user').map(skillRow)]]),
     hooks: s => hookGroups(s.hooks),
     apps: s => s.apps.map(appRow),
-    plugins: s => { // by tool, what is off first
-      const order = [false, null, true]
-      return grouped([...new Set(s.plugins.map(p => p.agent))].map(tool => [agentName(tool), s.plugins.filter(p => p.agent === tool).sort((a, b) => order.indexOf(a.enabled) - order.indexOf(b.enabled)).map(p => p.enabled === null ? pluginRow(p, [T.TAG.notStated, pluginTag(p)].filter(Boolean).join(', ')) : pluginRow(p, pluginTag(p), { status: onOff(p.enabled) }))]))
-    },
+    plugins: s => grouped([...new Set(s.plugins.map(p => p.agent))].map(tool => [agentName(tool), pluginRows(s, tool)])),
     mcp: s => { // by tool; what belongs to this project apart, since the same name can be in both places
       const title = (tool, own) => agentName(tool) + (own && scope === 'global' ? `  (${T.SCOPE.here(s.project)})` : '')
       const rows = mcpRows(s.mcp, { status: true, words: true })
@@ -442,27 +549,24 @@ export function runTui({ color = true, theme: wanted } = {}) {
         const a = s.agents.find(x => x.id === key)
         if (!a) return none
         const codex = key === 'codex', part = scoped(), hooks = count(part.hooks, h => h.agent === key)
-        const atStart = memory(part, key), startItems = atStart.measured.length + atStart.servers.length
+        const atStart = memory(part, key)
         const { mode, codexRefresh, linked, off, loaded, manual } = agentSkillState(a, part, scope), confirmed = mode === 'confirmed'
         const skillsFact = confirmed ? V.skillsLoaded(a.total, a.manualLoaded) : (codexRefresh ? V.skillsLinkedCodex : V.skillsLinked)(linked.length, off.length)
-        const listRow = (which, title, list, dot) => row(`list:${key}/${which}`, title, String(list.length), { dot })
-        const skillRows = confirmed ? [...(manual.length ? [listRow('manual', T.LISTS.toolManual, manual, 'attention')] : []), listRow('skills', T.LISTS.toolSkills, loaded, 'on')]
-          : linked.length ? [listRow('linked', T.LISTS.toolLinked, linked, 'linked')] : []
-        if (off.length) skillRows.push(listRow('off', T.LISTS.toolOff, off, 'off'))
         const known = toolRow(a, part), most = s.agents.map(x => bytesOf(memory(part, x.id).measured)), own = bytesOf(atStart.measured)
         return { kind, title: a.name, status: [known.dot, known.note || (confirmed ? T.TAG.loaded(loaded.length) : T.STATUS.notConfirmed)], files: part.configFiles.filter(f => f.agent === key).map(f => f.path), measured: atStart.measured,
           facts: [[F.skills, skillsFact], [F.hooks, String(hooks || V.none)], [F.memory, memoryTag(atStart), own ? shareOf(own, most) : null], ...(codex && confirmed && s.codexCheckedAt ? [[F.checked, V.ago(s.codexCheckedAt)]] : [])],
           explain: () => T.explain('agent', { name: a.name, codex: codexRefresh, checked: confirmed, total: a.total, manual: a.manualLoaded, linked: linked.length, off: off.length, inProject: scope === 'repo' }),
-          rows: () => [...(startItems ? [row('memory:tool/' + key, T.LISTS.toolMemory, String(startItems))] : []), ...skillRows,
-            ...(key === 'claude-code' && part.missingClaudeSkills.length ? [row('list:claude-code/missing', T.LISTS.claudeMissing, String(part.missingClaudeSkills.length), { dot: 'leftover' })] : []),
-            ...(hooks ? [row(`list:${key}/hooks`, T.LISTS.toolHooks, String(hooks))] : []), ...(codex && part.deadProjects.length ? [row('list:codex/folders', T.LISTS.deletedFolders, String(part.deadProjects.length), { dot: 'leftover' })] : []), ...part.configFiles.filter(f => f.agent === key).map(f => configRow(f, f.scope === 'repo' && scope === 'global' ? T.TAG.forProject(s.project.name) : ''))] }
+          settings: settingFacts(key), rows: () => toolRows(key) }
+      }
+      case 'cap': { const [tool, cap] = key.split('/'); return capNode(tool, cap) || none }
+      case 'entry': { // something a settings file lists, without a file or a page of its own
+        const [tool, cap] = key.split('/'), item = s.overview[tool]?.caps[cap]?.items.find(x => x.id === id)
+        return item ? { kind, title: item.label, users: [tool], line: T.CAPABILITY[cap].line, facts: [[F.kind, nameOfCap(tool, cap)], ...scopeFact(item.scope === 'repo')], path: item.path, tools: [[tool, T.REL.usesIt]], go: 'file:' + item.path, rows: () => [], explain: () => T.explain('entry', { name: item.label, tool: agentName(tool), file: base(item.path) }) } : none
       }
       case 'list': {
-        const [tool, which] = key.split('/'), s = scoped(), skills = agentSkillState(state.agents.find(a => a.id === tool), s, scope)
-        const rows = { missing: () => s.missingClaudeSkills.map(skillRow), manual: () => skills.manual.map(skillRow), skills: () => skills.loaded.map(skillRow),
-          linked: () => skills.linked.map(skillRow), off: () => skills.off.map(skillRow),
-          hooks: () => hookGroups(s.hooks.filter(h => h.agent === tool), { tool: false }), folders: () => s.deadProjects.map(p => row('folder:' + p, p, '', { dot: 'leftover' })) }[which]
-        const title = { missing: T.LISTS.claudeMissing, manual: tool === 'codex' ? T.LISTS.codexManual : T.LISTS.toolManual, skills: T.LISTS.toolSkills, linked: T.LISTS.toolLinked, off: T.LISTS.toolOff, hooks: T.LISTS.toolHooks, folders: T.LISTS.deletedFolders }[which]
+        const [tool, which] = key.split('/'), s = scoped()
+        const rows = { missing: () => s.missingClaudeSkills.map(skillRow), manual: () => agentSkillState(state.agents.find(a => a.id === tool), s, scope).manual.map(skillRow), folders: () => s.deadProjects.map(p => row('folder:' + p, p, '', { dot: 'leftover' })) }[which]
+        const title = { missing: T.LISTS.claudeMissing, manual: T.LISTS.codexManual, folders: T.LISTS.deletedFolders }[which]
         return { kind, title, facts: [[F.tool, agentName(tool)], [F.count, String(itemsOf(rows()).length)]], rows, explain: () => which === 'folders' ? T.explain('folder', {}) : T.explain('list:' + which, { tool: agentName(tool) }) }
       }
       case 'skill': {
@@ -527,7 +631,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
       case 'file': {
         const f = parseFile(key), skill = f.path.endsWith('/SKILL.md'), atStart = memoryFact('instruction', f.path)
         const m = measuredItem('instruction', f.path), dot = m && (m.confirmed ? 'on' : 'linked')
-        const tools = m ? Object.keys(m.tools).map(a => [a, T.REL.readsIt]) : s.configFiles.filter(c => c.path === f.path && c.agent !== 'shared').map(c => [c.agent, T.REL.usesIt])
+        const tools = m ? Object.keys(m.tools).map(a => [a, T.REL.readsIt]) : [...new Set([...s.configFiles.filter(c => c.path === f.path && c.agent !== 'shared').map(c => c.agent), ...(setUpFiles().get(f.path)?.agents || [])])].map(a => [a, T.REL.usesIt])
         return { kind, title: base(f.path), line: T.fileRole(f.path), facts: [...atStart, ...scopeFact(fileInRepo(f.path))], file: f, rows: () => [], path: f.path, outline: id, tools, users: tools.map(([a]) => a),
           status: s.secretKeys.some(k => k.file === f.path) ? ['secret', T.BADGE.security.text] : m ? [dot, T.STATUS.standing[dot]] : ['quiet', T.fileKind(f.path)],
           explain: () => T.explain('file', { role: T.fileRole(f.path), skill, secret: s.secretKeys.some(k => k.file === f.path), standing: atStart.length > 0, open: leaf() }) }
@@ -813,6 +917,10 @@ export function runTui({ color = true, theme: wanted } = {}) {
       const names = n.places.map(r => clean(r.label)), col = Math.max(...names.map(sw)) + 3, rows = n.places.map((r, i) => [line(`${theme.dot(r.dot)} ${theme.pair(names[i], clean(r.tag), col)}`), ...(r.sub ? wrap(r.sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })) : [])])
       return under(T.MCP.heading, rows.flat())
     }
+    if (n.inside && !onPage) {
+      const rows = itemsOf(n.inside()), most = rows.length > room - 1 ? room - 2 : rows.length
+      return under(T.CAP.inside, [...rows.slice(0, Math.max(0, most)).map(r => line(`${clean(r.label)}${factText(r) ? `  ${DIM}${factText(r).replace(/ +/g, ' ')}${PLAIN}` : ''}`)), ...(most < rows.length ? [line(T.VIEW.moreItems(rows.length - most), DIM)] : [])])
+    }
     if (n.files?.length && !onPage) {
       const files = under(T.MCP.heading, n.files.map(p => pathLine(p, w))), biggest = room - files.length - 1
       return [...files, ...(biggest > 1 && n.measured.length ? [line(), ...biggestLines(n.measured, w, biggest)] : [])]
@@ -852,9 +960,9 @@ export function runTui({ color = true, theme: wanted } = {}) {
     const n = node(v.fr.id), items = itemsOf(rows)
     let out = []
     if (!['top', 'cat', 'list'].includes(n.kind)) {
-      const own = glance(v.fr.id, w, { tight: h < 24 })
+      const own = n.settings ? factLines(n.settings, w) : glance(v.fr.id, w, { tight: h < 24 })
       if (own.length) out.push(...own, line())
-      if (v.items.length && !v.rows[0].h) out.push(heading(T.LABEL.related))
+      if (v.items.length && !v.rows[0].h && !n.settings) out.push(heading(T.LABEL.related)) // the page of a tool has headings of its own
     }
     // A page with bars: name, size, bar. The bar comes last, since terminals disagree about how wide its character is.
     // Its servers have no size, so they line up among themselves and never narrow the bars.
@@ -888,6 +996,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     }
     if (!rows.length && scope === 'repo' && ['cat', 'list', 'agent'].includes(n.kind)) out.push(...wrap(T.SCOPE.emptyPage, w - 2).map(l => line('  ' + l, DIM)))
     else if (!rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
+    if (n.kind === 'cap' && !explaining && size().cols < WIDE_MIN_COLS) out.push(...explainLines(v.fr.id, w)) // on a wide one this stands beside it
     // On a low terminal nothing stands beside the page of an item, so what is in it goes below, where there is room.
     if (!inlineAt && !leaf() && size().cols < WIDE_MIN_COLS && !['top', 'cat', 'list'].includes(n.kind)) {
       const parts = partLines(v.fr.id, w, h - out.length - 1, { page: true })
@@ -1137,14 +1246,15 @@ export function runTui({ color = true, theme: wanted } = {}) {
         right = explainPane(v, rw)
         fits = right.length <= h
       }
-      const rest = Math.max(0, h - right.length)
+      const rest = Math.max(0, h - right.length), alone = !changing && !v.sel && node(v.fr.id).kind === 'cap' // nothing to select, so its explanation stands beside it
       if (changing) {}
+      else if (alone && !explaining) right = explainPane(v, rw)
       else if (leaf()) right.push(...previewLines(rw, rest))
       else if (shownView) right = viewLines(v, rw, h, { roomy: true })
       else if (v.sel) {
         right.push(...(right.length ? moreFacts(v, rw) : glance(v.sel, rw, { h })))
       }
-      box(div, cols - div, changing ? changeTitle : leaf() || explaining ? node(v.target).title : v.sel ? node(v.sel).title : '', { count: leaf() && !changing ? lineNow() : '', inner: rw })
+      box(div, cols - div, changing ? changeTitle : leaf() || explaining || alone ? node(v.target).title : v.sel ? node(v.sel).title : '', { count: leaf() && !changing ? lineNow() : '', inner: rw })
       right.slice(0, h).forEach((l, i) => put(bodyTop + i, rx, rw, l))
     } else if (changing) {
       lists = []
@@ -1222,7 +1332,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     scope = scope === 'repo' ? 'global' : 'repo'
     const leadsTo = r => /^(find|folder):/.test(r.id) ? node(r.id).go : r.id
     const targets = rows => itemsOf(rows).map(leadsTo), listed = new Set(targets(searchAll('')))
-    const gone = stack.findIndex(({ id }, i) => i > 0 && !['cat', 'list', 'agent'].includes(node(id).kind) && !listed.has(id) && !targets(node(stack[i - 1].id).rows(true)).includes(id))
+    const gone = stack.findIndex(({ id }, i) => i > 0 && !['cat', 'list', 'agent', 'cap'].includes(node(id).kind) && !listed.has(id) && !targets(node(stack[i - 1].id).rows(true)).includes(id))
     if (gone < 0) return
     stack.length = gone
     typing = explaining = false

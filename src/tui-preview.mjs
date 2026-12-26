@@ -159,7 +159,7 @@ export function findScript({ lines }, event, script) {
   try { doc = JSON.parse(lines.join('\n')) } catch { return null }
   const groups = (doc.hooks || doc)[event], found = new Set()
   for (const g of Array.isArray(groups) ? groups : []) for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
-    for (const [, a, b, c] of String(h?.command ?? '').matchAll(/"([^"]+)"|'([^']+)'|([^\s"']+)/g)) {
+    for (const [, a, b, c] of (typeof h?.command === 'string' ? h.command : '').matchAll(/"([^"]+)"|'([^']+)'|([^\s"']+)/g)) {
       const word = a ?? b ?? c
       if (/^(?:[/~]|\$)/.test(word) && word.endsWith('/' + script) && !word.includes(REDACTED)) found.add(word)
     }

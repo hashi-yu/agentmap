@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
+import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -24,6 +25,9 @@ const statSafe = p => { try { return fs.statSync(p) } catch { return null } }
 const lstatSafe = p => { try { return fs.lstatSync(p) } catch { return null } }
 const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store').sort() } catch { return [] } }
 const readText = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
+const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
+// A settings file can hold anything under any key. What does not have the expected shape counts as not there.
+const entriesOf = v => isObject(v) ? Object.entries(v) : [], listOf = v => Array.isArray(v) ? v.filter(isObject) : [], textOf = v => typeof v === 'string' ? v : ''
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 
 const SKILL_DIRS = ['.agents/skills', '.claude/skills', '.codex/skills', '.pi/agent/skills', '.config/opencode/skills', '.gemini/skills', '.gemini/config/skills']
@@ -99,10 +103,10 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const usageCache = loadWarmCache('usage')?.value
   const askCache = loadWarmCache('ask')?.value || {}
   const used = new Map() // the same skill can be recorded as "name" and "package:name"
-  for (const [full, u] of Object.entries(skillUsage || {})) {
+  for (const [full, u] of entriesOf(skillUsage)) {
     if (!(u?.usageCount > 0)) continue
     const name = full.split(':').pop(), sum = used.get(name) || { uses: 0, lastUsedAt: null }
-    used.set(name, { uses: sum.uses + u.usageCount, lastUsedAt: Math.max(sum.lastUsedAt || 0, Number(u.lastUsedAt) || 0) || null })
+    used.set(name, { uses: sum.uses + Number(u.usageCount), lastUsedAt: Math.max(sum.lastUsedAt || 0, Number(u.lastUsedAt) || 0) || null })
   }
 
   // 1. Skills (fs-only)
@@ -131,7 +135,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
         ownNames.set(real, fm.name || name)
         const mode = fm['disable-model-invocation'] === 'true' ? 'user' : 'auto'
         let source = { kind: 'unknown', ref: null, record: null }
-        if (scope !== 'repo' && lock[name]) source = { kind: 'skills-cli', ref: lock[name].source, record: '~/.agents/.skill-lock.json', installedAt: (lock[name].installedAt || '').slice(0, 10) }
+        if (scope !== 'repo' && lock[name]) source = { kind: 'skills-cli', ref: textOf(lock[name].source) || null, record: '~/.agents/.skill-lock.json', installedAt: textOf(lock[name].installedAt).slice(0, 10) }
         else {
           const origin = detectSkillOrigin(real)
           if (origin) source = origin
@@ -208,16 +212,15 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     })
   }
   for (const [file, doc, scope] of [[home('.claude/settings.json'), claudeSettings], [home('.claude/settings.local.json'), claudeLocal], ...repoClaude.map(c => [c.file, c.doc, 'repo'])]) {
-    for (const [event, groups] of Object.entries(doc.hooks || {})) {
-      for (const g of groups || []) for (const h of g.hooks || []) addHook('claude-code', file, event, `${event}: ${h.command || h.type}`, scope)
+    for (const [event, groups] of entriesOf(doc.hooks)) {
+      for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('claude-code', file, event, `${event}: ${textOf(h.command) || textOf(h.type)}`, scope)
     }
   }
   const codexHooksFile = home('.codex/hooks.json')
   const codexHooksText = readText(codexHooksFile)
   const codexHooksDoc = readJson(codexHooksFile) || {}
-  for (const [event, groups] of Object.entries(codexHooksDoc.hooks || codexHooksDoc)) {
-    if (!Array.isArray(groups)) continue
-    for (const g of groups) for (const h of g.hooks || []) addHook('codex', codexHooksFile, event, `${event}: ${h.command || ''}`)
+  for (const [event, groups] of entriesOf(codexHooksDoc.hooks || codexHooksDoc)) {
+    for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('codex', codexHooksFile, event, `${event}: ${textOf(h.command)}`)
   }
   for (const name of list(home('.codex')).filter(n => n.endsWith('.sh'))) addHook('codex', home('.codex', name), 'script', name)
 
@@ -257,7 +260,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const installedDoc = readJson(home('.claude/plugins/installed_plugins.json')) || {}
   const installedMap = installedDoc.plugins || {}
   const seenClaude = new Set()
-  for (const [full, rawEntries] of Object.entries(installedMap)) {
+  for (const [full, rawEntries] of entriesOf(installedMap)) {
     seenClaude.add(full)
     const at = full.lastIndexOf('@')
     const name = at > 0 ? full.slice(0, at) : full
@@ -265,10 +268,10 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     const entries = Array.isArray(rawEntries) ? rawEntries : [rawEntries]
     for (const e of entries) {
       if (!e || typeof e !== 'object') continue
-      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: e.version || null, project: e.projectPath ? tilde(e.projectPath) : null, installed: true, configFile: '~/.claude/settings.json' })
+      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: textOf(e.version) || null, project: textOf(e.projectPath) ? tilde(e.projectPath) : null, installed: true, configFile: '~/.claude/settings.json' })
     }
   }
-  for (const [full, enabled] of Object.entries(enabledMap)) {
+  for (const [full, enabled] of entriesOf(enabledMap)) {
     if (seenClaude.has(full)) continue
     const at = full.lastIndexOf('@')
     plugins.push({ agent: 'claude-code', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: enabled === true, version: null, configFile: '~/.claude/settings.json' })
@@ -282,7 +285,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   }
   plugins.push(...addOns.map(a => a.plugin))
 
-  for (const { file, doc } of repoClaude) for (const [full, enabled] of Object.entries(doc.enabledPlugins || {})) {
+  for (const { file, doc } of repoClaude) for (const [full, enabled] of entriesOf(doc.enabledPlugins)) {
     const at = full.lastIndexOf('@')
     plugins.push({ agent: 'claude-code', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: enabled === true, version: null, configFile: tilde(file), scope: 'repo' })
   }
@@ -320,7 +323,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   configFiles.push(...REPO_FILES.filter(([rel]) => isRepoFile(rel)).map(([rel, agent]) => ({ path: tilde(repo(rel)), agent, scope: 'repo' })))
 
   const secretKeys = [{ file: '~/.claude/settings.json', doc: claudeSettings, scope: 'global' }, ...repoClaude.map(c => ({ file: tilde(c.file), doc: c.doc, scope: 'repo' }))]
-    .flatMap(({ file, doc, scope }) => Object.keys(doc.env || {}).filter(k => SECRET_KEY_RE.test(k)).map(key => ({ key, file, scope })))
+    .flatMap(({ file, doc, scope }) => entriesOf(doc.env).map(([k]) => k).filter(k => SECRET_KEY_RE.test(k)).map(key => ({ key, file, scope })))
 
   const state = {
     loading: { apps: true, worktrees: true, codex: false, memory: true },
@@ -340,6 +343,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     brokenLinks,
     secretKeys,
     configFiles,
+    overview: readOverview({ home: HOME, root: project.root, tilde, read, json }), // per tool: its key settings, and what it can be given
   }
   const saved = loadWarmCache('codex-native')
   if (Array.isArray(saved?.value.skills)) applyCodex(state, saved.value.skills.filter(safeCodexSkill), saved.value.checkedAt || saved.at)
