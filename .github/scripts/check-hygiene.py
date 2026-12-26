@@ -2,9 +2,11 @@
 """Public repository hygiene check.
 
 Scans tracked files, and on pull requests the changed files and added diff
-lines, for personal home paths, real secret shapes, and local-only files.
-Intentional test fixtures/assertions under test/ and this script itself are
-excluded from content-pattern checks; path checks still apply to every file.
+lines, for personal home paths, real secret shapes, local-only files, and
+legacy agentmap names. Intentional test fixtures/assertions under test/ and
+this script itself are excluded from secret/path content-pattern checks; path
+checks still apply to every file. Legacy-name detection applies everywhere
+except this script's own detection strings.
 """
 import os
 import re
@@ -45,6 +47,8 @@ SECRET_PATTERNS = [
 ]
 
 SCRIPT_PATH = '.github/scripts/check-hygiene.py'
+LEGACY_NAME = re.compile(r'agentmap', re.I)
+LEGACY_EXEMPT = {SCRIPT_PATH}
 
 
 def git(*args):
@@ -74,18 +78,29 @@ def scan_text(path, text, issues):
         issues.append(f'{path}: hardcoded personal home path')
 
 
+def scan_legacy(path, text, issues):
+    if path in LEGACY_EXEMPT:
+        return
+    if LEGACY_NAME.search(text):
+        issues.append(f'{path}: legacy agentmap name (agentmap / AGENTMAP_)')
+
+
 def check_content(path, issues):
-    if is_test_fixture(path):
+    if path in LEGACY_EXEMPT:
         return
     try:
         with open(path, 'rb') as f:
             data = f.read()
     except OSError as e:
-        issues.append(f'{path}: cannot read ({e})')
+        if not is_test_fixture(path):
+            issues.append(f'{path}: cannot read ({e})')
         return
     if b'\0' in data[:8192]:
         return
-    scan_text(path, data.decode('utf-8', 'replace'), issues)
+    text = data.decode('utf-8', 'replace')
+    if not is_test_fixture(path):
+        scan_text(path, text, issues)
+    scan_legacy(path, text, issues)
 
 
 def check_diff(base, head, issues):
@@ -113,8 +128,11 @@ def check_diff(base, head, issues):
             current = line[6:]
         elif line.startswith('+++ '):
             current = None
-        elif line.startswith('+') and not line.startswith('+++') and current and not is_test_fixture(current):
-            scan_text(f'{current} (diff)', line[1:], issues)
+        elif line.startswith('+') and not line.startswith('+++') and current:
+            if not is_test_fixture(current):
+                scan_text(f'{current} (diff)', line[1:], issues)
+            if current not in LEGACY_EXEMPT:
+                scan_legacy(f'{current} (diff)', line[1:], issues)
     return changed
 
 

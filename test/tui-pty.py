@@ -28,6 +28,9 @@ OWNER = os.getpid()
 atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_errors=True))
 SHIM, CODEX_LOG, GREP_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log')
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'XDG_CONFIG_HOME') and not k.startswith(('MAMEMOP_', 'GIT_'))}
+DARWIN = sys.platform == 'darwin'
+REAL_HOME_BEFORE = None
+EXPECTED_CODEX_CALLS = 0
 
 
 def write(path, text, mode=0o644):
@@ -263,7 +266,8 @@ class App:
             e['HOME'] = home
         else:
             e.setdefault('XDG_CONFIG_HOME', os.path.join(TMP, 'no-config'))  # a theme saved on this Mac must not change what is tested
-            cmd = ['sandbox-exec', '-p', SANDBOX, *cmd]
+            if DARWIN:
+                cmd = ['sandbox-exec', '-p', SANDBOX, *cmd]
         self.ascii = not re.search('utf-?8', e.get('LC_ALL') or e.get('LC_CTYPE') or e.get('LANG') or 'utf-8', re.I)
         self.t0 = time.perf_counter()
         self.p = subprocess.Popen(cmd, stdin=self.s if stdin is None else stdin, stdout=self.s, stderr=self.s, env=e, cwd=cwd or TMP, pass_fds=[sw], start_new_session=True)
@@ -887,7 +891,7 @@ def colorless(cols, rows):
 MARKER = 'PLAINVISIBLE' + 'WXYZ' * 40  # an ordinary long word: proves that wrapped text is found in the stream
 
 
-def build_mock(root):
+def _build_mock(root):
     rng, secrets = random.Random(20261223), {}
 
     def c(label, prefix=''):
@@ -1021,6 +1025,54 @@ trust_level = "trusted"
     write(os.path.join(cache, 'ask.json'), json.dumps({'Claude Code': {'at': '2026-12-23', 'skills': ['auto-one']}}))
     write(os.path.join(cache, 'usage.json'), json.dumps({'demo': 4}))
     return home, tmp, secrets
+
+
+MOCK_TEMPLATE = None
+MOCK_SECRETS = None
+
+
+def _mock_template():
+    """Build the mock fixture tree once per process and reuse it as a read-only template."""
+    global MOCK_TEMPLATE, MOCK_SECRETS
+    if MOCK_TEMPLATE is None:
+        root = tempfile.mkdtemp(prefix='mock-template-', dir=TMP)
+        atexit.register(shutil.rmtree, root, True)
+        _, _, secrets = _build_mock(root)
+        MOCK_TEMPLATE, MOCK_SECRETS = root, secrets
+    return MOCK_TEMPLATE, MOCK_SECRETS
+
+
+def build_mock(root):
+    """Clone the cached mock template into root, relocating the template paths embedded in it."""
+    template, secrets = _mock_template()
+    if os.path.exists(root):
+        raise RuntimeError(f'build_mock root already exists: {root}')
+    shutil.copytree(template, root, symlinks=True)
+    src, dst = template.encode(), root.encode()
+    for d, dirs, files in os.walk(root):
+        for n in dirs:
+            p = os.path.join(d, n)
+            if os.path.islink(p):
+                target = os.readlink(p)
+                if template in target:
+                    os.unlink(p)
+                    os.symlink(target.replace(template, root), p)
+        for n in files:
+            p = os.path.join(d, n)
+            if os.path.islink(p):
+                target = os.readlink(p)
+                if template in target:
+                    os.unlink(p)
+                    os.symlink(target.replace(template, root), p)
+                continue
+            with open(p, 'rb') as f:
+                data = f.read()
+            if src in data:
+                st = os.stat(p)
+                with open(p, 'wb') as f:
+                    f.write(data.replace(src, dst))
+                os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return os.path.join(root, 'home'), os.path.join(root, 'tmp'), dict(secrets)
 
 
 def fingerprint(root):
@@ -2865,9 +2917,14 @@ def invariants_check():
     out = {}
     out[f'{len(REAL)} real credential values were loaded for comparison'] = len(REAL) > 0
     out['nothing ever searched files with grep'] = not read(GREP_LOG)
-    out[f'codex was never started by any launch or walk ({codex_calls()} calls)'] = codex_calls() == 0
-    probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.mamemop-write-probe')], capture_output=True)
-    out['the sandbox around every session on this Mac really denies writes to HOME'] = probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.mamemop-write-probe'))
+    calls = codex_calls()
+    expected = EXPECTED_CODEX_CALLS
+    out[f'codex was never started by any launch or walk ({calls} calls' + (f', {expected} from the explicit r-refresh test' if expected else '') + ')'] = calls == expected
+    if DARWIN:
+        probe = subprocess.run(['sandbox-exec', '-p', SANDBOX, 'touch', os.path.join(HOME, '.mamemop-write-probe')], capture_output=True)
+        out['the sandbox around every session on this Mac really denies writes to HOME'] = probe.returncode != 0 and not os.path.exists(os.path.join(HOME, '.mamemop-write-probe'))
+    else:
+        out['the real HOME is unchanged according to its fingerprint (sandbox-exec is bypassed off macOS)'] = REAL_HOME_BEFORE is not None and fingerprint(HOME) == REAL_HOME_BEFORE
     return out, {}, {}
 
 
@@ -2912,6 +2969,7 @@ def bare_status(check):
 
 
 def codex_only_on_r(check):
+    global EXPECTED_CODEX_CALLS
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-codex'))
     cache = os.path.join(tmp, 'mamemop-cache/codex-native.json')
     fresh, unchecked = 'Codex loads 3 manual-only skills', 'Codex skills not checked. Press r to check.'
@@ -2958,6 +3016,7 @@ def codex_only_on_r(check):
         a.ready().key(b'r').wait(lambda: a.st['ready'], what='refresh')
         check('a failing codex is reported and the last answer is kept', 'Could not check Codex' in a.text() and read(cache) == json.dumps(saved, separators=(',', ':')))
         a.finish()
+    EXPECTED_CODEX_CALLS += codex_calls() - n0
 
 
 OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
@@ -3009,8 +3068,19 @@ def parse_args(argv=None):
     parser.add_argument('--smoke', action='store_true', help='run the fast smoke subset (startup, navigation and redaction, terminal restore)')
     parser.add_argument('--only', action='append', metavar='NAME[,NAME...]', help='run only matching scenario group or scenario key (case-insensitive substring; comma-separated or repeatable)')
     parser.add_argument('--size', metavar='COLSxROWS', help='restrict scenarios to one terminal size (80x24, 110x30 or 160x45)')
+    parser.add_argument('--shard', metavar='K/N', help='run only shard K of N (1 <= K <= N), balanced by runtime weight')
     parser.add_argument('--list', action='store_true', help='print available scenario names and exit')
     args = parser.parse_args(argv)
+    raw_shard = args.shard
+    args.shard = None
+    if raw_shard is not None:
+        match = re.fullmatch(r'([1-9][0-9]*)/([1-9][0-9]*)', raw_shard)
+        if not match:
+            parser.error(f'--shard must be K/N with positive integers, got {raw_shard!r}')
+        k, n = int(match.group(1)), int(match.group(2))
+        if k > n:
+            parser.error(f'--shard must have 1 <= K <= N, got {raw_shard!r}')
+        args.shard = (k, n)
     if args.size is not None:
         key = args.size.strip().lower()
         if key not in SIZE_OPTIONS:
@@ -3177,8 +3247,81 @@ def unknown_only(args, groups):
     return out
 
 
+SCREEN_KEYS = {'real_scenario', 'real_upgrades', 'real_sizes', 'real_resize', 'redaction_smoke'}
+PER_SHARD_KEYS = {'invariants', 'repo_unchanged'}
+# Relative runtime weights (measured seconds; size-specific where it matters) used to balance --shard runs.
+TASK_WEIGHTS = {
+    'startup': 1.4,
+    'real_scenario': {(80, 24): 1.6, (160, 45): 2.8},
+    'mock_walk': {(80, 24): 21.3, (160, 45): 47.5},
+    'real_upgrades': {(80, 24): 1.7, (160, 45): 2.6},
+    'mock_upgrades': {(80, 24): 7.0, (160, 45): 11.8},
+    'linked_skills': {(80, 24): 3.1, (160, 45): 4.6},
+    'shell': {(80, 24): 4.7, (110, 30): 5.6, (160, 45): 6.2},
+    'list_design': {(80, 24): 11.3, (110, 30): 15.6, (160, 45): 20.0},
+    'scope_toggle': {(80, 24): 6.4, (160, 45): 11.3},
+    'chat_memory': {(80, 24): 8.2, (160, 45): 14.3},
+    'mcp_servers': {(80, 24): 2.4, (160, 45): 4.6},
+    'mcp_differs': {(80, 24): 2.8, (160, 45): 5.5},
+    'same_names': {(80, 24): 3.2, (160, 45): 5.5},
+    'names_in_column': {(80, 24): 0.9, (160, 45): 1.1},
+    'tool_files': {(80, 24): 2.2, (160, 45): 3.4},
+    'changes': {(80, 24): 32.3, (160, 45): 43.0},
+    'views': {(80, 24): 7.1, (160, 45): 12.3},
+    'inspector': {(80, 24): 7.9, (110, 30): 10.8, (160, 45): 13.7},
+    'key_help': {(80, 24): 5.9, (110, 30): 8.3, (160, 45): 9.6},
+    'themes': {(80, 24): 20.5, (110, 30): 22.1, (160, 45): 23.3},
+    'tool_overview': {(80, 24): 32.3, (110, 30): 45.0, (160, 45): 56.2},
+    'tool_overview_edges': {(80, 24): 10.5, (110, 30): 16.0, (160, 45): 21.1},
+    'finding_titles': {(80, 24): 0.8, (160, 45): 1.0},
+    'real_sizes': {(40, 12): 0.7, (60, 16): 0.6, (100, 30): 0.8, (109, 30): 0.9, (110, 30): 1.0, (200, 60): 1.2},
+    'real_resize': 1.2,
+    'restore': 0.45,
+    'colorless': {(80, 24): 1.9, (160, 45): 2.2},
+    'redaction_smoke': 1.5,
+    'invariants': 0.05,
+    'copy_checks': 0.7,
+    'screen_checks': 0.6,
+    'non_tty': 0.6,
+    'bare_status': 7.6,
+    'codex_only_on_r': 5.2,
+    'repo_unchanged': 0.05,
+}
+
+
+def task_weight(task):
+    weight = TASK_WEIGHTS.get(task['key'], 1.0)
+    return weight.get(task.get('size'), 1.0) if isinstance(weight, dict) else weight
+
+
+def assign_shards(tasks, n):
+    """Partition selected scenario tasks across shards; per-shard checks run on every shard at the end."""
+    tasks = [t for t in tasks if t['key'] not in PER_SHARD_KEYS]
+    if any(t['key'] == 'screen_checks' for t in tasks):
+        bundle = [t for t in tasks if t['key'] in SCREEN_KEYS or t['key'] == 'screen_checks']
+        bundled = {id(t) for t in bundle}
+        rest = [t for t in tasks if id(t) not in bundled]
+    else:
+        bundle, rest = [], list(tasks)
+    items = ([(sum(task_weight(t) for t in bundle), bundle)] if bundle else []) + [(task_weight(t), [t]) for t in rest]
+    order = sorted(enumerate(items), key=lambda pair: (-pair[1][0], pair[0]))
+    loads = [0.0] * n
+    for _, (weight, group) in order:
+        shard = min(range(n), key=lambda i: (loads[i], i))
+        loads[shard] += weight
+        for t in group:
+            t['_shard'] = shard + 1
+
+
 def main(args, groups):
+    global REAL_HOME_BEFORE
     fails, n = [], 0
+
+    if not DARWIN and REAL_HOME_BEFORE is None:
+        REAL_HOME_BEFORE = fingerprint(HOME)
+    if args.shard:
+        active = [t for g in groups for t in g['tasks'] if selected(t, g, args)]
+        assign_shards(active, args.shard[1])
 
     def check(name, ok, detail=''):
         nonlocal n
@@ -3191,9 +3334,13 @@ def main(args, groups):
             fails.append(name)
 
     files0 = sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs)
+
+    def check_repo_unchanged():
+        check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
+
     screens, summaries, mocks = {}, {}, []
     for group in groups:
-        tasks = [t for t in group['tasks'] if selected(t, group, args)]
+        tasks = [t for t in group['tasks'] if selected(t, group, args) and (args.shard is None or t.get('_shard') == args.shard[0])]
         if not tasks:
             continue
         if group['header']:
@@ -3214,7 +3361,7 @@ def main(args, groups):
                 elif t['key'] == 'codex_only_on_r':
                     codex_only_on_r(check)
                 elif t['key'] == 'repo_unchanged':
-                    check('the repository has no new files', files0 == sorted(os.path.join(d, x) for d, _, fs in os.walk(REPO) if '/.git' not in d for x in fs))
+                    check_repo_unchanged()
             continue
         for t in tasks:
             res = isolated(t['fn'], *t['args'])
@@ -3224,6 +3371,12 @@ def main(args, groups):
             for k, ok in results.items():
                 check(k, ok)
             screens.update(scr); summaries.update(sums)
+
+    if args.shard:
+        results, *_ = isolated(invariants_check)
+        for k, ok in results.items():
+            check(k, ok)
+        check_repo_unchanged()
 
     totals = [r[3] for r in mocks if len(r) > 3]
     if totals:
