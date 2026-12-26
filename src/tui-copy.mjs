@@ -246,13 +246,72 @@ export const GROUP = {
 export const LISTS = {
   codexManual: 'Manual-only skills Codex loads',
   toolManual: 'Manual-only skills it loads',
+  toolOther: 'Other skills it loads',
   toolSkills: 'All skills it loads',
+  toolNotLoaded: 'Linked, but not loaded when it was asked',
+  toolMore: 'More skills it can find (not confirmed)',
   toolLinked: 'Linked skills (not confirmed)',
   toolOff: 'Linked skills turned off',
-  toolHooks: 'Hooks',
-  toolMemory: 'Chat memory breakdown',
   claudeMissing: 'Skills Claude Code can\'t see',
   deletedFolders: 'Deleted folders',
+}
+
+// ── The page of one tool: its key settings, what is set up, and what is not. A setting is shown as its file has it, without a verdict. ──
+export const SETTING = {
+  name: { model: 'Model', provider: 'Provider', effort: 'Reasoning', thinking: 'Thinking', mode: 'Starting mode', approval: 'Approvals', sandbox: 'Sandbox', agent: 'Starting agent', theme: 'Theme' },
+  absent: 'not set here', custom: 'custom value set', env: 'from an environment variable', unchecked: 'could not check',
+  writtenIn: 'Written in',
+  file: { absent: path => `${path} (not created yet)`, broken: path => `${path} (could not be read)` },
+}
+export const CAP = {
+  setUp: 'Set up',
+  notYet: 'Not set up yet',
+  notHere: 'Not set up in this project',
+  unsure: 'Could not check',
+  absent: 'Not found on this Mac',
+  status: { unset: 'Not set up yet', unsure: 'Could not check', global: 'Set for all projects' },
+  forAll: 'set for all projects',
+  forAllProjects: 'For all projects', forOneProject: 'For one project',
+  inFolder: place => `${place} in the project folder`,
+  notRead: 'not fully read', broken: 'Could not read', unknown: 'Not recognized',
+  partly: paths => `Some of it could not be checked: ${paths}`,
+  inside: 'What is there',
+  shared: 'shared with Claude Code',
+  listedIn: file => `in ${file}`,
+  checked: ago => `Checked ${ago}`,
+  count: (n, off) => `${n}${off ? `, ${off} off` : ''}`,
+  loaded: n => `${n} loaded`,
+  linked: linkedCount,
+  early: n => `${n} manual-only`,
+  unseen: n => `${n} it can't see`,
+  deadFolders: n => plural(n, 'deleted folder'),
+  extensions: (files, packs) => [files && plural(files, 'file'), packs && plural(packs, 'package')].filter(Boolean).join(', '),
+  onePlugin: tool => tool === 'pi' ? 'An extension' : 'A plugin',
+  ofTool: { pi: { plugins: 'Extensions', prompts: 'Prompt templates' }, codex: { prompts: 'Custom prompts' }, antigravity: { prompts: 'Workflows' } }, // the tool's own word
+}
+// short: beside its name while it is not set up. line: the first thing its page says. how: what to do with a new file, or with the file or folder it belongs in.
+export const CAPABILITY = {
+  instructions: { name: 'Instructions', short: 'notes it reads in every chat', line: 'Notes the tool reads when a chat starts.', means: t => `These are notes that ${t} reads when a chat starts.`, matters: 'They save you from repeating yourself. They are optional, and long ones leave less room for your work.', how: at => `Create ${at} and write what it should always know. To stop using it, remove the file.` },
+  rules: { name: 'Rule files', short: 'one file for each topic', line: 'Short instructions, one topic for each file.', means: t => `A rule file holds short instructions about one topic. ${t} adds them to your other instructions.`, matters: 'Handy when one instruction file gets long. They are optional.', how: at => `Create ${at} and write about one topic in it. To stop using it, remove the file.` },
+  skills: { name: 'Skills', short: 'explain a task once', line: 'Written instructions for one task each.', means: t => `A skill is a set of written instructions for one task. ${t} can follow it when you ask, or when it fits.`, matters: 'Handy for tasks you explain again and again. They are optional, and each one uses a little chat memory.', how: at => `Create ${at} and describe the task in it. To stop using it, remove its folder.` },
+  agents: { name: 'Helper agents', short: 'hand over part of a job', line: 'Helpers that work on part of a job in a chat of their own.', means: t => `A helper agent works on one part of a job in a chat of its own. ${t} gives it the instructions you wrote for it.`, matters: 'Handy for reviews or research that would fill up your main chat. They are optional.', how: at => `Create ${at} and describe its job in it. To stop using it, remove the file.` },
+  hooks: { name: 'Hooks', short: 'run a script at set moments', line: 'Small programs that run at set moments.', means: t => `A hook is a small program that ${t} runs by itself at a set moment, such as when a chat starts.`, matters: 'Handy for a check you never want to forget. They are optional, and they run with your permissions.', how: at => `Add it to ${at}. To stop using it, remove it from that file.` },
+  mcp: { name: 'MCP servers', short: 'connect outside services', line: 'Outside services the tool can call.', means: t => `An MCP server connects ${t} to an outside program or website.`, matters: 'Handy when a chat needs something that is not in your files. They are optional, and a service can receive data from your chats.', how: at => `Add one you trust to ${at}. To stop using it, remove it from that file.` },
+  plugins: { name: 'Plugins', short: 'add ready-made features', line: 'Add-ons that can bring many things at once.', means: t => `An add-on gives ${t} new features. One can bring skills, hooks and more.`, matters: 'Handy when someone already built what you need. They are optional, and they run with your permissions.', how: (at, folder) => folder ? `Put its folder in ${at}. To stop using it, remove that folder.` : `Add one you trust to ${at}. To stop using it, remove it there.` },
+  prompts: { name: 'Commands', short: 'save messages you often type', line: 'Saved messages you start with a short name.', means: t => `This is a saved message. You type a short name such as /review, and ${t} gets the whole text.`, matters: 'Handy if you often type the same request. They are optional.', how: at => `Create ${at} and write your request in it. To stop using it, remove the file.` },
+  styles: { name: 'Output styles', short: 'change how it writes to you', line: 'Instructions for how the tool writes to you.', means: t => `An output style changes how ${t} writes to you, for example shorter or with more explanation.`, matters: 'Handy if you often ask for the same tone. They are optional.', how: at => `Create ${at} and describe the style in it. To stop using it, remove the file.` },
+  themes: { name: 'Themes', short: 'use your own colors', line: 'Your own colors for the tool.', means: t => `A theme file holds your own colors for ${t}.`, matters: 'It only changes how things look. Themes are optional.', how: at => `Create ${at} with your colors in it. To stop using it, remove the file.` },
+  memory: { name: 'Chat memory' },
+  files: { name: 'Settings files', line: 'The files that hold the settings of this tool.', means: t => `These files hold the settings of ${t}.`, matters: 'They can hold private keys. This app hides private values when it shows a file.', how: () => 'Press Enter to pick a file and read it safely.' },
+}
+const FROM_PLUGINS = new Set(['skills', 'agents', 'hooks', 'mcp', 'prompts', 'styles']) // what an add-on can bring along
+function explainCap(cap, { tool = 'this tool', state = 'unset', at = '', folder = false, plugins = '', inProject = false }) {
+  const { means, matters, how } = CAPABILITY[cap]
+  return {
+    means: means(tool) + (state === 'global' ? ' It is set up for all projects, and not in this one.' : state === 'unsure' ? ' Not everything could be read, so it is not known whether you have any.' : ''),
+    matters: matters + (state !== 'set' && plugins && FROM_PLUGINS.has(cap) ? ` ${plugins} may already provide some.` : ''),
+    todo: state === 'set' ? 'Press Enter to see what is there.' : state === 'unsure' ? 'Look at the file or folder named on its page. This app does not change it.' : how(at + (inProject ? ' in the project folder' : ''), folder),
+  }
 }
 
 // ── Row tags (shown only when they tell rows apart) ──
@@ -330,7 +389,7 @@ export const hookMoment = (event, unused) => event === 'script' ? (unused ? 'no 
 export const FACT = {
   starts: 'Starts', used: 'Used', added: 'Added', folder: 'Folder', runs: 'Runs', tool: 'Tool', addedBy: 'Added by',
   file: 'File', status: 'Status', script: 'Script', length: 'Length', hooks: 'Hooks', version: 'Version', source: 'Source', project: 'Project', connects: 'Connects to', settings: 'Setting names',
-  branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', scope: 'Scope', works: 'Where it works', copyOf: 'Copy of', where: 'Where', name: 'Name', count: 'Count', skills: 'Skills', checked: 'Checked', memory: 'Chat memory',
+  branch: 'Branch', edits: 'Unsaved edits', online: 'Online copy', lastEdit: 'Last edit', scope: 'Scope', works: 'Where it works', copyOf: 'Copy of', where: 'Where', name: 'Name', count: 'Count', kind: 'Kind', skills: 'Skills', checked: 'Checked', memory: 'Chat memory',
 }
 export const VALUE = {
   manual: 'only when you ask',
@@ -424,6 +483,14 @@ const FILE_ROLE_RULES = [
   [/\/\.claude\/settings\.local\.json$/, 'Your own Claude Code settings for this project.'],
   [/\/\.codex\/config\.toml$/, 'Codex settings for this project.'],
   [/^~\/\.config\/opencode\/(?:opencode|cli)\.jsonc?$/, 'Main opencode settings, with the services you added.'],
+  [/\/agents\/.+\.(?:md|toml)$/, 'What one helper agent is told to do.'],
+  [/\/rules\/.+\.md$/, 'Instructions about one topic.'],
+  [/\/(?:commands?|prompts|workflows|global_workflows)\/.+\.md$/, 'A saved message you start with a short name.'],
+  [/\/output-styles\/.+\.md$/, 'How the tool writes to you.'],
+  [/\/themes\/.+\.jsonc?$/, 'Your own colors for the tool.'],
+  [/\/\.pi\/(?:agent\/)?settings\.json$/, 'pi settings: model, theme, packages.'],
+  [/\/antigravity-cli\/settings\.json$/, 'Main Antigravity settings for the terminal.'],
+  [/\/hooks\.json$/, 'Small programs that run at set moments.'],
   [/\/opencode\.jsonc?$/, 'opencode settings for this project.'],
   [/\/(?:\.mcp\.json|\.cursor\/mcp\.json|\.pi\/mcp\.json|\.agents\/mcp_config\.json)$/, 'Outside services for this project.'],
   [/\/(?:CLAUDE|AGENTS|GEMINI)\.md$/, 'Instructions your AI tools read in this project.'],
@@ -597,7 +664,7 @@ export const EXPLAIN = {
       : `${d.name} has ${plural(d.linked, 'linked skill')}${d.off ? `, and ${d.off} more turned off in settings` : ''}. Being linked does not confirm which skills load in a chat.`,
     matters: !d.checked ? 'Without a confirmed list, wasted chat memory cannot be measured. It does not mean something is wrong.'
       : d.manual ? 'Wasted chat memory. Manual-only skills take up room before you need them.' : 'Nothing is wasted here.',
-    todo: d.codex && !d.checked ? 'Press r to check. This starts Codex briefly, and Codex may update its own cache.' : 'Press Enter to see its skills, hooks and settings files.',
+    todo: d.codex && !d.checked ? 'Press r to check. This starts Codex briefly, and Codex may update its own cache.' : 'Press Enter to see its key settings and what is set up.',
     hint: !d.checked && !d.codex && !d.inProject ? 'mamemop skills --ask' : null,
   }),
   skill: d => ({
@@ -661,31 +728,17 @@ export const EXPLAIN = {
     matters: 'Wasted chat memory. They take up room before you need them.',
     todo: 'Press Enter to see the skills. Turn off the ones you never use.',
   }),
-  'list:skills': d => ({
-    means: `These are all the skills ${d.tool} knows about when a chat starts.`,
-    matters: 'Each description uses a little chat memory.',
-    todo: 'Press Enter to see the skills.',
-  }),
-  'list:linked': d => ({
-    means: `These skills are in folders ${d.tool} reads. That does not confirm which ones load in a chat.`,
-    matters: 'A skill that loads uses a little chat memory.',
-    todo: 'Press Enter to see a skill and which tools can use it.',
-  }),
-  'list:off': d => ({
-    means: `These skills are in folders ${d.tool} reads, but they are turned off in its settings.`,
-    matters: 'Harmless. A skill that is off does not fill up your chats.',
-    todo: 'Press Enter to see a skill and which tools can use it.',
-  }),
   'list:missing': () => ({
     means: 'These skills are in your shared skills folder, but without a shortcut for Claude Code.',
     matters: 'Claude Code cannot use them, even when you ask by name.',
     todo: 'Press Enter to see a skill and which tools can use it.',
     hint: 'mamemop fix --kind missing-link',
   }),
-  'list:hooks': d => ({
-    means: `These programs run by themselves while you use ${d.tool}.`,
-    matters: 'They run with your permissions. That is fine if you know who added them.',
-    todo: 'Press Enter to see each hook and who added it.',
+  entry: d => ({
+    means: `${d.name} is listed in ${d.file || 'a settings file'} for ${d.tool}.`,
+    matters: 'It can add features to your chats. Being listed does not confirm that it is in use.',
+    todo: 'Press Enter to open the file that lists it. Private values are hidden there.',
   }),
+  ...Object.fromEntries(Object.keys(CAPABILITY).filter(cap => cap !== 'memory').map(cap => ['cap:' + cap, d => explainCap(cap, d)])),
 }
 export const explain = (kind, d = {}) => (EXPLAIN[kind] || EXPLAIN.file)(d)

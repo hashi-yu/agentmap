@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
+import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -340,6 +341,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     brokenLinks,
     secretKeys,
     configFiles,
+    overview: readOverview({ home: HOME, root: project.root, tilde, read, json }), // per tool: its key settings, and what it can be given
   }
   const saved = loadWarmCache('codex-native')
   if (Array.isArray(saved?.value.skills)) applyCodex(state, saved.value.skills.filter(safeCodexSkill), saved.value.checkedAt || saved.at)
