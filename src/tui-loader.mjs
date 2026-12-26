@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
+import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
@@ -120,7 +120,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const codexTomlText = read(codexConfigFile)?.text || ''
   const codexSections = parseTomlSections(codexTomlText)
   const lock = (readJson(home('.agents/.skill-lock.json')) || {}).skills || {}
-  const usageCache = loadWarmCache('usage')?.value
+  const usageCache = loadWarmCache(usageCacheName(HOME))?.value
   const askCache = loadWarmCache('ask')?.value || {}
   const used = new Map() // the same skill can be recorded as "name" and "package:name"
   for (const [full, u] of entriesOf(skillUsage)) {
@@ -360,6 +360,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     worktrees: [],
     deadProjects,
     codexProjectCount: codexProjectPaths.length,
+    codexConfigFile: tilde(codexConfigFile),
     brokenLinks,
     secretKeys,
     configFiles,

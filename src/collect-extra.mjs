@@ -172,10 +172,12 @@ export function collectHere({ cwd = process.cwd() } = {}) {
   const instructions = []
   for (const item of candidates) {
     if (!isFile(item.file)) continue
+    if (isBlockedCredentialFile(item.file)) continue
     const linkStat = lstatSafe(item.file)
     const isLink = !!linkStat && linkStat.isSymbolicLink()
     let realPath = item.file
     try { realPath = fs.realpathSync(item.file) } catch {}
+    if (isBlockedCredentialFile(realPath)) continue
     const buf = fs.readFileSync(item.file)
     const text = buf.toString('utf8')
     const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)

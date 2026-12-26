@@ -143,6 +143,62 @@ test('PI_CODING_AGENT_DIR models.json is blocked outside .pi, including nested p
   }
 })
 
+test('multi-hop symlinks to credential files are blocked at every hop, and cycles terminate safely', () => {
+  const pi = path.join(home, 'pi')
+  const store = path.join(home, 'store.json')
+  const sentinel = secret()
+  fs.mkdirSync(pi, { recursive: true })
+  fs.writeFileSync(store, JSON.stringify({ defaultModel: 'hidden', apiKey: sentinel }))
+  fs.symlinkSync('../store.json', path.join(pi, 'models.json'))
+  fs.symlinkSync('models.json', path.join(pi, 'AGENTS.md'))
+  fs.symlinkSync(pi, path.join(home, 'alias-pi'))
+  const publicFile = path.join(home, 'harmless.txt')
+  fs.writeFileSync(publicFile, 'plain public text\n')
+  const chain = path.join(home, 'chain')
+  fs.mkdirSync(chain, { recursive: true })
+  fs.symlinkSync('../harmless.txt', path.join(chain, '.credentials.json'))
+  fs.symlinkSync('.credentials.json', path.join(chain, 'notes.md'))
+  const projectModels = path.join(home, 'project', 'models.json')
+  fs.mkdirSync(path.dirname(projectModels), { recursive: true })
+  fs.writeFileSync(projectModels, '{"name":"public"}\n')
+  fs.symlinkSync('models.json', path.join(path.dirname(projectModels), 'alias.md'))
+  const loops = path.join(home, 'loops')
+  fs.mkdirSync(loops, { recursive: true })
+  fs.symlinkSync('b.md', path.join(loops, 'a.md'))
+  fs.symlinkSync('a.md', path.join(loops, 'b.md'))
+  fs.symlinkSync('self.md', path.join(loops, 'self.md'))
+  const saved = process.env.PI_CODING_AGENT_DIR
+  try {
+    process.env.PI_CODING_AGENT_DIR = pi
+    for (const target of ['~/pi/AGENTS.md', path.join(pi, 'AGENTS.md'), path.join(home, 'alias-pi', 'AGENTS.md')]) {
+      assert.equal(isBlockedCredentialFile(target), true, target)
+      const r = safeReadPreview(target)
+      assert.equal(r.blocked, true, target)
+      assertClean(r.lines.join('\n'), target)
+    }
+    assert.equal(isBlockedCredentialFile(path.join(chain, 'notes.md')), true)
+    assert.equal(safeReadPreview(path.join(chain, 'notes.md')).blocked, true)
+    assert.equal(isBlockedCredentialFile(path.join(path.dirname(projectModels), 'alias.md')), false)
+    assert.equal(safeReadPreview(path.join(path.dirname(projectModels), 'alias.md')).blocked, false)
+    assert.equal(isBlockedCredentialFile(path.join(loops, 'a.md')), false)
+    assert.equal(isBlockedCredentialFile(path.join(loops, 'self.md')), false)
+    assert.equal(safeReadPreview(path.join(loops, 'a.md')).ok, false)
+    let prev = path.join(home, 'hop-end.txt')
+    fs.writeFileSync(prev, 'end\n')
+    const hopRoot = path.join(home, 'hops')
+    fs.mkdirSync(hopRoot, { recursive: true })
+    for (let i = 45; i >= 0; i--) {
+      const link = path.join(hopRoot, `l${i}.txt`)
+      fs.symlinkSync(prev, link)
+      prev = link
+    }
+    assert.equal(isBlockedCredentialFile(prev), false)
+  } finally {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = saved
+  }
+})
+
 test('a link to a credential file is blocked too', () => {
   preview('.codex/auth.json', `{"token":"${secret()}"}`)
   fs.symlinkSync(path.join(home, '.codex/auth.json'), path.join(home, 'notes.md'))

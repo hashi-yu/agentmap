@@ -76,6 +76,14 @@ function cached(name, hours, compute) {
   fs.writeFileSync(file, JSON.stringify(value))
   return value
 }
+/** Cache name for transcript usage, keyed by the resolved CLAUDE_CONFIG_DIR. The default profile keeps usage.json. */
+export function usageCacheName(homeDir = HOME) {
+  const dir = claudeConfigDir(homeDir)
+  if (dir === path.resolve(homeDir, '.claude')) return 'usage'
+  let real = dir
+  try { real = fs.realpathSync(dir) } catch {}
+  return 'usage-' + crypto.createHash('sha1').update(real).digest('hex').slice(0, 16)
+}
 
 // `name` is also the key used in the ask cache.
 export const AGENTS = [
@@ -320,7 +328,7 @@ function skillIndex(disabledRows) {
 
 // Invocation counts from Claude Code transcripts (the only agent whose transcripts are counted).
 function usage() {
-  return cached('usage', 24, () => {
+  return cached(usageCacheName(HOME), 24, () => {
     progress('counting transcripts (first run takes about a minute)…')
     const hits = run('grep', ['-rhoE', '--include=*.jsonl', '"name":"Skill","input":\\{"skill":"[^"]+"|<command-name>/[A-Za-z0-9:_-]+', path.join(claudeConfigDir(HOME), 'projects')])
     const counts = {}

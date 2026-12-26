@@ -30,28 +30,57 @@ const modelsUnderRoot = (candidate, root) => {
   return file.startsWith(prefix) && file.slice(prefix.length).split('/').pop() === 'models.json'
 }
 const realPathOrNull = p => { try { return fs.realpathSync(p) } catch { return null } }
+const MAX_SYMLINK_HOPS = 40
 export function isBlockedCredentialFile(file) {
   const raw = String(file)
   const name = normalizeForMatch(raw)
-  if (blockedName(name)) return true
-
   // Credential stores under $PI_CODING_AGENT_DIR, even when that folder has no .pi segment.
   const roots = [normalizeForMatch(piAgentDir())]
   const rootReal = realPathOrNull(piAgentDir())
   if (rootReal) roots.push(normalizeForMatch(rootReal))
+  const blockedPath = candidate => {
+    const normalized = normalizeForMatch(candidate)
+    return blockedName(normalized) || roots.some(root => modelsUnderRoot(normalized, root))
+  }
+  if (blockedPath(name)) return true
 
-  const candidates = [name]
   const expanded = raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw
-  try { candidates.push(normalizeForMatch(path.resolve(expanded))) } catch {}
-  for (const candidate of [...candidates]) {
-    const real = realPathOrNull(candidate)
-    if (real) candidates.push(normalizeForMatch(real))
+  let abs = null
+  try { abs = path.resolve(expanded) } catch {}
+  if (!abs) return false
+  if (blockedPath(abs)) return true
+
+  // Follow every symlink hop, including directory links, and check each intermediate path.
+  let current = abs, hops = 0
+  const visited = new Set()
+  while (current) {
+    if (blockedPath(current)) return true
+    if (visited.has(current)) return false
+    visited.add(current)
+    const parsed = path.parse(current)
+    if (!parsed.root) break
+    const parts = current.slice(parsed.root.length).split(path.sep).filter(Boolean)
+    let prefix = parsed.root, next = null
+    for (let i = 0; i < parts.length; i++) {
+      prefix = path.join(prefix, parts[i])
+      if (blockedPath(prefix)) return true
+      let stat = null
+      try { stat = fs.lstatSync(prefix) } catch { continue }
+      if (!stat.isSymbolicLink()) continue
+      if (hops++ >= MAX_SYMLINK_HOPS) return false
+      let target = null
+      try { target = fs.readlinkSync(prefix) } catch { continue }
+      const targetAbs = path.resolve(path.dirname(prefix), target)
+      const rest = parts.slice(i + 1)
+      next = rest.length ? path.join(targetAbs, ...rest) : targetAbs
+      if (blockedPath(targetAbs) || blockedPath(next)) return true
+      break
+    }
+    if (next === null) break
+    current = next
   }
-  for (const candidate of new Set(candidates)) {
-    if (blockedName(candidate)) return true
-    for (const root of roots) if (modelsUnderRoot(candidate, root)) return true
-  }
-  return false
+  const real = realPathOrNull(abs)
+  return !!real && blockedPath(real)
 }
 
 // Escape sequences and control characters (all but tab and newline) could corrupt or drive the terminal;

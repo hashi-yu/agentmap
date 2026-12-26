@@ -225,6 +225,8 @@ test('CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR redirect collectors 
   assert.ok(p1.skills.some(s => s.name === 'alt-cx' && s.linked.codex === true))
   assert.ok(p1.skills.some(s => s.name === 'alt-pi-skill' && s.linked.pi === true))
   assert.ok(!p1.skills.some(s => s.name.startsWith('old-')))
+  assert.equal(p1.codexConfigFile, '~/alt-codex/config.toml')
+  assert.deepEqual(p1.deadProjects, ['/no/such/alt-project'])
   const setting = (tool, id) => p1.overview[tool].settings.global.rows.find(r => r.id === id)
   assert.equal(setting('claude-code', 'model').value, 'opus-alt')
   assert.equal(setting('codex', 'model').value, 'gpt-alt')
@@ -276,4 +278,52 @@ test('blank config root overrides fall back to home paths across collectors and 
   assert.equal(p1.overview['claude-code'].settings.global.rows.find(r => r.id === 'model').value, 'home-claude')
   assert.equal(p1.overview.codex.settings.global.rows.find(r => r.id === 'model').value, 'home-codex')
   assert.equal(p1.overview.pi.settings.global.rows.find(r => r.id === 'provider').value, 'home')
+})
+
+test('usage cache is keyed by resolved CLAUDE_CONFIG_DIR', t => {
+  const fx = configFixture(t, 'usage-cache')
+  const writeTranscript = (dir, skill) => {
+    const line = JSON.stringify({ name: 'Skill', input: { skill } })
+    fx.write(`${dir}/projects/session.jsonl`, `${line}\n${line}\n${skill === 'beta' ? line + '\n' : ''}`)
+  }
+  writeTranscript('profiles/a', 'alpha')
+  writeTranscript('profiles/b', 'beta')
+  const use = dir => {
+    const script = `const { collectAll } = await import(${JSON.stringify(COLLECT)}); console.log(JSON.stringify(collectAll().usage))`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: fx.repo, env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1', CLAUDE_CONFIG_DIR: dir }, encoding: 'utf8', timeout: 20000,
+    })
+    assert.equal(r.error, undefined, String(r.error))
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  assert.deepEqual(use('~/profiles/a'), { alpha: 2 })
+  assert.deepEqual(use('~/profiles/b'), { beta: 3 })
+  assert.deepEqual(use('~/profiles/a'), { alpha: 2 })
+  assert.deepEqual(use('~/profiles/b'), { beta: 3 })
+})
+
+test('collectHere skips blocked credential files without reading them', t => {
+  const fx = configFixture(t, 'blocked-here')
+  const sentinel = 'COLLECTHERE_BLOCKED_SENTINEL'
+  fx.write('alt-claude/.credentials.json', JSON.stringify({ apiKey: sentinel }), 0o000)
+  fs.mkdirSync(path.join(fx.home, 'alt-claude'), { recursive: true })
+  fs.symlinkSync('.credentials.json', path.join(fx.home, 'alt-claude/CLAUDE.md'))
+  fx.write('store.json', JSON.stringify({ apiKey: sentinel }))
+  fx.write('alt-pi/placeholder', '')
+  fs.symlinkSync('../store.json', path.join(fx.home, 'alt-pi/models.json'))
+  fs.symlinkSync('models.json', path.join(fx.home, 'alt-pi/AGENTS.md'))
+  fx.write('projects/app/CLAUDE.md', 'Project instructions\n')
+  const script = `const { collectHere } = await import(${JSON.stringify(MODULE)}); console.log(JSON.stringify(collectHere({ cwd: process.cwd() })))`
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fx.repo,
+    env: { HOME: fx.home, TMPDIR: fx.tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1', CLAUDE_CONFIG_DIR: '~/alt-claude', PI_CODING_AGENT_DIR: '~/alt-pi' },
+    encoding: 'utf8', timeout: 20000,
+  })
+  assert.equal(r.error, undefined, String(r.error))
+  assert.equal(r.status, 0, r.stderr)
+  const here = JSON.parse(r.stdout)
+  assert.ok(here.instructions.some(i => i.path === '~/projects/app/CLAUDE.md'))
+  assert.ok(!here.instructions.some(i => i.path === '~/alt-claude/CLAUDE.md' || i.path === '~/alt-pi/AGENTS.md'))
+  assert.ok(!r.stdout.includes(sentinel))
 })

@@ -241,7 +241,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     if (atRisk && !s.loading.worktrees) add('changes', 'changes', { n: atRisk, here }, 'cat:worktrees', here ? [[T.FACT.folder, s.project.path]] : [[T.FACT.count, T.VALUE.ofTotal(atRisk, projects(s.worktrees))]])
     if (s.missingClaudeSkills.length) add('claudeMissing', 'claude-missing', { n: s.missingClaudeSkills.length }, 'list:claude-code/missing', [[T.FACT.skills, s.missingClaudeSkills.map(k => k.name).join(', ')]])
     for (const a of s.apps) if (a.wrote.length && ['missing', 'checking'].includes(a.state)) add('hook', 'hook:' + a.app, { app: a.app, n: a.wrote.length, plugins: a.plugins, unused: a.wrote.every(h => h.unused) }, 'app:' + a.app, [[T.FACT.status, T.APP_STATE[a.state]], [T.FACT.file, a.wrote[0].file]])
-    if (s.deadProjects.length) add('folders', 'folders', { n: s.deadProjects.length, total: s.codexProjectCount }, 'list:codex/folders', [[T.FACT.file, '~/.codex/config.toml'], [T.FACT.count, T.VALUE.ofTotal(s.deadProjects.length, s.codexProjectCount)]])
+    if (s.deadProjects.length) add('folders', 'folders', { n: s.deadProjects.length, total: s.codexProjectCount }, 'list:codex/folders', [[T.FACT.file, s.codexConfigFile], [T.FACT.count, T.VALUE.ofTotal(s.deadProjects.length, s.codexProjectCount)]])
     const off = count(s.plugins, p => p.enabled === false)
     if (off) add('plugins', 'plugins', { n: off }, 'cat:plugins', [[T.FACT.count, T.VALUE.ofTotal(off, s.plugins.length)]])
     for (const l of s.brokenLinks) add('shortcut', 'shortcut:' + l.path, { name: l.name }, 'file:' + l.path, [[T.FACT.file, l.path], [T.FACT.connects, l.target]])
@@ -627,7 +627,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
           explain: () => T.explain('worktree', { isMain: w.isMain, changed: w.changedFiles, commits: w.commits, other: w.otherCommits, hasRemote: w.hasRemote, unknown: unchecked(w) }),
           rows: () => s.worktrees.filter(x => x.repoPath === w.repoPath && x.path !== w.path).map(x => row('wt:' + x.path, worktreeLabel(x), x.isMain ? T.REL.mainFolder : '')) }
       }
-      case 'folder': return { kind, title: key, status: ['leftover', T.TAG.missingFolder], users: ['codex'], facts: [], path: '~/.codex/config.toml', tools: [['codex', T.REL.remembersIt]], go: 'file:~/.codex/config.toml', rows: () => [], explain: () => T.explain('folder', { fix: !!fixFor(id) }) }
+      case 'folder': return { kind, title: key, status: ['leftover', T.TAG.missingFolder], users: ['codex'], facts: [], path: s.codexConfigFile, tools: [['codex', T.REL.remembersIt]], go: `file:${s.codexConfigFile}`, rows: () => [], explain: () => T.explain('folder', { fix: !!fixFor(id) }) }
       case 'file': {
         const f = parseFile(key), skill = f.path.endsWith('/SKILL.md'), atStart = memoryFact('instruction', f.path)
         const m = measuredItem('instruction', f.path), dot = m && (m.confirmed ? 'on' : 'linked')
@@ -761,7 +761,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     }
     if (!c.actions.length) { say(P.nothing, BOLD); say(P.nothingWhy); return out }
     const kind = c.fix.kind, words = T.CHANGE[kind], names = c.actions.map(nameOf), left = c.fix.total - names.length
-    const file = { 'dead-project': '~/.codex/config.toml', 'disabled-plugin': '~/.claude/settings.json' }[kind]
+    const file = { 'dead-project': state.codexConfigFile, 'disabled-plugin': '~/.claude/settings.json' }[kind]
     const tools = { 'missing-link': ['claude-code'], 'disabled-plugin': ['claude-code'], 'broken-symlink': [...new Set(names.flatMap(toolsReading))] }[kind] || ['codex']
     say(words.title(names.length), BOLD); say(words.effect)
     facts([[words.items, names], ...(file ? [[P.file, [file]]] : []), [P.tools, [tools.map(agentName).join(', ')]], [P.savedTo, ['~/.mamemop-backups']]])
