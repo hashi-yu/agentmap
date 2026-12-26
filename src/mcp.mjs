@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isBlockedCredentialFile, redactInline, REDACTED } from './redact.mjs'
+import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 // ---- minimal TOML readers (no dependencies; key names only where values are sensitive) ----
 const TOML_TOKEN = /#[^\n]*|"""[^"\\]*(?:(?:\\[\s\S]?|"(?!""))[^"\\]*)*(?:"{3,5}|$)|'''[\s\S]*?(?:'{3,5}|$)|"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|[[\]{}\n]/g
@@ -301,6 +302,13 @@ const PROJECT = [
   { agent: 'pi', format: 'mcpServers', file: '.pi/mcp.json' },
 ]
 const LAYERED = new Set(['codex', 'opencode', 'pi']) // here a project entry can change a global server without repeating it
+// Global files named in the default home layout, resolved through each tool's config root override.
+const homeFile = (home, rel) => {
+  if (rel === '.claude' || rel.startsWith('.claude/')) return rel === '.claude' ? claudeConfigDir(home) : path.join(claudeConfigDir(home), rel.slice('.claude/'.length))
+  if (rel === '.codex' || rel.startsWith('.codex/')) return rel === '.codex' ? codexHome(home) : path.join(codexHome(home), rel.slice('.codex/'.length))
+  if (rel === '.pi/agent' || rel.startsWith('.pi/agent/')) return rel === '.pi/agent' ? piAgentDir(home) : path.join(piAgentDir(home), rel.slice('.pi/agent/'.length))
+  return path.join(home, rel)
+}
 
 /**
  * Every configured server: { rows, malformed: [file] }. All paths are absolute.
@@ -326,7 +334,7 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
     }
   }
   const open = (source, scope) => {
-    const file = path.join(scope === 'global' ? home : root, source.file)
+    const file = scope === 'global' ? homeFile(home, source.file) : path.join(root, source.file)
     const found = source.format === 'codex' ? read(file) : json(file, source)
     // Started in the home folder, a project file can be the same file as a global one: then it is global.
     if (!found || (scope === 'project' && globalFiles.has(found.real))) return null
@@ -337,14 +345,14 @@ export function readMcp({ home, root, isHere = dir => realOf(dir) === realOf(roo
   }
 
   for (const source of GLOBAL) {
-    if (source.unless && fs.existsSync(path.join(home, source.unless))) continue
+    if (source.unless && fs.existsSync(homeFile(home, source.unless))) continue
     const { file, doc, plain, ok } = open(source, 'global') || {}
     if (!ok) continue
     for (const [key, defs] of FORMATS[source.format](doc)) add(source, 'global', file, plain ? key : null, defs)
     if (source.file !== '.claude.json' || !isObject(doc.projects)) continue
     for (const project of Object.keys(doc.projects).sort()) add(source, 'project', file, null, doc.projects[project]?.mcpServers, { project })
   }
-  globalFiles.add(realOf(path.join(home, '.claude/settings.local.json'))) // global too, though no servers are read from it
+  globalFiles.add(realOf(homeFile(home, '.claude/settings.local.json'))) // global too, though no servers are read from it
 
   const opened = PROJECT.map(source => [source, open(source, 'project')]).filter(([, found]) => found?.ok)
   const off = opened.filter(([source]) => source.file.startsWith('.claude/')).flatMap(([, { doc }]) => Array.isArray(doc.disabledMcpjsonServers) ? doc.disabledMcpjsonServers : [])

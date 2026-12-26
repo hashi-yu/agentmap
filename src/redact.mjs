@@ -5,6 +5,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { piAgentDir } from './config-roots.mjs'
 
 export const REDACTED = '<REDACTED>'
 const MAX_READ_BYTES = 256 * 1024
@@ -13,10 +14,44 @@ const MAX_FOCUS_BYTES = 8 * 1024 * 1024 // one part of a JSON file can only be c
 // ---- layer 1: files that are never opened ----
 const BLOCKED_FILE = /(?:^|\/)(?:\.?credentials(?:\.[^/]+)?|auth\.(?:json|lock|toml|ya?ml)(?:\.[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.envrc|\.env(?:\.[^/]+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]*\.(?:pem|key|p8|p12|pfx|enc|jks|keystore|gpg|asc)|secrets?\.[^/]+)$|\/\.(?:ssh|gnupg)\//i
 const MCP_CREDENTIALS = /(?:^|\/)(?:mcp-auth|mcp_oauth_tokens)\.json$/i
+const normalizeForMatch = input => {
+  let text = String(input).replaceAll('\\', '/')
+  if (text === '~') text = os.homedir()
+  else if (text.startsWith('~/')) text = path.join(os.homedir(), text.slice(2))
+  const normalized = path.posix.normalize(text)
+  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized
+}
+const blockedName = name => BLOCKED_FILE.test(name) || MCP_CREDENTIALS.test(name) ||
+  (/\/models\.json$/i.test(name) && /(?:^|\/)\.pi\//i.test(name))
+const modelsUnderRoot = (candidate, root) => {
+  const file = candidate.toLowerCase(), base = root.toLowerCase()
+  if (!file.endsWith('/models.json')) return false
+  const prefix = base === '/' ? '/' : base + '/'
+  return file.startsWith(prefix) && file.slice(prefix.length).split('/').pop() === 'models.json'
+}
+const realPathOrNull = p => { try { return fs.realpathSync(p) } catch { return null } }
 export function isBlockedCredentialFile(file) {
-  const name = String(file).replaceAll('\\', '/')
-  return BLOCKED_FILE.test(name) || MCP_CREDENTIALS.test(name) ||
-    (/\/models\.json$/i.test(name) && /(?:^|\/)\.pi\//i.test(name))
+  const raw = String(file)
+  const name = normalizeForMatch(raw)
+  if (blockedName(name)) return true
+
+  // Credential stores under $PI_CODING_AGENT_DIR, even when that folder has no .pi segment.
+  const roots = [normalizeForMatch(piAgentDir())]
+  const rootReal = realPathOrNull(piAgentDir())
+  if (rootReal) roots.push(normalizeForMatch(rootReal))
+
+  const candidates = [name]
+  const expanded = raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw
+  try { candidates.push(normalizeForMatch(path.resolve(expanded))) } catch {}
+  for (const candidate of [...candidates]) {
+    const real = realPathOrNull(candidate)
+    if (real) candidates.push(normalizeForMatch(real))
+  }
+  for (const candidate of new Set(candidates)) {
+    if (blockedName(candidate)) return true
+    for (const root of roots) if (modelsUnderRoot(candidate, root)) return true
+  }
+  return false
 }
 
 // Escape sequences and control characters (all but tab and newline) could corrupt or drive the terminal;
