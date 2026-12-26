@@ -1103,7 +1103,7 @@ test('planImpact sees a private value as soon as it is written', () => {
   } finally { h.end() }
 })
 
-for (const variant of ['script', 'extra file', 'empty directory', 'link target', 'entry kind', 'cyclic link', 'FIFO']) {
+for (const variant of ['script', 'extra file', 'empty directory', 'link target', 'entry kind', 'cyclic link', 'FIFO', 'executable bits', 'broken SKILL.md']) {
   test(`duplicate-skill blocks unsafe bundles with ${variant} in preview and apply`, () => {
     const h = changeHome('bundle')
     try {
@@ -1111,10 +1111,16 @@ for (const variant of ['script', 'extra file', 'empty directory', 'link target',
       for (const [i, root] of roots.entries()) {
         h.put(`${root}/SKILL.md`, 'Body.\n')
         h.put(`${root}/scripts/check.sh`, i && variant === 'script' ? 'echo B' : 'echo A')
+        if (i && variant === 'executable bits') fs.chmodSync(h.at(root, 'scripts/check.sh'), 0o755)
+        if (variant === 'broken SKILL.md') {
+          fs.unlinkSync(h.at(root, 'SKILL.md'))
+          fs.symlinkSync('missing', h.at(root, 'SKILL.md'))
+        }
         if (i && variant === 'extra file') h.put(`${root}/.extra`, 'extra')
         if (!i && variant === 'empty directory') fs.mkdirSync(h.at(root, 'empty'))
         if (variant === 'FIFO') assert.equal(spawnSync('mkfifo', [h.at(root, 'pipe')]).status, 0)
         if (variant === 'cyclic link') fs.symlinkSync('loop', h.at(root, 'loop'))
+        if (variant === 'broken SKILL.md') continue
         if (i && variant === 'entry kind') h.put(`${root}/ref`, 'SKILL.md')
         else fs.symlinkSync(i && variant === 'link target' ? './SKILL.md' : 'SKILL.md', h.at(root, 'ref'))
       }
@@ -1122,7 +1128,7 @@ for (const variant of ['script', 'extra file', 'empty directory', 'link target',
         assert.ok(fs.lstatSync(h.at(root)).isDirectory())
         return fs.readdirSync(h.at(root), { recursive: true }).sort().map(rel => {
           const p = h.at(root, rel), st = fs.lstatSync(p)
-          return [rel, st.ino, st.isSymbolicLink() ? fs.readlinkSync(p) : st.isFile() ? fs.readFileSync(p) : null]
+          return [rel, st.ino, st.mode, st.isSymbolicLink() ? fs.readlinkSync(p) : st.isFile() ? fs.readFileSync(p) : null]
         })
       })
       const before = snapshot()
@@ -1132,6 +1138,31 @@ for (const variant of ['script', 'extra file', 'empty directory', 'link target',
         assert.match(run.results[0].blocked, /manual/i)
         assert.equal(run.backupDir, null)
         assert.deepEqual(snapshot(), before)
+      }
+    } finally { h.end() }
+  })
+}
+
+for (const entry of ['SKILL.md', 'ref']) {
+  test(`duplicate-skill blocks identical relative ${entry} links resolving outside each copy`, () => {
+    const h = changeHome('outside')
+    try {
+      const roots = ['.agents/skills/demo', '.pi/agent/skills/demo']
+      for (const [i, root] of roots.entries()) {
+        h.put(`${root}/SKILL.md`, 'Body.\n')
+        h.put(`${root}/../../other`, i ? 'B' : 'A')
+        if (entry === 'SKILL.md') fs.unlinkSync(h.at(root, entry))
+        fs.symlinkSync('../../other', h.at(root, entry))
+      }
+      for (const apply of [false, true]) {
+        const run = M.executePlan(h.fix('duplicate-skill'), { homeDir: h.homeDir, apply })
+        assert.equal(run.results[0].status, apply ? 'skipped-blocked' : 'blocked')
+        assert.equal(run.backupDir, null)
+        for (const [i, root] of roots.entries()) {
+          assert.ok(fs.lstatSync(h.at(root)).isDirectory())
+          assert.equal(fs.readlinkSync(h.at(root, entry)), '../../other')
+          assert.equal(h.read(`${root}/${entry}`), i ? 'B' : 'A')
+        }
       }
     } finally { h.end() }
   })
@@ -1165,6 +1196,7 @@ test('duplicate-skill restores an identical bundle with read-only parts', () => 
       h.put(`${root}/skills/twin/scripts/check.sh`, 'echo check', 0o755)
       fs.mkdirSync(h.at(root, 'skills/twin/ref/nested'))
       fs.symlinkSync('../SKILL.md', h.at(root, 'skills/twin/ref/link'))
+      fs.symlinkSync('./a.md', h.at(root, 'skills/twin/ref/local'))
     }
     fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o555)
     const [row] = h.fix('duplicate-skill').filter(r => r.target.includes('.codex'))
@@ -1179,6 +1211,7 @@ test('duplicate-skill restores an identical bundle with read-only parts', () => 
     assert.ok(fs.statSync(h.at('.codex/skills/twin/ref/nested')).isDirectory())
     assert.equal(h.read('.codex/skills/twin/scripts/check.sh'), 'echo check')
     assert.equal(fs.readlinkSync(h.at('.codex/skills/twin/ref/link')), '../SKILL.md')
+    assert.equal(fs.readlinkSync(h.at('.codex/skills/twin/ref/local')), './a.md')
     assert.deepEqual([modeOf(h.at('.codex/skills/twin/ref')), modeOf(h.at('.codex/skills/twin/ref/a.md')), h.read('.codex/skills/twin/ref/a.md')], [0o555, 0o440, 'a\n'])
     fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o755)
   } finally { h.end() }
