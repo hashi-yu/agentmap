@@ -14,7 +14,8 @@ import argparse, atexit, codecs, datetime, fcntl, glob, hashlib, json, os, pty, 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(REPO, 'mamemop.mjs')
 HOME = os.path.expanduser('~')
-SIZES = [(80, 24), (160, 45)]
+SIZES = [(110, 30), (160, 45)]
+MIN_SIZE = (110, 24)  # below this there is only a notice that asks for more room
 UP, DOWN, RIGHT, LEFT, ENTER, ESC, SPACE, BKSP, TAB, PGUP, PGDN = b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D', b'\r', b'\x1b', b' ', b'\x7f', b'\t', b'\x1b[5~', b'\x1b[6~'
 HEADINGS = ['What this means', 'Why it matters', 'What you can do']
 JP = re.compile(r'[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]')
@@ -54,6 +55,7 @@ def codex_calls():
 
 
 # ───────────────────────── terminal simulator (its width rules come from unicodedata, not from the app) ─────────────────────────
+BEAN_W, BEAN_H = 18, 8  # the only place where anything but the terminal's own background may show
 PROFILES = {'modern-amb1': (1, True), 'modern-amb2': (2, True), 'legacy-amb1': (1, False)}  # (ambiguous width, joins emoji sequences)
 
 
@@ -236,10 +238,10 @@ def real_secrets():
 
 
 # ───────────────────────── session ─────────────────────────
-LOOKS = {  # what each theme draws: corners, joints, wall, rules (one cell wide, unknown or two), cursor, and the marks on / linked / off
-    'bean': ('╭╮╰╯', '├┤', '│', '─╌', '>', '●◇○'), 'retro': ('╔╗╚╝', '╠╣', '║', '═=', '►', '★☆○'),
-    'pastel': ('╭╮╰╯', '├┤', '╎', '╌╌', '›', '✿◇○'), 'toy': ('┏┓┗┛', '┣┫', '┃', '━╍', '▸', '■◇□')}
-ASCII_LOOKS = {t: ('++++', '++', ':' if t == 'pastel' else '|', '==' if t == 'retro' else '--', '>', '*~o') for t in LOOKS}
+LOOKS = {  # what each theme draws: corners, wall, rules (one cell wide, unknown or two), cursor, and the marks on / linked / off
+    'bean': ('╭╮╰╯', '│', '─╌', '>', '●◇○'), 'retro': ('╔╗╚╝', '║', '═=', '►', '★☆○'),
+    'pastel': ('╭╮╰╯', '╎', '╌╌', '›', '✿◇○'), 'toy': ('┏┓┗┛', '┃', '━╍', '▸', '■◇□')}
+ASCII_LOOKS = {t: ('++++', ':' if t == 'pastel' else '|', '==' if t == 'retro' else '--', '>', '*~o') for t in LOOKS}
 SANDBOX = f'(version 1)(allow default)(deny file-write* (subpath "{HOME}"))'
 
 
@@ -358,19 +360,19 @@ class App:
         return (ASCII_LOOKS if self.ascii else LOOKS)[self.st['theme']]
 
     def dots(self):
-        on, linked, off = self.look[5]
+        on, linked, off = self.look[4]
         return '[-^.!%s]' % (on + linked + off) if self.ascii else '[▲△·!%s]' % (on + linked + off)
 
     def cells(self, r):
         """One row as the user reads it: without the walls of the frames, except the one between list and pane. The cursor of any theme reads ">"."""
         row = [' ' if c is None else c[0] for c in self.P.g[r]]
         for box in self.st['lists']:
-            if box['y'] <= r < box['y'] + box['h'] and row[box['x']] == self.look[4]:
+            if box['y'] <= r < box['y'] + box['h'] and row[box['x']] == self.look[3]:
                 row[box['x']:box['x'] + self.P.g[r][box['x']][1]] = '>' + ' ' * (self.P.g[r][box['x']][1] - 1)
         for f in self.st['frames']:
-            if f['y'] < r < f['y'] + f['h'] - 1 and not (self.st['split'] and r == self.st['listEnd']):
+            if f['y'] < r < f['y'] + f['h'] - 1:
                 for c in self.walls(f):
-                    if c != self.st['div'] and row[c] == self.look[2]:
+                    if c != self.st['div'] and row[c] == self.look[1]:
                         row[c:c + self.P.g[r][c][1]] = ' ' * self.P.g[r][c][1]
         return row
 
@@ -421,57 +423,70 @@ class App:
 
     def check_frame(self):
         """Rules that hold on every settled screen, not only on chosen ones."""
+        if self.st['small'] != (self.st['cols'] < MIN_SIZE[0] or self.st['rows'] < MIN_SIZE[1]):
+            self.flag('notice', f'small is {self.st["small"]} at {self.st["cols"]}x{self.st["rows"]}')
+        if self.st['small']:
+            return self.check_notice()
         st, text, d = self.st, self.text(), self.st['div']
         foot = self.P.row_text(st['rows'] - 1)
-        narrow, listing = st['mode'] == 'narrow', st['frame'] == st['page'] and st['items'] > 0
+        listing = st['frame'] == st['page'] and st['items'] > 0
         self.screens[text] = (st['page'], st['sel'] or '')
-        corners, joints, wall, rules, *_ = self.look
-        if not st['frames'] or st['frames'][0]['x'] or max(f['x'] + f['w'] for f in st['frames']) != st['cols'] or len(st['frames']) != (1 if narrow else 2) + st['stacked']:
+        corners, wall, *_ = self.look
+        if not st['frames'] or st['frames'][0]['x'] or max(f['x'] + f['w'] for f in st['frames']) != st['cols'] or len(st['frames']) != 2 + st['stacked']:
             self.flag('frames', st['frames'])
         for sc in self.scr.values():
             at = lambda r, c: '' if sc.g[r][c] is None else sc.g[r][c][0]
             for f in st['frames']:
                 a, b = self.walls(f)
                 for r in range(f['y'], f['y'] + f['h']):
-                    want = corners[:2] if r == f['y'] else corners[2:] if r == f['y'] + f['h'] - 1 else joints if st['split'] and r == st['listEnd'] else wall * 2
+                    want = corners[:2] if r == f['y'] else corners[2:] if r == f['y'] + f['h'] - 1 else wall * 2
                     after = [c for c in range(b + sc.amb, min(f['x'] + f['w'] + 1, st['cols'])) if at(r, c).strip()]
                     if at(r, a) + at(r, b) != want or after:
                         self.flag('frames', sc.row_text(r))
-        BEAN_W, BEAN_H = 18, 8  # the only place where anything but the terminal's own background may show
         for sc in self.scr.values():
             stray = [(r, c) for r, cells in enumerate(sc.g) for c, x in enumerate(cells) if x and x[3] and not (st['stacked'] and 2 <= c < 2 + BEAN_W and st['bodyTop'] <= r < st['bodyTop'] + BEAN_H)]
             if stray:
                 self.flag('background only behind the bean', stray[:5])
-        if st['cols'] >= 60:
-            if st['page'] == 'top' and not st['typing'] and ('Tab all Mac' if st['scope'] == 'repo' else 'Tab this ') not in foot:
-                self.flag('footer', 'no Tab hint on the top screen: ' + foot)
-            if foot.count('Esc') > 1:
-                self.flag('footer', 'Esc twice: ' + foot)
-            if re.search(r'pg ?up|page', foot, re.I):
-                self.flag('footer', 'names a silent key: ' + foot)
-            if narrow and listing and not st['typing'] and 'Enter open' not in foot:
-                self.flag('footer', 'no "Enter open": ' + foot)
-            if st['explain'] and 'Space or Esc close' not in foot:
-                self.flag('footer', 'no close key: ' + foot)
-            if st['filter'] and listing and not st['explain'] and not st['typing'] and 'Esc clear search' not in foot:
-                self.flag('footer', 'no "Esc clear search": ' + foot)
-        if st['cols'] >= 80 and st['view'] and st['items'] and st['page'] == st['frame'] != 'top' and not st['explain'] and not st['typing'] and 'v next view' not in foot:
+        if st['page'] == 'top' and not st['typing'] and ('Tab all Mac' if st['scope'] == 'repo' else 'Tab this ') not in foot:
+            self.flag('footer', 'no Tab hint on the top screen: ' + foot)
+        if foot.count('Esc') > 1:
+            self.flag('footer', 'Esc twice: ' + foot)
+        if re.search(r'pg ?up|page', foot, re.I):
+            self.flag('footer', 'names a silent key: ' + foot)
+        if st['explain'] and 'Space or Esc close' not in foot:
+            self.flag('footer', 'no close key: ' + foot)
+        if st['filter'] and listing and not st['explain'] and not st['typing'] and 'Esc clear search' not in foot:
+            self.flag('footer', 'no "Esc clear search": ' + foot)
+        if st['view'] and st['items'] and st['page'] == st['frame'] != 'top' and not st['explain'] and not st['typing'] and 'v next view' not in foot:
             self.flag('footer', 'no "v next view": ' + foot)
-        if st['split'] and (st['listEnd'] - st['bodyTop'] > 5 or not re.fullmatch('%s[%s]+%s' % (re.escape(joints[0]), re.escape(rules), re.escape(joints[1])), self.P.row_text(st['listEnd'])) or not any(l.startswith('  > ') for l in self.list_rows())):
-            self.flag('list above, view below', text)
         left = list(self.list_rows())
         last = left[-1] if left else ''
         heading = re.match(r'  [^ >]', last) and st['page'] == st['frame']
         if heading and (st['frame'].split(':')[0] in ('top', 'cat', 'list') and st['sel'] or last.strip() == 'Related'):
             self.flag('heading alone on the last row', last)
-        if narrow and st['explain'] and st['sel'] and listing:
-            block = [i for i, l in enumerate(left) if l.startswith('      ')]
-            after = left[block[-1] + 1:] if block else []
-            if len(after) > 1 and (after[0].strip() or not after[1].strip() and any(l.strip() for l in after)):
-                self.flag('one blank row after Explain', after[:3])
+
+    def check_notice(self):
+        """In a window that is too small there is the notice, whole, and nothing else."""
+        st, text = self.st, self.P.text()
+        cols, rows = st['cols'], st['rows']
+        self.screens[text] = ('notice', '')
+        said = [l.strip() for l in text.split('\n') if l.strip()]
+        if cols < 42 or rows < 11:
+            short = f'Needs 110 x 24, now {cols} x {rows}'
+            good = len(said) == 2 and (said[0] == short if len(short) <= cols else said[0][-1] == '…' and short.startswith(said[0][:-1])) and said[1] == 'q quit'
+        else:
+            head = 'taller' if cols >= MIN_SIZE[0] else 'wider' if rows >= MIN_SIZE[1] else 'bigger'
+            want = ['mamemop', f'Please make this window {head}.', rf'Now +{cols} x {rows}', 'Needed +110 x 24 or more', 'It opens by itself as soon as it fits.', 'No room[?] Run this for a short summary:', 'mamemop status', 'q quit']
+            good = [next((i for i, w in enumerate(want) if re.search(rf'(?:^|  |\\ ){w}$', l)), None) for l in said]
+            good = [i for i in good if i is not None] == list(range(len(want))) and self.P.row_text(rows - 1) == '  q quit'
+        if not good or st['frames'] or re.search('tidy|check|Found|worth|spot|[0-9] (?:keys?|tools?)', text):
+            self.flag('notice', text)
+        for sc in self.scr.values():
+            if any(x and x[3] and not 2 <= c < 2 + BEAN_W for cells in sc.g for c, x in enumerate(cells)):
+                self.flag('background only behind the bean', text)
 
     def pane(self):
-        """What the screen says about the selected item, as one line: the right side or the part below the list when there is one."""
+        """What the screen says about the selected item, as one line: the right side when there is one."""
         box = self.st['pane'] or {'x': 2, 'y': self.st['bodyTop'], 'w': self.st['cols'] - 2, 'h': self.st['bodyEnd'] - self.st['bodyTop']}
         return re.sub(r'\s+', ' ', ' '.join(self.region(box)))
 
@@ -514,7 +529,7 @@ class App:
     def verdicts(self, tag):
         """What must be true of the whole session, once it is over."""
         out = {f'{tag}: 0 overflows and 0 split characters in 3 width models ({self.P.frames} frames)': not any(s.overflow + s.split for s in self.scr.values())}
-        for rule in ('frames', 'footer', 'background only behind the bean', 'list above, view below', 'heading alone on the last row', 'one blank row after Explain'):
+        for rule in ('frames', 'footer', 'background only behind the bean', 'heading alone on the last row', 'notice'):
             b = self.bad.get(rule, [])
             out[f'{tag}: rule "{rule}" holds on every screen{"  " + str(b[:3]) if b else ""}'] = not b
         hits = leaked(self.secrets, self.raw, self.states)
@@ -648,7 +663,7 @@ def real_scenario(cols, rows):
                 if c not in ('skills', 'memory') or i % 9 == 0:
                     a.key(SPACE); opened += 1; a.explained() or failed.append(a.st['sel']); a.key(ESC)
                     a.key(ENTER); a.key(LEFT)
-                elif cols == 80:  # every description is laid out at least once on its own page
+                elif cols == SIZES[0][0]:  # every description is laid out at least once on its own page
                     a.key(ENTER); a.key(LEFT)
                 a.key(DOWN)
             a.key(LEFT)
@@ -857,14 +872,100 @@ def real_resize():
         a.goto('wt:' + (WORKTREE_JP[0] if WORKTREE_JP else '')).key(SPACE)
         big, sel = a.text(), a.st['sel']
         a.resize(80, 24)
-        mid = a.st['mode'] == 'narrow' and a.st['sel'] == sel and a.explained()
+        mid = a.st['small'] and a.st['sel'] == sel and a.st['explain'] and 'Please make this window bigger.' not in a.text() and 'Please make this window wider.' in a.text()
         a.resize(160, 45)
-        same = a.text() == big and a.st['mode'] == 'wide' and a.st['sel'] == sel
+        same = a.text() == big and not a.st['small'] and a.st['sel'] == sel
         a.finish()
-        return {'live resize 160x45 -> 80x24 -> 160x45 keeps the item and Explain, and returns to the same screen': mid and same, **a.verdicts('resize')}, a.screens, a.summaries
+        return {'live resize 160x45 -> 80x24 -> 160x45 shows the notice, keeps the item and Explain, and returns to the same screen': mid and same, **a.verdicts('resize')}, a.screens, a.summaries
 
 
-def restore(how, want, command=('tui',), cols=80, rows=24):
+def too_small(cols, rows):
+    """Below 110x24 there is only the notice: it fits, it is calm, and no key but q and Ctrl+C does anything."""
+    tag, out = f'too small {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-small-{cols}-{rows}'))
+    before, utf, bean = fingerprint(home), {'LC_ALL': 'en_US.UTF-8'}, cols >= 64 and rows >= 14
+    first = []
+    looks = [('one cell', {}, 1), ('two cells', {}, 2), ('width unknown', {}, None), ('NO_COLOR', {'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None), *((t, {'MAMEMOP_THEME': t}, 1) for t in LOOKS if t != 'bean')]
+    for name, env, told in looks:
+        t_, letters = name + ': ', name in ('NO_COLOR', 'outside UTF-8')
+        with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), env={**utf, **env}, ambiguous=told) as a:
+            a.ready(); t, was = a.text(), {k: v for k, v in a.st.items() if k != 'f'}; snapshot(a, 'small-' + name.replace(' ', '-'))
+            first.append(a.first_ms)
+            ok(t_ + 'the bean is there only when it fits', len(a.bean()) == (0 if not bean else 3 if letters else BEAN_H), t)
+            for k in (DOWN, ENTER, SPACE, b'f', b'y', ENTER, b'u', b'y', ESC, b't', b'r', TAB, b'/', b'x', b'v', b'?', LEFT, RIGHT, UP, PGDN, PGUP, BKSP):
+                a.key(k)
+                if a.text() != t or {x: v for x, v in a.st.items() if x != 'f'} != was:
+                    ok(f'{t_}{k!r} does nothing', False, a.st); break
+            else:
+                ok(t_ + 'no key does anything', True)
+            stop, want = (b'\x03', 130) if name == 'two cells' else (b'q', 0)
+            code, raw = a.finish(stop), bytes(a.raw)
+            ok(f'{t_}{stop!r} exits {want} and restores the terminal', code == want and termios.tcgetattr(a.s)[3] == a.base[3] and raw.rfind(b'\x1b[?1049l') > raw.rfind(b'\x1b[?1049h') >= 0 and raw.rfind(b'\x1b[?25h') > raw.rfind(b'\x1b[?25l'), code)
+            ok(t_ + 'colour only when allowed', not COLOR_SGR.search(raw) if name == 'NO_COLOR' else COLOR_SGR.search(raw) or cols < 42 or rows < 11)
+            if name == 'outside UTF-8':
+                ok(t_ + 'no line or block characters', not re.search('[\u2500-\u25ff]', raw.decode()))
+            words = [b.pattern for x in a.screens for b in BANNED if b.search(x)]
+            ok(t_ + '0 banned words', not words, words)
+            out.update(a.verdicts(f'{tag}, {name}'))
+    ok(f'first frame: median {statistics.median(first):.0f} ms, slowest {max(first):.0f} ms (median under 500)', statistics.median(first) < 500)
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, {}, {}
+
+
+def too_small_live():
+    """Shrinking and widening a window: everything is where it was, and nothing that was not on screen can be confirmed."""
+    tag, out = 'too small, live', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-small-live'))
+    before, config, big = contents(home), os.path.join(home, '.codex/config.toml'), (160, 45)
+    session = lambda size: App(*size, home=home, tmpdir=tmp, secrets=secrets, cwd=os.path.join(home, 'projects/app'), ambiguous=1)
+    state = lambda a: {k: v for k, v in a.st.items() if k != 'f'}
+    KEPT = ('page', 'frame', 'sel', 'index', 'items', 'filter', 'typing', 'explain', 'view', 'theme', 'scope')
+
+    with session(big) as a:
+        a.ready(); fresh = a.text(); a.finish()
+    with session((80, 24)) as a:
+        a.ready().resize(*big); ok('what was loaded behind the notice is there once it fits', a.text() == fresh, a.text())
+
+        def there_and_back(where, *sizes):
+            t, was = a.text(), state(a)
+            for size in sizes or ((109, 24), (110, 23), (40, 12)):
+                a.resize(*size)
+                kept = a.st['small'] and all(a.st[k] == was[k] for k in KEPT)
+                a.keys(DOWN, b'x', ENTER, b'y', TAB, SPACE, BKSP, ESC, LEFT, b'?', b't', b'v')
+                kept = kept and all(a.st[k] == was[k] for k in KEPT)
+                a.resize(*big)
+                ok(f'{where}: back from {size[0]}x{size[1]} on the same screen', kept and a.text() == t and state(a) == was, (a.st, a.text()))
+        a.goto('cat:hooks'); there_and_back('the first screen', *SMALL_SIZES)
+        a.key(SPACE); there_and_back('Explain'); a.key(SPACE)
+        a.goto('cat:skills').key(ENTER).goto('skill:~/.agents/skills/manual-1'); there_and_back('a list')
+        a.key(b'v'); there_and_back('a view'); a.type('/man').key(ENTER).key(DOWN); there_and_back('a finished search'); a.key(ESC)
+        a.type('/man'); there_and_back('while typing a search'); a.keys(ESC, LEFT)
+        a.goto('cat:files').key(ENTER).goto('file:~/.claude/CLAUDE.md').key(ENTER).keys(PGDN, DOWN)
+        ok('a file is scrolled', 'Line 1 of' not in a.text() and 'Line ' in a.text(), a.text()); there_and_back('a scrolled file'); a.key(b'?'); there_and_back('the keys'); a.keys(ESC, ESC, ESC)
+
+        a.goto('find:folders', UP).key(b'f'); shown = a.text()
+        ok('a fix is about to be confirmed', a.st['page'] == 'change:preview' and a.st['seen'] and 'Press Enter or y to apply' in a.pane(), shown)
+        there_and_back('a fix preview', *SMALL_SIZES)
+        a.resize(80, 24); a.keys(b'y', ENTER)
+        a.winsize(*big); a.keys(b'y', ENTER)  # wide again, but the app has not been told, so it has drawn nothing
+        ok('Enter and y confirm nothing that is not on screen', a.st['small'] and not a.st['seen'] and a.st['page'] == 'change:preview' and contents(home) == before, a.st)
+        a.resize(*big); ok('the preview comes back unconfirmed', a.st['seen'] and a.text() == shown and contents(home) == before, a.st)
+        a.key(b'y'); a.wait(lambda: a.st['ready'], what='the result')
+        ok('and once it is on screen again, y applies it', a.st['page'] == 'change:result' and '/no/such' not in read(config), a.text())
+        there_and_back('a result'); a.key(ESC)
+        a.type('/man'); a.resize(80, 24); ok('q quits from the notice, whatever is below it', a.finish() == 0)
+        out.update(a.verdicts(tag))
+    with session(big) as a:  # a terminal that reports no size at all
+        a.ready().winsize(0, 0); os.kill(a.p.pid, signal.SIGWINCH)
+        a.wait(lambda: a.st['cols'] != big[0], what='a frame without a size')
+        ok('a terminal that does not say how large it is gets 110x24, not the notice', (a.st['cols'], a.st['rows'], a.st['small']) == (*MIN_SIZE, False) and 'Worth a sweep' in a.text(), a.st)
+        ok('and works', a.key(DOWN).st['index'] == 1); a.finish()
+    return out, {}, {}
+
+
+def restore(how, want, command=('tui',), cols=MIN_SIZE[0], rows=MIN_SIZE[1]):
     with App(cols, rows, command=command, env={'MAMEMOP_TUI_SIMULATE_CRASH': '1'} if how == 'crash' else None) as a:
         a.wait()
         raw_mode = not termios.tcgetattr(a.s)[3] & (termios.ECHO | termios.ICANON)
@@ -872,7 +973,7 @@ def restore(how, want, command=('tui',), cols=80, rows=24):
         raw = bytes(a.raw)
         undone = all(raw.rfind(on) > raw.rfind(off) >= 0 for on, off in ((b'\x1b[?1049l', b'\x1b[?1049h'), (b'\x1b[?25h', b'\x1b[?25l'), (b'\x1b[?7h', b'\x1b[?7l')))
         told = how != 'crash' or b'simulated crash' in raw[raw.rfind(b'\x1b[?1049l'):]
-        tag = '' if (cols, rows) == (80, 24) else f' {cols}x{rows}'
+        tag = '' if (cols, rows) == MIN_SIZE else f' {cols}x{rows}'
         return {f'{" ".join(("mamemop", *command))}{tag}: terminal restored after {how} (exit {code})': raw_mode and undone and told and code == want and termios.tcgetattr(a.s)[3] == a.base[3]}, {}, {}
 
 
@@ -1142,7 +1243,7 @@ def list_design(cols, rows):
     for i, n in enumerate(small):
         write(os.path.join(home, f'.agents/skills/{n}/SKILL.md'), f'---\nname: {n}\ndescription: {"x" * (20 - i)}\n---\nBody.\n')
     write(os.path.join(tmp, 'mamemop-cache/codex-native.json'), json.dumps({'checkedAt': int(time.time() * 1000), 'skills': ['auto-one', 'demo', 'manual-0', 'manual-1', *small]}))
-    before, app, wide = fingerprint(home), os.path.join(home, 'projects/app'), cols >= 110
+    before, app = fingerprint(home), os.path.join(home, 'projects/app')
     utf = {'LC_ALL': 'en_US.UTF-8'}
     ASCII = dict(zip('●▲△◇○·!', '*^-~o.!'))
     for name, env, told in (('one cell', utf, 1), ('two cells', utf, 2), ('NO_COLOR', {**utf, 'NO_COLOR': '1'}, 1), ('outside UTF-8', {'LC_ALL': 'C'}, None)):
@@ -1150,7 +1251,7 @@ def list_design(cols, rows):
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
             a.ready(); t = a.text(); snapshot(a, 'design-top-' + name.replace(' ', '-'))
             boxes = a.st['frames']; title = lambda f: a.P.row_text(f['y'])[f['x']:f['x'] + f['w']]
-            ok(t_ + 'the first screen is what is worth a sweep, then the overview' + (' and the selected row' if wide else ''), a.st['stacked'] and ' Worth a sweep ' in title(boxes[0]) and boxes[0]['w'] == cols and ' Overview ' in title(boxes[1]) and boxes[1]['y'] == boxes[0]['y'] + boxes[0]['h'], t)
+            ok(t_ + 'the first screen is what is worth a sweep, then the overview and the selected row', a.st['stacked'] and ' Worth a sweep ' in title(boxes[0]) and boxes[0]['w'] == cols and ' Overview ' in title(boxes[1]) and boxes[1]['y'] == boxes[0]['y'] + boxes[0]['h'], t)
             at = a.bean()
             ok(t_ + 'the bean is inside the first frame', at and all(boxes[0]['y'] < r < boxes[0]['y'] + boxes[0]['h'] - 1 for r in at), t)
             shown = [l for l in a.list_rows() if re.match(r'  [ >] (AI Tools|Chat Memory|Skills|Hooks|Apps|Plugins|MCP Servers|Worktrees|Config Files) ', l)]
@@ -1438,8 +1539,7 @@ def linked_skills(cols, rows):
         for tool, name, want in (('pi', 'pi', shared), ('opencode', 'opencode', sorted({*shared, *claude, 'app-skill'})), ('antigravity', 'Antigravity', shared)):
             a.goto(f'agent:{tool}', UP)
             ok(f'{tool} is tagged with its count on disk', row() == f'> {name}' + (f' {len(want)} linked' if want else ''), row())
-            if a.st['mode'] == 'wide':
-                ok(f'{tool} says so beside the list too', f'{len(want)} linked (not confirmed)' in a.pane(), a.pane())
+            ok(f'{tool} says so beside the list too', f'{len(want)} linked (not confirmed)' in a.pane(), a.pane())
             a.key(SPACE)
             ok(f'Explain for {tool} counts, claims nothing about chats and names the command', a.explained() and f'{len(want)} linked skill' in a.pane() and 'does not confirm which skills load' in a.pane() and 'mamemop skills --ask' in a.pane(), a.pane())
             a.keys(SPACE, ENTER)
@@ -1888,11 +1988,11 @@ def changes(cols, rows):
 
 
 def inspector(cols, rows):
-    """What stands beside or below a list about any kind of item: the same parts in the same order, built from redacted text."""
+    """What stands beside a list about any kind of item: the same parts in the same order, built from redacted text."""
     tag, out = f'inspector {cols}x{rows}', {}
     ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:1200]}', bool(v))
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-inspector-{cols}-{rows}'))
-    at, wide = lambda rel: os.path.join(home, rel), cols >= 110
+    at = lambda rel: os.path.join(home, rel)
 
     def c(label):
         secrets['inspector ' + label] = hashlib.sha256(('inspector ' + label).encode()).hexdigest()[:32]
@@ -1927,31 +2027,27 @@ def inspector(cols, rows):
         with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env, ambiguous=told) as a:
             a.ready()
             for (cat, id_), (first, facts, inside, path) in want.items():
-                if not wide and cat in ('files', 'memory', 'agents'):  # there these pages are the text itself, and the list itself
-                    continue
                 a.home().goto('cat:' + cat).key(ENTER).goto(id_)
-                if not wide:  # there an item is read on its own page, or in the Read view
-                    a.key(ENTER)
-                box = a.st['pane'] if wide else a.st['lists'][0]
+                box = a.st['pane']
                 shown = [a.unruled(l).rstrip() for l in a.region(box)]; snapshot(a, f'inspector-{name.replace(" ", "-")}-' + re.sub(r'\W+', '-', id_))
                 filled = [l for l in shown if l.strip()]; t = flat(' '.join(shown))
                 ok(f'{t_}{id_} starts with its state and its tools', re.search(first, flat(' '.join(filled[:2]))), shown)
                 ok(f'{t_}{id_} has its facts', all(f.replace(' ', '') in t.replace(' ', '') for f in facts), t)
                 ok(f'{t_}{id_} leaves out what goes without saying', 'All projects (global)' not in t and '\u2026' not in t and not re.search(r'\b0 (?:values|secrets)|Nothing needed', t), t)
                 ok(f'{t_}{id_} is whole, without shouting or brackets', not re.search(r'\b(?:FACTS|INSIDE|SAFETY|KEY SETTINGS|PREVIEW)\b|\[(?:ON|OFF|SECRET)\]', t), t)
-                if wide or not cat in ('skills', 'mcp'):
-                    ok(f'{t_}{id_} says what is in it, under a heading with a line', all(re.search(p if i else re.escape(p), t) for i, p in enumerate(inside)) and (not inside or re.search(rf'^ +{inside[0]} {RULE}', '\n'.join(a.region(box)), re.M)), shown)
-                if wide and path:
+                ok(f'{t_}{id_} says what is in it, under a heading with a line', all(re.search(p if i else re.escape(p), t) for i, p in enumerate(inside)) and (not inside or re.search(rf'^ +{inside[0]} {RULE}', '\n'.join(a.region(box)), re.M)), shown)
+                if path:
                     ok(f'{t_}{id_} ends with its path, on the last row', shown[-1].strip() == path, shown)
-                elif path:
-                    ok(f'{t_}{id_} has its path on one row', any(l.strip() == path for l in shown), shown)
-            if not wide:  # the same parts below the list
-                for cat, id_ in (('files', 'file:~/.codex/config.toml'), ('hooks', 'hook:codex:script:plain.sh'), ('skills', 'skill:~/.agents/skills/guide'), ('mcp', 'mcp:~/.codex/config.toml#remote')):
-                    a.home().goto('cat:' + cat).key(ENTER)
-                    while a.st['view'] != 'read':
-                        a.key(b'v')
-                    t = a.goto(id_, UP if a.st['index'] else DOWN).pane()
-                    ok(f'{t_}{id_}: Read says what is in it, below the list', a.st['split'] and ('In this file' in t if cat == 'skills' else 'PLAIN_TOKEN=<REDACTED>' in t if cat == 'hooks' else 'Sections inside' in t) and '\u2026' not in t, t)
+                if cat not in ('files', 'memory', 'agents'):  # the page of a file is its text, and these two are lists
+                    own = [a.unruled(l).rstrip() for l in a.key(ENTER).region(a.st['lists'][0])]; t = flat(' '.join(own))
+                    ok(f'{t_}{id_} says the same on its own page', a.st['page'].startswith(id_) and re.search(first, flat(' '.join([l for l in own if l.strip()][:2]))) and all(f.replace(' ', '') in t.replace(' ', '') for f in facts), own)
+                    ok(f'{t_}{id_} has its path on one row there', any(l.strip() == path for l in own), own)
+            for cat, id_ in (('files', 'file:~/.codex/config.toml'), ('hooks', 'hook:codex:script:plain.sh'), ('skills', 'skill:~/.agents/skills/guide'), ('mcp', 'mcp:~/.codex/config.toml#remote')):
+                a.home().goto('cat:' + cat).key(ENTER)
+                while a.st['view'] != 'read':
+                    a.key(b'v')
+                t = a.goto(id_, UP if a.st['index'] else DOWN).pane()
+                ok(f'{t_}{id_}: Read says what is in it, beside the list', ('In this file' in t if cat == 'skills' else 'PLAIN_TOKEN=<REDACTED>' in t if cat == 'hooks' else 'Sections inside' in t) and '\u2026' not in t, t)
             code, raw = a.finish(), bytes(a.raw)
             ok(t_ + 'q exits 0, and colour is used only when allowed', code == 0 and bool(COLOR_SGR.search(raw)) == (env is None))
             words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
@@ -2000,11 +2096,12 @@ def key_help(cols, rows):
             words = [b.pattern for t in a.screens for b in BANNED if b.search(t)]
             ok(t_ + '0 banned words', not words, words)
             out.update(a.verdicts(f'{tag}, {name}'))
-    with App(40, 12, home=home, tmpdir=tmp, secrets=secrets) as a:
+    with App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets) as a:
         a.ready().key(b'?'); more = not a.st['fits']; seen = a.text()
         for _ in range(40):
             a.key(DOWN); seen += a.text()
-        ok('on a tiny terminal it scrolls to its end', more and 'scroll' in seen and 'Key in plain text' in seen and a.key(b'?').st['page'] == 'top', a.text()); a.finish()
+        ok('in the smallest window it scrolls to its end', more and 'scroll' in seen and 'Key in plain text' in seen and a.key(b'?').st['page'] == 'top', a.text()); a.finish()
+        out.update(a.verdicts(f'{tag}, {MIN_SIZE[0]}x{MIN_SIZE[1]}'))
     ok('0 changes under HOME', fingerprint(home) == before)
     return out, {}, {}
 
@@ -2067,9 +2164,9 @@ def themes(cols, rows):
             ok(t_ + 'colour only when allowed', bool(COLOR_SGR.search(raw)) == colour)
             looks = {t: {w: x for (w, n), x in screen_of.items() if n == t} for t in names}
             corners = ASCII_LOOKS if a.ascii else LOOKS
-            ok(t_ + 'every theme draws its own frames, cursor and marks', all(all(corners[t][0][0] in x for x in looks[t].values()) and corners[t][4] in looks[t]['a list'] and all(m in looks[t]['the help'] for m in corners[t][5]) for t in names))
+            ok(t_ + 'every theme draws its own frames, cursor and marks', all(all(corners[t][0][0] in x for x in looks[t].values()) and corners[t][3] in looks[t]['a list'] and all(m in looks[t]['the help'] for m in corners[t][4]) for t in names))
             for t, stream in theme_of.items():
-                stream, linked = stream.decode(), corners[t][5][1]
+                stream, linked = stream.decode(), corners[t][4][1]
                 reds = {re.sub(ESCAPES, '', x) for x in re.findall('\x1b\\[38;5;210m(.*?)\x1b\\[(?:39|0)m', stream)}
                 ok(f'{t_}{t}: red only for keys in plain text', (bool(reds) == colour) and all(re.fullmatch(r'!|\d+ keys?|key in plain text|Exposed key|Key in plain text', x) for x in reds), reds)
                 greens = {'pastel': '115'}.get(t, '113')
@@ -2376,7 +2473,7 @@ def mcp_differs(cols, rows):
                 (opencode + 'all', [('Cursor', 'mcp.json, all projects', 'different program, arguments, address, settings, status', cursor + 'all')]),
                 (cursor + 'elsewhere', [])):
             a.goto(id_, UP).key(ENTER); snapshot(a, 'differs-' + re.sub(r'\W+', '-', id_))
-            t = '\n'.join(a.list_rows()) if cols >= 110 else a.text()
+            t = '\n'.join(a.list_rows())
             ok(f'{id_} has the section only when there is something to compare', ('Set up in' in t) == bool(others), t)
             for name, where, what, target in others:
                 ok(f'{id_} names {target}', re.search(rf'{name} +{re.escape(where)}\s*\n\s*{re.escape(what)}\s*(?:\n|$)'.replace('\\ ', r'\s+'), t), t)
@@ -2846,11 +2943,11 @@ console.log(JSON.stringify({ strings: [...strings], short: [...titles, ...Object
 
 
 def views(cols, rows):
-    """v on the lists: Overview, Read, Tools and Memory of the selected row, beside the list or below it."""
+    """v on the lists: Overview, Read, Tools and Memory of the selected row, beside the list."""
     tag, out = f'views {cols}x{rows}', {}
     ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
     home, tmp, secrets = build_mock(os.path.join(TMP, f'mock-views-{cols}'))
-    at, wide = lambda rel: os.path.join(home, rel), cols >= 110
+    at = lambda rel: os.path.join(home, rel)
     for label in ('views description', 'views heading', 'views body', 'views code', 'views late', 'views big'):
         secrets[label] = hashlib.sha256(label.encode()).hexdigest()[:32]
     S = secrets
@@ -2866,14 +2963,14 @@ def views(cols, rows):
         a.key(b'v'); ok('v does nothing on the top screen', a.text() == first and a.st['view'] is None)
         a.goto('cat:skills').key(ENTER).goto('skill:~/.agents/skills/guide')
         plain_ = a.text()
-        ok('a list opens in Overview, with no view names on it', a.st['view'] == 'overview' and 'Tools  Memory' not in plain_ and a.st['split'] is False)
+        ok('a list opens in Overview, with no view names on it', a.st['view'] == 'overview' and 'Tools  Memory' not in plain_)
         seen = []
         for name in ('Read', 'Tools', 'Memory', 'Overview'):
             a.key(b'v'); t = a.text(); seen.append(a.st['view'])
             want = '  '.join(f'[{n}]' if n == name else n for n in ('Overview', 'Read', 'Tools', 'Memory'))
-            ok(f'{name}: the bar marks it, and the layout is right', (want in t) == (wide or name != 'Overview') and a.st['split'] == (not wide and name != 'Overview') and '…' not in a.pane(), t)
+            ok(f'{name}: the bar marks it, and the layout is right', want in t and '…' not in a.pane(), t)
         ok('v goes through the four views and back to the first', seen == ['read', 'tools', 'memory', 'overview'], seen)
-        ok('Overview after a full round is what it was' + (', plus the bar' if wide else ''), wide and plain_.split('\n')[-1] == a.text().split('\n')[-1] and 'Where it works' in a.pane() or a.text() == plain_, a.text())
+        ok('Overview after a full round is what it was, plus the bar', plain_.split('\n')[-1] == a.text().split('\n')[-1] and 'Where it works' in a.pane(), a.text())
 
         a.key(b'v'); t = a.pane()
         ok('Read: how the skill starts, its size, its headings with lines', all(w in t for w in ('Helps with guides. DEMO_API_KEY=<REDACTED>', 'Starts when you ask or the AI decides', 'when a chat starts', 'In this file', 'values hidden for safety')), t)
@@ -2896,7 +2993,7 @@ def views(cols, rows):
         a.goto('skill:~/.agents/skills/demo'); ok('Tools: no link', 'Claude Code no link' in a.pane(), a.pane())
         a.goto('skill:~/.agents/skills/auto-one'); t = a.pane()
         ok('Tools: loads it, linked, and what linked means', 'Claude Code loads it' in t and re.search(r'opencode linked', t) and 'Linked means' in t, t)
-        a.key(ENTER); ok('Enter outside Read opens the item page, which has no views', a.st['page'].startswith('skill:') and a.st['view'] is None and not a.st['split']); a.key(LEFT)
+        a.key(ENTER); ok('Enter outside Read opens the item page, which has no views', a.st['page'].startswith('skill:') and a.st['view'] is None); a.key(LEFT)
         a.key(b'v'); t = a.pane(); m = re.search(r'Rank (\d+) of (\d+) measured in this list', t)
         ok('Memory: size, rank and share', 'when a chat starts' in t and m and int(m[1]) <= int(m[2]) and re.search(r'\d+% of what is measured', t), t)
         a.goto('skill:~/.agents/skills/manual-2'); ok('Memory: says why a skill has no size', 'No tool is known to read this skill before it runs' in a.pane(), a.pane())
@@ -2927,8 +3024,8 @@ def views(cols, rows):
         a.goto('cat:skills').key(ENTER)
         while a.st['view'] != 'read':
             a.key(b'v')
-        for size in ((40, 12), (60, 16), (109, 30), (110, 30), *([] if (cols, rows) == (110, 30) else [(cols, rows)])):  # the same size again would draw nothing
-            a.resize(*size); ok(f'still in Read at {size[0]}x{size[1]}', a.st['view'] == 'read' and a.st['split'] == (size[0] < 110), a.text())
+        for size in ((40, 12), (110, 24), (109, 30), (200, 60), (cols, rows)):
+            a.resize(*size); ok(f'still in Read at {size[0]}x{size[1]}', a.st['view'] == 'read' and a.st['small'] == (size[0] < 110) and a.st['small'] != ('[Read]' in a.text()), a.text())
         slow = statistics.quantiles(a.lat, n=20)[-1]
         ok(f'95% of keys draw within 200 ms ({slow:.0f} ms)', slow < 200)
         ok('q exits 0', a.finish() == 0); out.update(a.verdicts(tag))
@@ -2962,7 +3059,7 @@ def copy_checks(check):
 
 def screen_checks(check, screens, summaries, single_size=False):
     """Japanese on screen must come from the user's own files and folders, looked up on disk rather than asked of the app."""
-    min_screens, min_ours = (120, 60) if single_size else (500, 200)
+    min_screens, min_ours = (120, 60) if single_size else (400, 200)
     corpus = '\n'.join(x for w in WORKTREES for x in w)
     for d in ('.agents/skills', '.claude/skills', '.codex/skills', '.gemini/config/skills'):
         root = os.path.join(HOME, d)
@@ -3039,7 +3136,7 @@ def bare_status(check):
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-bare'))
     secrets.pop('broken link target')  # `mamemop status` itself prints where a broken link points, unredacted
     def run(command, args, stdin):
-        with App(80, 24, command=command, args=args, stdin=stdin, home=home, tmpdir=tmp, secrets=secrets) as a:
+        with App(*MIN_SIZE, command=command, args=args, stdin=stdin, home=home, tmpdir=tmp, secrets=secrets) as a:
             code = a.finish(k=None)
             same_tty = termios.tcgetattr(a.s) == a.base
             return code, bytes(a.raw), same_tty and not a.st and not re.search(rb'\x1b\[\?', a.raw) and not leaked(secrets, a.raw)
@@ -3058,7 +3155,7 @@ def codex_only_on_r(check):
     home, tmp, secrets = build_mock(os.path.join(TMP, 'mock-codex'))
     cache = os.path.join(tmp, 'mamemop-cache/codex-native.json')
     fresh, unchecked = 'Codex loads 3 manual-only skills', 'Codex skills not checked. Press r to check.'
-    session = lambda: App(80, 24, home=home, tmpdir=tmp, secrets=secrets)
+    session = lambda: App(*MIN_SIZE, home=home, tmpdir=tmp, secrets=secrets)
     n0 = codex_calls()
     with session() as a:
         a.ready(); check('a cached Codex answer is shown without starting codex', fresh in a.text() and codex_calls() == n0); a.finish()
@@ -3076,7 +3173,8 @@ def codex_only_on_r(check):
         a.key(b'r').wait(lambda: a.st['ready'], what='refresh')
         check('r starts codex exactly once and the finding appears', codex_calls() == n0 + 1 and 'Codex loads 2 manual-only skills' in a.text())
         a.goto('cat:memory').key(ENTER).goto('skill:~/.agents/skills/manual-0')
-        check('and Chat Memory counts the skills Codex named', a.text().index('Biggest first') < a.text().index('manual-0') < a.text().index('Linked, not confirmed'), a.text())
+        left = '\n'.join(a.list_rows())
+        check('and Chat Memory counts the skills Codex named', 0 <= left.find('Biggest first') < left.find('manual-0') < left.find('Linked, not confirmed'), a.text())
         a.finish()
         check('r with secrets around: 0 characters leaked', not leaked(secrets, a.raw))
     for where in ('page', 'list'):  # r where the linked skills are shown: the selected row goes away when the answer comes
@@ -3104,44 +3202,47 @@ def codex_only_on_r(check):
     EXPECTED_CODEX_CALLS += codex_calls() - n0
 
 
-OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
-SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in (*SIZES, (110, 30))}
+OTHER_SIZES = [MIN_SIZE, (200, 60)]
+SMALL_SIZES = [(109, 24), (110, 23), (109, 60), (200, 23), (80, 24), (60, 16), (40, 12), (20, 6)]
+SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in SIZES}
 SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'config_roots', 'restore')
 SCENARIO_DOCS = {
-    'tool_overview_edges': '80x24, 110x30 and 160x45 (--size picks one): a tool that is not here but shares skills, and settings files with keys and values nobody expects',
-    'tool_overview': '80x24, 110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, in every theme and without colour, with 0 leaks',
-    'list_design': '80x24, 110x30 and 160x45 (--size picks one): the first screen with its bean, and the rows of every list',
-    'startup': '80x24 and 160x45 (--size picks one): first-frame latency for tui and bare mamemop',
-    'real_scenario': '80x24 and 160x45 (--size picks one): browse, navigation, search, Explain and 0 leaks on this Mac',
-    'mock_walk': '80x24 and 160x45 (--size picks one): open every page and Explain in mock HOME',
-    'real_upgrades': '80x24 and 160x45 (--size picks one): scope, search and work only on this Mac',
-    'mock_upgrades': '80x24 and 160x45 (--size picks one): worktree, skill-use and source states in mock HOME',
-    'linked_skills': '80x24 and 160x45 (--size picks one): linked vs loaded skills per tool',
-    'shell': '80x24, 110x30 and 160x45 (--size picks one): header, frames, footer and the bean at both widths, NO_COLOR and ASCII',
-    'scope_toggle': '80x24 and 160x45 (--size picks one): Tab keeps the page, the selected item and the search; empty pages say so',
-    'chat_memory': '80x24 and 160x45 (--size picks one): chat memory breakdown per tool',
-    'mcp_servers': '80x24 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
-    'mcp_differs': '80x24 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
-    'same_names': '80x24 and 160x45 (--size picks one): MCP servers and config files with the same name never read the same',
-    'names_in_column': '80x24 and 160x45 (--size picks one): files of same-named MCP servers stay readable beside a longer name',
-    'tool_files': '80x24 and 160x45 (--size picks one): add-ons, shared skills, instructions and what is off, per tool',
-    'changes': '80x24 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
-    'views': '80x24 and 160x45 (--size picks one): v shows Overview, Read, Tools and Memory of a row, redacted, beside or below the list',
-    'inspector': '80x24, 110x30 and 160x45 (--size picks one): state, facts, structure and path of every kind of item, redacted, at both widths and NO_COLOR',
-    'key_help': '80x24, 110x30 and 160x45 (--size picks one): ? opens every key, ? Esc and Left close it, and searching can type it',
-    'themes': '80x24, 110x30 and 160x45 (--size picks one): t, --theme and MAMEMOP_THEME, one layout for all 4 themes, and nothing saved but on t',
-    'finding_titles': '80x24 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
-    'real_sizes': 'narrow and odd widths (--size runs only that size): layout checks',
-    'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize keeps item and Explain',
-    'restore': '--size (default 80x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
-    'colorless': '80x24 and 160x45 (--size picks one): colour, --no-color and NO_COLOR output',
-    'redaction_smoke': '80x24 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
-    'config_roots': '80x24 and 160x45 (--size picks one): custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR paths, credential exclusion and navigation (used by --smoke)',
+    'tool_overview_edges': '110x30 and 160x45 (--size picks one): a tool that is not here but shares skills, and settings files with keys and values nobody expects',
+    'tool_overview': '110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, in every theme and without colour, with 0 leaks',
+    'list_design': '110x30 and 160x45 (--size picks one): the first screen with its bean, and the rows of every list',
+    'startup': '110x30 and 160x45 (--size picks one): first-frame latency for tui and bare mamemop, and at 80x24 for the notice',
+    'real_scenario': '110x30 and 160x45 (--size picks one): browse, navigation, search, Explain and 0 leaks on this Mac',
+    'mock_walk': '110x30 and 160x45 (--size picks one): open every page and Explain in mock HOME',
+    'real_upgrades': '110x30 and 160x45 (--size picks one): scope, search and work only on this Mac',
+    'mock_upgrades': '110x30 and 160x45 (--size picks one): worktree, skill-use and source states in mock HOME',
+    'linked_skills': '110x30 and 160x45 (--size picks one): linked vs loaded skills per tool',
+    'shell': '110x30 and 160x45 (--size picks one): header, frames, footer and the bean, NO_COLOR and ASCII',
+    'scope_toggle': '110x30 and 160x45 (--size picks one): Tab keeps the page, the selected item and the search; empty pages say so',
+    'chat_memory': '110x30 and 160x45 (--size picks one): chat memory breakdown per tool',
+    'mcp_servers': '110x30 and 160x45 (--size picks one): MCP servers of all 6 tools, grouped, opened and redacted',
+    'mcp_differs': '110x30 and 160x45 (--size picks one): the same MCP server set up differently, compared and redacted',
+    'same_names': '110x30 and 160x45 (--size picks one): MCP servers and config files with the same name never read the same',
+    'names_in_column': '110x30 and 160x45 (--size picks one): files of same-named MCP servers stay readable beside a longer name',
+    'tool_files': '110x30 and 160x45 (--size picks one): add-ons, shared skills, instructions and what is off, per tool',
+    'changes': '110x30 and 160x45 (--size picks one): fix preview, apply, undo and backup safety',
+    'views': '110x30 and 160x45 (--size picks one): v shows Overview, Read, Tools and Memory of a row, redacted, beside the list',
+    'inspector': '110x30 and 160x45 (--size picks one): state, facts, structure and path of every kind of item, redacted, and NO_COLOR',
+    'key_help': '110x30 and 160x45 (--size picks one): ? opens every key, ? Esc and Left close it, and searching can type it',
+    'themes': '110x30 and 160x45 (--size picks one): t, --theme and MAMEMOP_THEME, one layout for all 4 themes, and nothing saved but on t',
+    'finding_titles': '110x30 and 160x45 (--size picks one): plaintext keys and broken shortcuts are told apart by name',
+    'real_sizes': '110x24 and 200x60 (--size runs only that size): layout checks',
+    'real_resize': 'fixed 160x45 -> 80x24 -> 160x45 (ignores --size): live resize shows the notice, and keeps item and Explain',
+    'too_small': 'fixed 8 sizes below 110x24 (ignores --size): only the notice, no key but q and Ctrl+C, NO_COLOR, ASCII, themes and 0 leaks',
+    'too_small_live': 'fixed 160x45 and smaller (ignores --size): page, selection, search and open dialogs come back, and nothing unseen is confirmed',
+    'restore': '--size (default 110x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
+    'colorless': '110x30 and 160x45 (--size picks one): colour, --no-color and NO_COLOR output',
+    'redaction_smoke': '110x30 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
+    'config_roots': '110x30 and 160x45 (--size picks one): custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR paths, credential exclusion and navigation (used by --smoke)',
     'invariants': 'no PTY: credentials loaded, no grep, Codex never started, sandbox denies HOME writes',
     'copy_checks': 'no PTY: copy, source and personal-path hygiene checks',
     'non_tty': 'no PTY: non-TTY guard and tui --help checks',
-    'bare_status': 'size-independent 80x24 PTY: bare mamemop prints status without terminal modes',
-    'codex_only_on_r': 'size-independent 80x24 PTY: Codex refresh via r and cache handling',
+    'bare_status': 'size-independent 110x24 PTY: bare mamemop prints status without terminal modes',
+    'codex_only_on_r': 'size-independent 110x24 PTY: Codex refresh via r and cache handling',
     'repo_unchanged': 'no PTY: no new files created in the repository',
 }
 
@@ -3153,7 +3254,7 @@ def parse_args(argv=None):
     )
     parser.add_argument('--smoke', action='store_true', help='run the fast smoke subset (startup, navigation and redaction, terminal restore)')
     parser.add_argument('--only', action='append', metavar='NAME[,NAME...]', help='run only matching scenario group or scenario key (case-insensitive substring; comma-separated or repeatable)')
-    parser.add_argument('--size', metavar='COLSxROWS', help='restrict scenarios to one terminal size (80x24, 110x30 or 160x45)')
+    parser.add_argument('--size', metavar='COLSxROWS', help='restrict scenarios to one terminal size (110x30 or 160x45)')
     parser.add_argument('--shard', metavar='K/N', help='run only shard K of N (1 <= K <= N), balanced by runtime weight')
     parser.add_argument('--list', action='store_true', help='print available scenario names and exit')
     args = parser.parse_args(argv)
@@ -3193,7 +3294,7 @@ def matches(query, *names):
 def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
     """Every scenario group and task, in the order the suite runs them."""
     sizes, other_sizes = tuple(sizes), tuple(other_sizes)
-    restore_size = single_size or (80, 24)
+    restore_size = single_size or MIN_SIZE
 
     def task(key, fn, *args, size=None, baseline=True, selectable=True):
         return {'key': key, 'fn': fn, 'args': args, 'size': size, 'baseline': baseline, 'selectable': selectable}
@@ -3205,7 +3306,7 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('startup', 'startup on this Mac, 5 runs per size', [
             task('startup', startup_latency, command, c, r, size=(c, r))
             for command in (('tui',), ()) for c, r in sizes
-        ]),
+        ] + ([] if single_size else [task('startup', startup_latency, ('tui',), 80, 24, size=(80, 24))])),
         group('real_scenario', 'this Mac, every category', [
             task('real_scenario', real_scenario, c, r, size=(c, r)) for c, r in reversed(sizes)
         ]),
@@ -3217,10 +3318,10 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
             for fn in (real_upgrades, mock_upgrades, linked_skills) for c, r in sizes
         ]),
         group('shell', 'header, frames, footer and the bean', [
-            task('shell', shell, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+            task('shell', shell, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('list_design', 'the first screen and the rows of every list', [
-            task('list_design', list_design, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+            task('list_design', list_design, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('scope_toggle', 'Tab keeps the page', [
             task('scope_toggle', scope_toggle, c, r, size=(c, r)) for c, r in sizes
@@ -3247,16 +3348,16 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
             task('views', views, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('inspector', 'what stands beside a list, for every kind of item', [
-            task('inspector', inspector, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+            task('inspector', inspector, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('key_help', '?: every key', [
-            task('key_help', key_help, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+            task('key_help', key_help, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('themes', 't: the 4 themes', [
-            task('themes', themes, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+            task('themes', themes, c, r, size=(c, r)) for c, r in sizes
         ]),
         group('tool_overview', 'the page of each tool', [
-            task(key, fn, c, r, size=(c, r)) for key, fn in (('tool_overview', tool_overview), ('tool_overview_edges', tool_overview_edges)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+            task(key, fn, c, r, size=(c, r)) for key, fn in (('tool_overview', tool_overview), ('tool_overview_edges', tool_overview_edges)) for c, r in sizes
         ]),
         group('finding_titles', 'repeated findings name their key or skill', [
             task('finding_titles', finding_titles, c, r, size=(c, r)) for c, r in sizes
@@ -3264,6 +3365,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('other_sizes', 'other sizes and live resize', [
             task('real_sizes', real_sizes, c, r, size=(c, r)) for c, r in other_sizes
         ] + [task('real_resize', real_resize)]),
+        group('too_small', 'a window that is too small', [
+            task('too_small', too_small, c, r, size=(c, r)) for c, r in SMALL_SIZES
+        ] + [task('too_small_live', too_small_live)]),
         group('restore', 'terminal restoration', [
             task('restore', restore, how, want, ('tui',), *restore_size, size=restore_size)
             for how, want in (('q', 0), ('Ctrl+C', 130), ('crash', 1), ('SIGTERM', 143), ('SIGHUP', 129))
@@ -3341,32 +3445,34 @@ PER_SHARD_KEYS = {'invariants', 'repo_unchanged'}
 # Relative runtime weights (measured seconds; size-specific where it matters) used to balance --shard runs.
 TASK_WEIGHTS = {
     'startup': 1.4,
-    'real_scenario': {(80, 24): 1.6, (160, 45): 2.8},
-    'mock_walk': {(80, 24): 21.3, (160, 45): 47.5},
-    'real_upgrades': {(80, 24): 1.7, (160, 45): 2.6},
-    'mock_upgrades': {(80, 24): 7.0, (160, 45): 11.8},
-    'linked_skills': {(80, 24): 3.1, (160, 45): 4.6},
-    'shell': {(80, 24): 4.7, (110, 30): 5.6, (160, 45): 6.2},
-    'list_design': {(80, 24): 11.3, (110, 30): 15.6, (160, 45): 20.0},
-    'scope_toggle': {(80, 24): 6.4, (160, 45): 11.3},
-    'chat_memory': {(80, 24): 8.2, (160, 45): 14.3},
-    'mcp_servers': {(80, 24): 2.4, (160, 45): 4.6},
-    'mcp_differs': {(80, 24): 2.8, (160, 45): 5.5},
-    'same_names': {(80, 24): 3.2, (160, 45): 5.5},
-    'names_in_column': {(80, 24): 0.9, (160, 45): 1.1},
-    'tool_files': {(80, 24): 2.2, (160, 45): 3.4},
-    'changes': {(80, 24): 32.3, (160, 45): 43.0},
-    'views': {(80, 24): 7.1, (160, 45): 12.3},
-    'inspector': {(80, 24): 7.9, (110, 30): 10.8, (160, 45): 13.7},
-    'key_help': {(80, 24): 5.9, (110, 30): 8.3, (160, 45): 9.6},
-    'themes': {(80, 24): 20.5, (110, 30): 22.1, (160, 45): 23.3},
-    'tool_overview': {(80, 24): 32.3, (110, 30): 45.0, (160, 45): 56.2},
-    'tool_overview_edges': {(80, 24): 10.5, (110, 30): 16.0, (160, 45): 21.1},
-    'finding_titles': {(80, 24): 0.8, (160, 45): 1.0},
-    'real_sizes': {(40, 12): 0.7, (60, 16): 0.6, (100, 30): 0.8, (109, 30): 0.9, (110, 30): 1.0, (200, 60): 1.2},
+    'real_scenario': {(110, 30): 2.0, (160, 45): 2.8},
+    'mock_walk': {(110, 30): 27.0, (160, 45): 47.5},
+    'real_upgrades': {(110, 30): 2.1, (160, 45): 2.6},
+    'mock_upgrades': {(110, 30): 9.5, (160, 45): 11.8},
+    'linked_skills': {(110, 30): 3.9, (160, 45): 4.6},
+    'shell': {(110, 30): 5.6, (160, 45): 6.2},
+    'list_design': {(110, 30): 15.6, (160, 45): 20.0},
+    'scope_toggle': {(110, 30): 8.0, (160, 45): 11.3},
+    'chat_memory': {(110, 30): 10.5, (160, 45): 14.3},
+    'mcp_servers': {(110, 30): 3.4, (160, 45): 4.6},
+    'mcp_differs': {(110, 30): 3.8, (160, 45): 5.5},
+    'same_names': {(110, 30): 4.0, (160, 45): 5.5},
+    'names_in_column': {(110, 30): 1.0, (160, 45): 1.1},
+    'tool_files': {(110, 30): 2.6, (160, 45): 3.4},
+    'changes': {(110, 30): 37.0, (160, 45): 43.0},
+    'views': {(110, 30): 8.5, (160, 45): 12.3},
+    'inspector': {(110, 30): 14.0, (160, 45): 17.5},
+    'key_help': {(110, 30): 8.3, (160, 45): 9.6},
+    'themes': {(110, 30): 22.1, (160, 45): 23.3},
+    'tool_overview': {(110, 30): 45.0, (160, 45): 56.2},
+    'tool_overview_edges': {(110, 30): 16.0, (160, 45): 21.1},
+    'finding_titles': {(110, 30): 0.9, (160, 45): 1.0},
+    'real_sizes': {(110, 24): 1.0, (200, 60): 1.2},
     'real_resize': 1.2,
+    'too_small': 5.0,
+    'too_small_live': 12.0,
     'restore': 0.45,
-    'colorless': {(80, 24): 1.9, (160, 45): 2.2},
+    'colorless': {(110, 30): 2.0, (160, 45): 2.2},
     'redaction_smoke': 1.5,
     'config_roots': 1.5,
     'invariants': 0.05,

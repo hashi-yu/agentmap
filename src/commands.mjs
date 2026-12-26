@@ -1023,6 +1023,7 @@ export const COMMANDS = {
     flags: { theme: { arg: `<${THEMES.join('|')}>`, help: 'start in this theme, without saving it' } },
     hiddenOptions: ['json'], // --json is rejected by tui, so its help must not offer it
     notes: [
+      'Needs a terminal of at least 110 x 24. The other commands work at any size.',
       '↑ ↓ move, Enter or → opens, ← goes back, Space explains the selected item, Tab switches scope, / searches, q quits.',
       'Read-only until you confirm a change. f previews a fix, Enter or y applies it (Esc cancels), u undoes the last change.',
       'r refreshes and asks Codex what it loads; Codex is never started otherwise.',

@@ -45,6 +45,21 @@ export const MASCOT = {
   tidy: () => 'All tidy on this Mac.',
 }
 
+// ── The notice in a window that is too small. Nothing here may read like a result of looking around. ──
+export const SMALL = {
+  wider: 'Please make this window wider.',
+  taller: 'Please make this window taller.',
+  bigger: 'Please make this window bigger.',
+  now: 'Now',
+  needed: 'Needed',
+  size: (cols, rows) => `${cols} x ${rows}`,
+  least: (cols, rows) => `${cols} x ${rows} or more`,
+  opens: 'It opens by itself as soon as it fits.',
+  noRoom: 'No room? Run this for a short summary:',
+  command: 'mamemop status',
+  short: (cols, rows, nowCols, nowRows) => `Needs ${cols} x ${rows}, now ${nowCols} x ${nowRows}`,
+}
+
 export const LABEL = {
   attention: 'Needs attention',
   allClear: 'Nothing needs your attention',

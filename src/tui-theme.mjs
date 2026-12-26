@@ -28,19 +28,19 @@ const marks = shapes => Object.fromEntries(Object.entries(MARKS).map(([state, [g
 const PRESETS = {
   bean: { // Warm Bean Note, in the colours of assets/logo-dark.svg
     palette: { green: ['38;5;113', '32'], gold: ['38;5;215', '33'], wood: ['38;5;173', '33'], line: ['38;5;180', '39'] },
-    lines: { corners: '╭╮╰╯', joints: '├┤', wall: '│', solid: '─', safe: '╌' }, ascii: { wall: '|', solid: '-' }, marks: marks({}), bar: '●○', cursor: '>',
+    lines: { corners: '╭╮╰╯', wall: '│', solid: '─', safe: '╌' }, ascii: { wall: '|', solid: '-' }, marks: marks({}), bar: '●○', cursor: '>',
   },
   retro: { // Retro Handheld Guide
     palette: { green: ['38;5;113', '32'], gold: ['38;5;220', '33'], wood: ['38;5;179', '33'], line: ['38;5;178', '39'] },
-    lines: { corners: '╔╗╚╝', joints: '╠╣', wall: '║', solid: '═', safe: '=' }, ascii: { wall: '|', solid: '=' }, marks: marks({ on: '★', linked: '☆' }), bar: '★☆', cursor: '►', prompt: ' ▼',
+    lines: { corners: '╔╗╚╝', wall: '║', solid: '═', safe: '=' }, ascii: { wall: '|', solid: '=' }, marks: marks({ on: '★', linked: '☆' }), bar: '★☆', cursor: '►', prompt: ' ▼',
   },
   pastel: { // Pastel Stationery
     palette: { green: ['38;5;115', '32'], gold: ['38;5;228', '33'], wood: ['38;5;223', '33'], line: ['38;5;183', '39'] },
-    lines: { corners: '╭╮╰╯', joints: '├┤', wall: '╎', solid: '╌', safe: '╌' }, ascii: { wall: ':', solid: '-' }, marks: marks({ on: '✿' }), bar: '•·', cursor: '›',
+    lines: { corners: '╭╮╰╯', wall: '╎', solid: '╌', safe: '╌' }, ascii: { wall: ':', solid: '-' }, marks: marks({ on: '✿' }), bar: '•·', cursor: '›',
   },
   toy: { // Playdate / PICO-8 Toy
     palette: { green: ['38;5;113', '32'], gold: ['38;5;227', '33'], wood: ['38;5;214', '33'], line: ['39', '39'] },
-    lines: { corners: '┏┓┗┛', joints: '┣┫', wall: '┃', solid: '━', safe: '╍' }, ascii: { wall: '|', solid: '-' }, marks: marks({ on: '■', off: '□' }), bar: '■□', cursor: '▸',
+    lines: { corners: '┏┓┗┛', wall: '┃', solid: '━', safe: '╍' }, ascii: { wall: '|', solid: '-' }, marks: marks({ on: '■', off: '□' }), bar: '■□', cursor: '▸',
   },
 }
 export const THEMES = Object.keys(PRESETS), DEFAULT_THEME = 'bean'
@@ -94,7 +94,7 @@ export function isUtf8(env) {
  * measure(text) = the cells a text may take. Pieces are { row, x, t, s }: print t at that exact position, in style s, unchanged.
  */
 export function createTheme({ name = DEFAULT_THEME, color = true, depth = 8, utf8 = true, measure = s => s.length } = {}) {
-  const preset = PRESETS[isTheme(name) ? name : DEFAULT_THEME], g = utf8 ? preset.lines : { corners: '++++', joints: '++', safe: preset.ascii.solid, ...preset.ascii }
+  const preset = PRESETS[isTheme(name) ? name : DEFAULT_THEME], g = utf8 ? preset.lines : { corners: '++++', safe: preset.ascii.solid, ...preset.ascii }
   const ink = Object.fromEntries(Object.entries({ ...preset.palette, ...COMMON }).map(([role, codes]) => [role, color ? `\x1b[${codes[depth >= 8 ? 0 : 1]}m` : ''])), LINE = DIM + ink.line
   const cells = ambiguous => utf8 ? ambiguous : 1 // of one corner or wall
   const run = (w, ambiguous) => (ambiguous === 1 ? g.solid : g.safe).repeat(Math.max(0, w))
@@ -104,12 +104,11 @@ export function createTheme({ name = DEFAULT_THEME, color = true, depth = 8, utf
     const end = x + w - cells(ambiguous)
     return [{ row, x, t: run(end - x, ambiguous), s }, { row, x, t: left, s }, { row, x: end, t: right, s }]
   }
-  /** A box around everything from (x, y), w by h cells, its lines included. title and count must fit in w - 8 cells. A line on row `joint` splits it in two. */
-  function frame({ x, y, w, h, title = '', count = '', attention = false, joint = null, ambiguous = 2 }) {
+  /** A box around everything from (x, y), w by h cells, its lines included. title and count must fit in w - 8 cells. */
+  function frame({ x, y, w, h, title = '', count = '', attention = false, ambiguous = 2 }) {
     const s = attention ? ink.gold : LINE, bottom = y + h - 1, out = [...edge(y, x, w, g.corners.slice(0, 2), s, ambiguous), ...edge(bottom, x, w, g.corners.slice(2), s, ambiguous)]
     for (let row = y + 1; row < bottom; row++) {
-      if (row === joint) out.push(...edge(row, x, w, g.joints, s, ambiguous))
-      else for (const at of [x, x + w - cells(ambiguous)]) out.push({ row, x: at, t: g.wall, s })
+      for (const at of [x, x + w - cells(ambiguous)]) out.push({ row, x: at, t: g.wall, s })
     }
     if (title) out.push({ row: y, x: x + 2, t: ` ${title} `, s: (attention ? ink.gold : ink.green) + BOLD })
     if (count) out.push({ row: bottom, x: x + w - 5 - measure(count), t: ` ${count} `, s: DIM })
