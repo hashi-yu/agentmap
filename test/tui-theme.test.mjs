@@ -34,7 +34,7 @@ function draw(pieces, cols, rows, wide) {
   return grid
 }
 /** Everything a theme can draw but the bean, as one string. */
-const everything = theme => [...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', count: '1 of 2' }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', attention: true }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, joint: 2 }), theme.rule(0, 0, 40)].map(p => p.s + p.t)
+const everything = theme => [...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', count: '1 of 2' }), ...theme.frame({ x: 0, y: 0, w: 40, h: 5, title: 'A', attention: true }), theme.rule(0, 0, 40)].map(p => p.s + p.t)
   .concat(theme.brand, theme.cursor, theme.say('Hello.'), theme.bar(0.5, 20, { dot: 'linked' }), theme.pair('a', 'b', 4), theme.bar(0.5, 20), theme.bar(0.5, 20, { heavy: true }), ...['on', 'attention', 'leftover', 'linked', 'off', 'secret', 'quiet'].map(theme.dot)).join('')
 const MOODS = ['secret', 'attention', 'tidy'], beans = opts => MOODS.flatMap(m => renderMascot(m, opts).rows).join('')
 
@@ -62,26 +62,25 @@ test('no background colour anywhere, and without colour no colour code at all', 
   assert.equal(source('tui-theme.mjs').split('// ── The bean and its mop ──')[0].match(/48;5|x1b\[4[0-8]m/), null)
 })
 
-// What each theme draws: corners, joints, wall, rule on one cell, rule while the width is unknown or two.
-const FRAMES = { bean: ['╭╮╰╯', '├┤', '│', '─', '╌'], retro: ['╔╗╚╝', '╠╣', '║', '═', '='], pastel: ['╭╮╰╯', '├┤', '╎', '╌', '╌'], toy: ['┏┓┗┛', '┣┫', '┃', '━', '╍'] }
+// What each theme draws: corners, wall, rule on one cell, rule while the width is unknown or two.
+const FRAMES = { bean: ['╭╮╰╯', '│', '─', '╌'], retro: ['╔╗╚╝', '║', '═', '='], pastel: ['╭╮╰╯', '╎', '╌', '╌'], toy: ['┏┓┗┛', '┃', '━', '╍'] }
 
 test('frames keep their corners and walls in place in every theme, one or two cells wide', () => {
   assert.deepEqual(Object.keys(FRAMES), THEMES)
-  for (const [name, [corners, joints, wall, solid, safe]] of Object.entries(FRAMES)) for (const [cols, rows] of SIZES) for (const [told, wide] of [[1, 1], [2, 1], [2, 2]]) {
+  for (const [name, [corners, wall, solid, safe]] of Object.entries(FRAMES)) for (const [cols, rows] of SIZES) for (const [told, wide] of [[1, 1], [2, 1], [2, 2]]) {
     const theme = createTheme({ name, measure }), split = cols >= 110 ? 60 : cols
-    const boxes = [{ x: 0, y: 2, w: split === cols ? cols : split - 1, h: rows - 4, title: 'Skills', count: '3 of 36', joint: 6 }, ...(split === cols ? [] : [{ x: split, y: 2, w: cols - split, h: rows - 4, title: 'Read' }])]
+    const boxes = [{ x: 0, y: 2, w: split === cols ? cols : split - 1, h: rows - 4, title: 'Skills', count: '3 of 36' }, ...(split === cols ? [] : [{ x: split, y: 2, w: cols - split, h: rows - 4, title: 'Read' }])]
     const grid = draw([theme.rule(0, 0, cols, told), ...boxes.flatMap(b => theme.frame({ ...b, ambiguous: told }))], cols, rows, wide)
     const line = `[${solid}${safe}]`, where = `${name}, ${cols}x${rows}, told ${told}, drawn ${wide}`
     assert.equal(grid[0].join(''), (told === 1 ? solid : safe).repeat(cols), where)
     for (const { x, y, w, h, title, count } of boxes) {
       const end = x + w - told, bottom = y + h - 1
       assert.equal(grid[y][x] + grid[y][end] + grid[bottom][x] + grid[bottom][end], corners, where)
-      for (let r = y + 1; r < bottom; r++) if (r !== 6 || x) assert.equal(grid[r][x] + grid[r][end], wall + wall, `${where}, row ${r}`)
+      for (let r = y + 1; r < bottom; r++) assert.equal(grid[r][x] + grid[r][end], wall + wall, `${where}, row ${r}`)
       const top = grid[y].slice(x, x + w).join('')
       assert.match(top, new RegExp(`^${corners[0]}${line}? ${title} ${line}+${corners[1]} ?$`), where) // the line has no hole
       if (count) assert.match(grid[bottom].slice(x, x + w).join(''), new RegExp(`^${corners[2]}${line}+ ${count} ${line}+${corners[3]} ?$`), where)
     }
-    assert.match(grid[6].slice(0, boxes[0].w).join(''), new RegExp(`^${joints[0]}${line}+${joints[1]} ?$`), where)
   }
 })
 

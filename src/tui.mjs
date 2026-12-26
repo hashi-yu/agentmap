@@ -1,4 +1,4 @@
-// Interactive view for `mamemop tui`: one adaptive screen, plain English, one-key Explain. Keyboard only.
+// Interactive view for `mamemop tui`: one screen layout, plain English, one-key Explain. Keyboard only.
 // Read-only until a previewed change is confirmed; every write goes through mutate.mjs, which saves an undo copy first.
 // Every segment is drawn at an absolute position, so a terminal that disagrees about a character's width
 // can never shift its neighbours. Importing this file does nothing; runTui() owns the terminal until it exits.
@@ -14,7 +14,7 @@ import { createTheme, renderMascot, nextTheme, saveTheme, startTheme, isUtf8, un
 import * as T from './tui-copy.mjs'
 
 const AMB = 2 // budget every East Asian Ambiguous character at its widest; safe in every terminal
-const WIDE_MIN_COLS = 110
+const MIN_COLS = 110, MIN_ROWS = 24 // below this there is only a notice that asks for more room
 const WIDTH_PROBE = '\x1b[1;1H─\x1b[6n' // asks where the cursor is after one such character; the answer comes in as a key
 
 // ---- display width ----
@@ -856,7 +856,8 @@ export function runTui({ color = true, theme: wanted } = {}) {
   let themeChanged = false // until the next key, the header names the theme that t just picked
   let ambiguous = 2 // cells the terminal gives to a character like "─": 2 is safe until it has answered WIDTH_PROBE
   const dotW = r => !r.dot ? 0 : utf8 ? ambiguous + 1 : 2 // the dot and the blank after it
-  const size = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
+  const size = () => ({ cols: process.stdout.columns || MIN_COLS, rows: process.stdout.rows || MIN_ROWS }) // a terminal that does not say must not be stuck on the notice
+  const tooSmall = ({ cols, rows } = size()) => cols < MIN_COLS || rows < MIN_ROWS
   const line = (t = '', s = '') => ({ t, s })
   const heading = t => ({ ...line(t, WOOD), heading: true }) // a line runs from it to the edge
 
@@ -910,22 +911,22 @@ export function runTui({ color = true, theme: wanted } = {}) {
     if (n.path) out.push(...(h || tight ? [] : [line()]), pathLine(n.path, w))
     return out
   }
-  // What an item is made of, under one heading, in at most `room` rows. page: it stands on the item's own page, whose rows already name the places and files.
-  function partLines(id, w, room, { page: onPage = false } = {}) {
+  // What an item is made of, under one heading, in at most `room` rows.
+  function partLines(id, w, room) {
     const n = node(id), under = (title, lines) => lines.length && room > 1 ? [heading(title), ...lines.slice(0, room - 1)] : []
-    if (n.places && !onPage) {
+    if (n.places) {
       const names = n.places.map(r => clean(r.label)), col = Math.max(...names.map(sw)) + 3, rows = n.places.map((r, i) => [line(`${theme.dot(r.dot)} ${theme.pair(names[i], clean(r.tag), col)}`), ...(r.sub ? wrap(r.sub, w - 4).map(l => ({ ...line(l, DIM), indent: 4 })) : [])])
       return under(T.MCP.heading, rows.flat())
     }
-    if (n.inside && !onPage) {
+    if (n.inside) {
       const rows = itemsOf(n.inside()), most = rows.length > room - 1 ? room - 2 : rows.length
       return under(T.CAP.inside, [...rows.slice(0, Math.max(0, most)).map(r => line(`${clean(r.label)}${factText(r) ? `  ${DIM}${factText(r).replace(/ +/g, ' ')}${PLAIN}` : ''}`)), ...(most < rows.length ? [line(T.VIEW.moreItems(rows.length - most), DIM)] : [])])
     }
-    if (n.files?.length && !onPage) {
+    if (n.files?.length) {
       const files = under(T.MCP.heading, n.files.map(p => pathLine(p, w))), biggest = room - files.length - 1
       return [...files, ...(biggest > 1 && n.measured.length ? [line(), ...biggestLines(n.measured, w, biggest)] : [])]
     }
-    if (n.measured?.length && !onPage) return biggestLines(n.measured, w, room)
+    if (n.measured?.length) return biggestLines(n.measured, w, room)
     if (!n.outline) return []
     const o = outlineOf(n.outline)
     if (!o) return []
@@ -956,7 +957,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     const bean = renderMascot(mood, { color, ascii: !utf8, depth, ambiguous, n: keys || found.length })
     return { ...bean, say: theme.say(mood !== 'tidy' ? bean.say : pending() || (scope === 'repo' ? T.SCOPE.allClear : bean.say)) } // it is not all tidy before everything was looked at
   }
-  function listLines(v, w, h, { inlineAt = null, rows = v.rows } = {}) { // list pane, windowed so the selection (and its inline block) stays visible. rows: only some of them
+  function listLines(v, w, h, rows = v.rows) { // list pane, windowed so the selection stays visible. rows: only some of them
     const n = node(v.fr.id), items = itemsOf(rows)
     let out = []
     if (!['top', 'cat', 'list'].includes(n.kind)) {
@@ -978,11 +979,10 @@ export function runTui({ color = true, theme: wanted } = {}) {
     const sizeW = Math.max(0, ...barred.map(r => sw(r.tag))), nameW = Math.max(12, Math.min(inner - sizeW - 4 - BAR_MIN, Math.max(0, ...measured.map(r => sw(clean(r.label))))))
     const barCells = Math.min(60, inner - nameW - sizeW - 4)
     const withBar = r => `${fit(clean(r.label), nameW)}  ${DIM}${r.bar ? fit(r.tag, sizeW) : r.tag}${PLAIN}${r.bar ? '  ' + theme.bar(r.bar, barCells, r) : ''}`
-    let a = 0, b = 0, blockH = 0, afterBlock = false
+    let a = 0, b = 0
     for (const r of rows) {
-      if (r.gap) { if (afterBlock) blockH--; else out.push(line()); afterBlock = false; continue } // the block already ends in a blank
-      afterBlock = false
-      if (r.h) out.push(heading(clean(r.h)))
+      if (r.gap) out.push(line())
+      else if (r.h) out.push(heading(clean(r.h)))
       else if (!r.id) out.push(...wrap(clean(r.note), w - 2).map(l => line('  ' + l, DIM)))
       else {
         const sel = r.id === v.sel, label = clean(r.label), below = overflows(r), at = Math.max(beside(r), Math.min(tagCol, inner - least(r)))
@@ -990,20 +990,12 @@ export function runTui({ color = true, theme: wanted } = {}) {
         out.push({ item: r, sel, t: r.tag && inBars(r) ? withBar(r) : facts.get(r) && !below ? `${label}${' '.repeat(at - sw(label))}${drawFacts(r, inner - at)}` : label })
         if (below && sw(facts.get(r)) <= inner - 2) out.push({ ...line(drawFacts(r)), indent: 4 + dots })
         else if (below || r.sub) out.push(...wrap(below ? facts.get(r) : r.sub, inner - 2).map(l => ({ ...line(l, DIM), indent: 4 + dots })))
-        if (sel && inlineAt) { out.push(line(), ...inlineAt.map(l => ({ ...l, indent: 4 })), line()); blockH = inlineAt.length + 2; afterBlock = true }
         if (sel) b = out.length
       }
     }
     if (!rows.length && scope === 'repo' && ['cat', 'list', 'agent'].includes(n.kind)) out.push(...wrap(T.SCOPE.emptyPage, w - 2).map(l => line('  ' + l, DIM)))
     else if (!rows.length && ['cat', 'list'].includes(n.kind)) out.push(line('  ' + T.LABEL.empty, DIM))
-    if (n.kind === 'cap' && !explaining && size().cols < WIDE_MIN_COLS) out.push(...explainLines(v.fr.id, w)) // on a wide one this stands beside it
-    // On a low terminal nothing stands beside the page of an item, so what is in it goes below, where there is room.
-    if (!inlineAt && !leaf() && size().cols < WIDE_MIN_COLS && !['top', 'cat', 'list'].includes(n.kind)) {
-      const parts = partLines(v.fr.id, w, h - out.length - 1, { page: true })
-      if (parts.length) out.push(line(), ...parts)
-    }
-    // Scroll as if Explain were closed, then only as far as needed to show the block: the list moves as little as possible.
-    let start = Math.max(0, Math.min(a - Math.floor(h / 2), out.length - blockH - h))
+    let start = Math.max(0, Math.min(a - Math.floor(h / 2), out.length - h)) // the list moves as little as possible
     start = Math.min(a, Math.max(start, b - h))
     if (v.at === 0 && b <= h) start = 0 // a page opens on its title and facts
     const shown = out.slice(start, start + h)
@@ -1032,7 +1024,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
     return out
   }
 
-  // ---- views: what v shows about the selected row, beside the list or below it ----
+  // ---- views: what v shows about the selected row, beside the list ----
   // Rows for as many of these lines as fit; { rows, whole }. show(line, i) gives the wrapped rows of one line.
   function fill(lines, room, show) {
     const rows = []
@@ -1065,23 +1057,22 @@ export function runTui({ color = true, theme: wanted } = {}) {
     else if (o.kind === 'script') out.push(...o.code.slice(0, Math.min(8, max - out.length)).map(l => numbered({ x: fit(clean(l.text), w - 6).trimEnd(), n: l.line })))
     return [...out, ...singles]
   }
-  function readLines(id, w, h, roomy) { // built only from what preview() returned, so from redacted lines
+  function readLines(id, w, h) { // built only from what preview() returned, so from redacted lines
     const target = fileOf(id), say = (text, s = '') => wrap(clean(text), w).map(l => line(l, s))
     if (!target) return say(T.VIEW.noFile, DIM)
-    const p = preview(target), { file } = node(target), n = node(id), gap = roomy ? [line()] : [], parts = file.mark ? null : outlineOf(target)
+    const p = preview(target), { file } = node(target), n = node(id), parts = file.mark ? null : outlineOf(target)
     if (!p.ok) return [...say(file.path, DIM), ...say(T.PREVIEW.missing, DIM)]
     if (p.blocked) return [...say(file.path, DIM), ...p.lines.flatMap(l => say(l))]
     const skill = n.kind === 'skill', md = parts?.kind === 'headings' ? parts : null, atStart = n.facts.filter(([k]) => k === T.FACT.memory)
     const out = []
-    if (skill && md?.about) out.push(...summarize(clean(md.about), w, roomy ? 4 : 2).map(l => line(l)), ...gap)
+    if (skill && md?.about) out.push(...summarize(clean(md.about), w, 4).map(l => line(l)), line())
     const facts = [...(skill ? n.facts.filter(([k]) => k === T.FACT.starts) : [[T.FACT.file, file.path]]), ...atStart]
     out.push(...factLines(facts, w))
     out.push(...say([p.truncated ? '' : `${T.VIEW.lines(p.totalLines)}.`, file.focus ? T.PREVIEW.part(file.focus) : '', p.redactedCount ? T.PREVIEW.hidden(p.redactedCount) : ''].filter(Boolean).join(' '), DIM).filter(l => l.t))
     if (p.truncated) out.push(...say(T.VIEW.cut(p.lines.length), GOLD))
-    out.push(...gap)
+    out.push(line())
     if (parts?.items.length || parts?.singles.length) {
-      out.push(heading(parts.kind === 'sections' ? T.VIEW.sections : T.VIEW.outline), ...structureLines(parts, w, Math.max(2, Math.floor((h - out.length) / 2))), line())
-      if (roomy) out.push(heading(T.VIEW.text))
+      out.push(heading(parts.kind === 'sections' ? T.VIEW.sections : T.VIEW.outline), ...structureLines(parts, w, Math.max(2, Math.floor((h - out.length) / 2))), line(), heading(T.VIEW.text))
     }
     const room = Math.max(0, h - out.length - 1) // the last row says how to read on
     const enough = l => clean(l).slice(0, (room + 1) * w) // a file can be one huge line: wrap no more of it than can be seen
@@ -1117,11 +1108,11 @@ export function runTui({ color = true, theme: wanted } = {}) {
     const why = state.loading.memory ? T.VALUE.counting : !state.memory ? T.MEMORY.failed : { skill: T.VIEW.skillNotRead, mcp: T.VIEW.serverNotMeasured }[n.kind] || T.VIEW.notRead
     return wrap(why, w).map(l => line(l))
   }
-  function viewLines(v, w, h, { roomy }) {
+  function viewLines(v, w, h) {
     const bar = line(VIEWS.map(x => x === chosen ? `${GREEN}${BOLD}[${T.VIEW.names[x]}]${PLAIN}${NO_INK}` : T.VIEW.names[x]).join('  '))
-    const head = roomy ? [bar, line(), ...(chosen === 'overview' || inFrame(node(v.sel).title, w) ? [] : [...titleLines(node(v.sel).title, w), line()])] : [bar]
+    const head = [bar, line(), ...(chosen === 'overview' || inFrame(node(v.sel).title, w) ? [] : [...titleLines(node(v.sel).title, w), line()])]
     const room = Math.max(1, h - head.length)
-    const body = { overview: () => glance(v.sel, w, { h: room }), read: () => readLines(v.sel, w, room, roomy), tools: () => toolLines(v.sel, w), memory: () => weightLines(v.sel, v.fr.id === 'cat:memory' && !v.fr.filter ? itemsOf(node(v.fr.id).rows(true)) : v.items, w) }[chosen]()
+    const body = { overview: () => glance(v.sel, w, { h: room }), read: () => readLines(v.sel, w, room), tools: () => toolLines(v.sel, w), memory: () => weightLines(v.sel, v.fr.id === 'cat:memory' && !v.fr.filter ? itemsOf(node(v.fr.id).rows(true)) : v.items, w) }[chosen]()
     return [...head, ...body].slice(0, h)
   }
 
@@ -1135,7 +1126,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
   }
 
   let frameNo = 0, forceClear = false, page = 10 // page = how far PageUp and PageDown go: what the last frame could show
-  function footer(v, cols, wide) {
+  function footer(v, cols) {
     const items = v.items.length > 0
     const keys = change.phase === 'preview' ? [confirmable() ? 'apply' : null, 'cancel', change.more ? 'scroll' : null, 'quit'].filter(Boolean)
       : change.phase === 'help' ? [change.more ? 'scroll' : null, 'closeKeys', 'quit'].filter(Boolean)
@@ -1145,7 +1136,7 @@ export function runTui({ color = true, theme: wanted } = {}) {
         !explaining && !leaf() && v.fr.filter ? 'clearSearch' : stack.length > 1 ? (explaining ? 'backOnly' : 'back') : null, // each key is named once
         explaining ? 'close' : 'explain', listing() && items && !explaining ? 'view' : null, canStart() && fixTarget() ? 'fix' : null, canStart() && undo.length ? 'undo' : null, leaf() || v.fr.filter ? null : 'search', scope === 'repo' ? 'scopeAll' : state.project.inRepo ? 'scopeProject' : 'scopeFolder', 'theme', 'keys', 'quit'].filter(Boolean)
     const say = long => keys.map(k => T.FOOTER[k][long ? 1 : 0]).join(long ? '    ' : '  ')
-    const long = wide && sw(say(true)) <= cols - 4, text = () => say(long) // shorter words before fewer keys
+    const long = sw(say(true)) <= cols - 4, text = () => say(long) // shorter words before fewer keys
     const tab = ['scopeAll', 'scopeProject', 'scopeFolder']
     for (const k of stack.length > 1 ? ['theme', ...tab, 'search', 'move', 'scroll', 'undo', 'fix', 'view', 'explain', 'keys'] : ['theme', 'search', 'move', 'undo', 'fix', 'view', 'explain', 'keys', ...tab]) if (sw(text()) > cols - 4 && keys.includes(k)) keys.splice(keys.indexOf(k), 1)
     return text()
@@ -1167,7 +1158,8 @@ export function runTui({ color = true, theme: wanted } = {}) {
     if (infoW + 2 <= free) segs.push({ row: 0, x: cols - x - placeW - 3 - infoW, w: infoW, t: info, s: wait ? DIM : '' })
   }
   function buildSegments() { // [{ row, x, w, t, s, bar }]
-    const { cols, rows } = size(), wide = cols >= WIDE_MIN_COLS, v = view()
+    const { cols, rows } = size(), v = view()
+    if (tooSmall({ cols, rows })) return notice(v, cols, rows)
     // Pieces of the theme are printed as they are; everything else is cut or filled to w cells.
     const segs = [], frames = [], pieces = list => { for (const p of list) if (p.row < rows) segs.push({ ...p, exact: true }) }
     const box = (x, w, title, { y = bodyTop - 1, rows: high = h, inner = w - M * 2, ...more } = {}) => { const f = { x, y, w, h: high + 2 }; frames.push(f); pieces(theme.frame({ ...f, title: inFrame(title, inner), ambiguous, ...more })) }
@@ -1187,56 +1179,42 @@ export function runTui({ color = true, theme: wanted } = {}) {
     }
     lastSummary = null
     // Rows: header, (line), (search), frame, body, frame, (line), footer. Low terminals do without the lines: there the frame comes right below the header.
-    const M = 2, airy = rows >= 30 ? 1 : 0, searching = typing || !!v.fr.filter, bodyTop = 2 + airy + (searching ? 1 : 0), h = Math.max(1, rows - bodyTop - 2 - airy), full = cols - M * 2
-    const shownView = v.sel ? activeView() : null, split = !wide && change.phase === 'idle' && !!shownView && shownView !== 'overview'
-    let div = null, fits = true, listEnd = bodyTop + h
+    const M = 2, airy = rows >= 30 ? 1 : 0, searching = typing || !!v.fr.filter, bodyTop = 2 + airy + (searching ? 1 : 0), h = rows - bodyTop - 2 - airy, full = cols - M * 2
+    const shownView = v.sel ? activeView() : null
+    let fits = true
     const changing = change.phase !== 'idle', changeTitle = change.phase === 'help' ? T.FRAME.keys : change.undo ? T.FRAME.undo : T.FRAME.fix
-    const stacked = v.fr.id === 'top' && !v.fr.filter && !leaf() && !changing && h >= 10 && (wide || !explaining || explainLines(v.target, full).length <= h - 5) // without the room everything is one list
+    const stacked = v.fr.id === 'top' && !v.fr.filter && !leaf() && !changing
     const sweep = v.fr.id === 'top' && !v.fr.filter && findings().length > 0
     const where = !leaf() && v.fr.id !== 'top' && !v.fr.filter && v.items.length > 1 ? T.LABEL.position(v.at + 1, v.items.length) : ''
     const lineNow = () => { const p = preview(top().id); return p.ok && !p.blocked ? T.PREVIEW.position(top().srcLine || 1, p.totalLines) : '' } // once previewLines() has scrolled
     const listBox = [v.fr.id !== 'top' ? node(v.fr.id).title : v.fr.filter ? T.LABEL.search : sweep ? T.FRAME.sweep : T.FRAME.home, { count: where, attention: sweep }]
     const listW = Math.max(52, Math.min(68, Math.floor(cols * 0.4 / 8) * 8 - 4)) // one width per terminal size, never per screen
-    let lists = [{ y: bodyTop, h, x: M, w: wide ? listW : full }], pane = null
-    if (wide) { div = M + listW + 3; pane = { y: bodyTop, h, x: div + 3, w: cols - div - 3 - M } }
+    const div = M + listW + 3
+    let lists = [{ y: bodyTop, h, x: M, w: listW }], pane = { y: bodyTop, h, x: div + 3, w: cols - div - 3 - M }
     if (stacked) {
       // The first screen: what is worth a sweep with the bean on top, everything there is below it, and beside that the selected row.
-      const bean = beanSays(), isFind = r => r.id?.startsWith('find:'), isCat = r => r.id?.startsWith('cat:'), onCat = isCat({ id: v.sel })
-      const beanW = full - bean.width - 1 >= 50 ? bean.width + 1 : 0, spots = v.rows.filter(isFind), all = v.rows.filter(isCat)
+      const bean = beanSays(), spots = v.rows.filter(r => r.id?.startsWith('find:')), all = v.rows.filter(r => r.id?.startsWith('cat:'))
       const said = [bean.say, ...v.rows.filter(r => r.note && !r.id && ![T.LABEL.allClear, T.SCOPE.allClear].includes(r.note)).map(r => r.note)] // the bean already says that all is clear
-      const spotLines = said.length + spots.length, wantTop = Math.max(beanW ? bean.rows.length : 0, spotLines), room = h - 2
-      const drawAll = (y, high, w) => { lists.push({ y, h: high, x: M, w }); listLines(v, w, high, { rows: all }).forEach((l, i) => put(y + i, M, w, l)) }
-      const drawSpots = high => {
-        const x = M + (high >= bean.rows.length ? beanW : 0), w = full - x + M, y = bodyTop + said.length, left = Math.max(0, high - said.length)
-        if (x > M) bean.rows.forEach((t, i) => put(bodyTop + i, M, full, { pieces: [{ x: 0, t, s: '' }] }))
-        said.slice(0, high).forEach((t, i) => put(bodyTop + i, x, w, { ...line(t, i ? DIM : BOLD), indent: 2 }))
-        lists.unshift({ y, h: left, x, w })
-        const shown = left ? listLines(v, w, left, { rows: spots }) : []
-        shown.forEach((l, i) => put(y + i, x, w, l))
-        box(0, cols, listBox[0], { ...listBox[1], rows: high, count: spots.length > shown.length ? T.FRAME.more(spots.length - shown.length) : '' })
-      }
-      lists = []
-      if (!wide && explaining) { // the list with the selected row stays, the other one makes room for the words
-        const words = explainLines(v.target, full), high = Math.max(3, Math.min(onCat ? all.length : wantTop, room - words.length))
-        listEnd = bodyTop + high; fits = words.length <= room - high
-        pane = { y: listEnd + 2, h: room - high, x: M, w: full }
-        if (onCat) { drawAll(bodyTop, high, full); box(0, cols, T.FRAME.overview, { rows: high }) } else drawSpots(high)
-        box(0, cols, node(v.target).title, { y: listEnd + 1, rows: pane.h })
-        words.slice(0, pane.h).forEach((l, i) => put(pane.y + i, M, full, l))
-      } else {
-        const right = wide && explaining ? explainPane(v, pane.w) : []
-        const wantLow = Math.max(all.length, explaining ? right.length : 0), high = Math.max(Math.min(wantTop, explaining ? 3 : 5), Math.min(wantTop, room - wantLow)), y = bodyTop + high + 2, low = room - high
-        fits = !explaining || right.length <= low
-        drawSpots(high); drawAll(y, low, wide ? listW : full)
-        box(0, wide ? M + listW + 2 : cols, T.FRAME.overview, { y: y - 1, rows: low })
-        if (wide) {
-          pane = { ...pane, y, h: low }
-          right.push(...(explaining ? moreFacts(v, pane.w) : glance(v.sel, pane.w, { h: low })))
-          box(div, cols - div, node(v.sel).title, { y: y - 1, rows: low, inner: pane.w })
-          right.slice(0, low).forEach((l, i) => put(y + i, pane.x, pane.w, l))
-        }
-      }
-    } else if (wide) {
+      const wantTop = Math.max(bean.rows.length, said.length + spots.length), room = h - 2, right = explaining ? explainPane(v, pane.w) : []
+      const wantLow = Math.max(all.length, right.length), high = Math.max(Math.min(wantTop, explaining ? 3 : 5), Math.min(wantTop, room - wantLow)), low = room - high
+      fits = !explaining || right.length <= low
+
+      const beside = high >= bean.rows.length ? bean.width + 1 : 0, spotBox = { y: bodyTop + said.length, h: Math.max(0, high - said.length), x: M + beside, w: full - beside }
+      if (beside) bean.rows.forEach((t, i) => put(bodyTop + i, M, full, { pieces: [{ x: 0, t, s: '' }] }))
+      said.slice(0, high).forEach((t, i) => put(bodyTop + i, spotBox.x, spotBox.w, { ...line(t, i ? DIM : BOLD), indent: 2 }))
+      const shown = spotBox.h ? listLines(v, spotBox.w, spotBox.h, spots) : []
+      shown.forEach((l, i) => put(spotBox.y + i, spotBox.x, spotBox.w, l))
+      box(0, cols, listBox[0], { ...listBox[1], rows: high, count: spots.length > shown.length ? T.FRAME.more(spots.length - shown.length) : '' })
+
+      const lowBox = { y: bodyTop + high + 2, h: low, x: M, w: listW }
+      lists = [spotBox, lowBox]
+      listLines(v, listW, low, all).forEach((l, i) => put(lowBox.y + i, M, listW, l))
+      box(0, M + listW + 2, T.FRAME.overview, { y: lowBox.y - 1, rows: low })
+      pane = { ...pane, y: lowBox.y, h: low }
+      right.push(...(explaining ? moreFacts(v, pane.w) : glance(v.sel, pane.w, { h: low })))
+      box(div, cols - div, node(v.sel).title, { y: pane.y - 1, rows: low, inner: pane.w })
+      right.slice(0, low).forEach((l, i) => put(pane.y + i, pane.x, pane.w, l))
+    } else {
       const { x: rx, w: rw } = pane
       listLines(v, listW, h).forEach((l, i) => put(bodyTop + i, M, listW, l))
       box(0, M + listW + 2, ...listBox)
@@ -1250,36 +1228,12 @@ export function runTui({ color = true, theme: wanted } = {}) {
       if (changing) {}
       else if (alone && !explaining) right = explainPane(v, rw)
       else if (leaf()) right.push(...previewLines(rw, rest))
-      else if (shownView) right = viewLines(v, rw, h, { roomy: true })
+      else if (shownView) right = viewLines(v, rw, h)
       else if (v.sel) {
         right.push(...(right.length ? moreFacts(v, rw) : glance(v.sel, rw, { h })))
       }
       box(div, cols - div, changing ? changeTitle : leaf() || explaining || alone ? node(v.target).title : v.sel ? node(v.sel).title : '', { count: leaf() && !changing ? lineNow() : '', inner: rw })
       right.slice(0, h).forEach((l, i) => put(bodyTop + i, rx, rw, l))
-    } else if (changing) {
-      lists = []
-      box(0, cols, changeTitle)
-      changeBlock(full, h).forEach((l, i) => put(bodyTop + i, M, full, l))
-      fits = !change.more
-    } else if (leaf()) {
-      const block = explaining ? [...explainLines(v.target, full), line()] : []
-      fits = block.length < h
-      ;[...block, ...previewLines(full, h - block.length)].slice(0, h).forEach((l, i) => put(bodyTop + i, M, full, l))
-      box(0, cols, node(v.target).title, { count: lineNow() })
-    } else if (split) {
-      const listH = Math.min(5, Math.max(1, h - 4))
-      listEnd = bodyTop + listH
-      lists[0].h = listH; pane = { y: listEnd + 1, h: h - listH - 1, x: M, w: full }
-      box(0, cols, listBox[0], { ...listBox[1], joint: listEnd })
-      listLines(v, full, listH).forEach((l, i) => put(bodyTop + i, M, full, l))
-      viewLines(v, full, h - listH - 1, { roomy: false }).forEach((l, i) => put(listEnd + 1 + i, M, full, l))
-    } else {
-      box(0, cols, ...listBox)
-      const inline = explaining ? explainLines(v.target, full - 4) : null
-      fits = !inline || inline.length + 3 <= h
-      const noRows = inline && !v.sel
-      const ls = noRows ? [...inline, line(), ...listLines(v, full, h)].slice(0, h) : listLines(v, full, h, { inlineAt: inline })
-      ls.forEach((l, i) => put(bodyTop + i, M, full, l))
     }
     header(segs, pieces, cols)
     if (airy) pieces([theme.rule(1, 0, cols, ambiguous), theme.rule(rows - 2, 0, cols, ambiguous)])
@@ -1288,8 +1242,27 @@ export function runTui({ color = true, theme: wanted } = {}) {
       if (fw) segs.push({ row: 1 + airy, x: cols - M - fw, w: fw, t: found, s: DIM })
       segs.push({ row: 1 + airy, x: M, w: full - (fw ? fw + 2 : 0), t: `${v.fr.id === 'top' ? T.LABEL.searchAll : T.LABEL.search}: ${plain(v.fr.filter)}${typing ? '_' : ''}`, s: GREEN + BOLD })
     }
-    segs.push({ row: rows - 1, x: M, w: full, t: footer(v, cols, wide), s: DIM })
-    return { segs, info: { theme: themeName, scope, frame: v.fr.id, page: change.phase === 'help' ? 'help' : changing ? 'change:' + change.phase : top().id, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && !changing, fits, typing, filter: v.fr.filter, mode: wide ? 'wide' : 'narrow', cols, rows, div, frames, ambiguous, bodyTop, bodyEnd: bodyTop + h, listEnd, lists, pane, stacked, view: listing() ? chosen || 'overview' : null, split, summary: lastSummary, ready: !Object.values(state.loading).some(Boolean) } }
+    segs.push({ row: rows - 1, x: M, w: full, t: footer(v, cols), s: DIM })
+    return { segs, info: { ...told(v, cols, rows), fits, div, frames, bodyTop, bodyEnd: bodyTop + h, lists, pane, stacked, summary: lastSummary } }
+  }
+  // What the tests are told about every frame, whether the page is drawn or waits behind the notice.
+  function told(v, cols, rows) {
+    const phase = change.phase, page = phase === 'help' ? 'help' : phase !== 'idle' ? 'change:' + phase : top().id
+    return { theme: themeName, scope, frame: v.fr.id, page, sel: v.sel, index: v.at, items: v.items.length, explain: explaining && phase === 'idle', typing, filter: v.fr.filter, cols, rows, ambiguous, view: listing() ? chosen || 'overview' : null, small: tooSmall({ cols, rows }), ready: !Object.values(state.loading).some(Boolean) }
+  }
+  function notice(v, cols, rows) { // all there is until the window is large enough. The page below it stays as it is
+    const N = T.SMALL, info = { ...told(v, cols, rows), fits: true, div: null, frames: [], lists: [], pane: null, stacked: false, summary: null }
+    if (cols < 42 || rows < 11) return { segs: [N.short(MIN_COLS, MIN_ROWS, cols, rows), T.FOOTER.quit[0]].slice(0, rows).map((t, row) => ({ row, x: 0, w: cols, t, s: '' })), info }
+    const bean = cols < 64 || rows < 14 ? null : renderMascot('attention', { color, ascii: !utf8, depth, ambiguous }), x = bean ? bean.width + 5 : 2
+    const words = [
+      line(cols >= MIN_COLS ? N.taller : rows >= MIN_ROWS ? N.wider : N.bigger, BOLD), line(),
+      line(theme.pair(N.now, N.size(cols, rows), 9)), line(theme.pair(N.needed, N.least(MIN_COLS, MIN_ROWS), 9)), line(),
+      line(N.opens), line(), line(N.noRoom), line(N.command, GREEN + BOLD),
+    ]
+    const y = 1 + Math.floor((rows - 2 - words.length) / 2)
+    const segs = [{ row: 0, x: 2, t: theme.brand, s: '', exact: true }, ...words.map((l, i) => ({ row: y + i, x, w: cols - x, ...l })), { row: rows - 1, x: 2, w: cols - 2, t: T.FOOTER.quit[0], s: DIM }]
+    bean?.rows.forEach((t, i) => segs.push({ row: y + Math.floor((words.length - bean.rows.length) / 2) + i, x: 2, t, s: '', exact: true }))
+    return { segs, info }
   }
   function render() {
     const { rows } = size(), { segs, info } = buildSegments()
@@ -1303,8 +1276,8 @@ export function runTui({ color = true, theme: wanted } = {}) {
       out += `${at}${sg.s}${sg.bar ? fit(sg.t, sg.w) : fit(sg.t, sg.w).trimEnd()}\x1b[0m`
     }
     process.stdout.write(out + '\x1b[?2026l')
-    change.seen = true
-    if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, ...info }) + '\n') } catch {}
+    change.seen = change.phase !== 'idle' && !info.small // only what was really on screen can be confirmed, and a notice in between takes that back
+    if (stateFd) try { fs.writeSync(stateFd, JSON.stringify({ f: ++frameNo, seen: change.seen, ...info }) + '\n') } catch {}
   }
 
   // ---- input ----
@@ -1381,8 +1354,9 @@ export function runTui({ color = true, theme: wanted } = {}) {
   }
   function handle(k) {
     if (k === '\x03') quit(130)
-    const told = /^\x1b\[1;([23])R$/.exec(k)
-    if (told) { ambiguous = Number(told[1]) - 1; return }
+    const width = /^\x1b\[1;([23])R$/.exec(k)
+    if (width) { ambiguous = Number(width[1]) - 1; return }
+    if (tooSmall()) { if (k === 'q') quit(0); return } // no key may act on a page that nobody sees
     themeChanged = false
     const nav = k[0] === '\x1b' ? KEYS[k.slice(1).replace('O', '[')] : null
     if (change.phase !== 'idle') return handleChange(k, nav)

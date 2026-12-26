@@ -44,7 +44,7 @@ npx mamemop          # browse interactively
 npx mamemop status   # quick health check
 ```
 
-In an interactive terminal, `mamemop` on its own opens the TUI, the same as `mamemop tui`. When piped, run without a terminal, or given `--json`, it prints the `status` health check instead, so scripts keep working.
+In an interactive terminal, `mamemop` on its own opens the TUI, the same as `mamemop tui`. It needs a window of at least 110 x 24; every other command works at any size. When piped, run without a terminal, or given `--json`, it prints the `status` health check instead, so scripts keep working.
 
 Or run it from source:
 
