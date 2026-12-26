@@ -1103,11 +1103,67 @@ test('planImpact sees a private value as soon as it is written', () => {
   } finally { h.end() }
 })
 
-test('a folder with read-only parts is restored completely', () => {
+for (const variant of ['script', 'extra file', 'empty directory', 'link target', 'entry kind']) {
+  test(`duplicate-skill blocks differing ${variant} in preview and apply`, () => {
+    const h = changeHome('bundle')
+    try {
+      const roots = ['.agents/skills/demo', '.codex/skills/demo']
+      for (const [i, root] of roots.entries()) {
+        h.put(`${root}/SKILL.md`, 'Body.\n')
+        h.put(`${root}/scripts/check.sh`, i && variant === 'script' ? 'echo B' : 'echo A')
+        if (i && variant === 'extra file') h.put(`${root}/.extra`, 'extra')
+        if (!i && variant === 'empty directory') fs.mkdirSync(h.at(root, 'empty'))
+        if (i && variant === 'entry kind') h.put(`${root}/ref`, 'SKILL.md')
+        else fs.symlinkSync(i && variant === 'link target' ? './SKILL.md' : 'SKILL.md', h.at(root, 'ref'))
+      }
+      const snapshot = () => roots.map(root => {
+        assert.ok(fs.lstatSync(h.at(root)).isDirectory())
+        return fs.readdirSync(h.at(root), { recursive: true }).sort().map(rel => {
+          const p = h.at(root, rel), st = fs.lstatSync(p)
+          return [rel, st.ino, st.isSymbolicLink() ? fs.readlinkSync(p) : st.isFile() ? fs.readFileSync(p) : null]
+        })
+      })
+      const before = snapshot()
+      for (const apply of [false, true]) {
+        const run = M.executePlan(h.fix('duplicate-skill'), { homeDir: h.homeDir, apply })
+        assert.equal(run.results[0].status, apply ? 'skipped-blocked' : 'blocked')
+        assert.match(run.results[0].blocked, /manual/i)
+        assert.equal(run.backupDir, null)
+        assert.deepEqual(snapshot(), before)
+      }
+    } finally { h.end() }
+  })
+}
+
+test('duplicate-skill rechecks bundled files after planning', () => {
+  const h = changeHome('stale')
+  try {
+    for (const root of ['.agents', '.codex']) {
+      h.put(`${root}/skills/demo/SKILL.md`, 'Body.\n')
+      h.put(`${root}/skills/demo/scripts/check.sh`, 'original')
+    }
+    const rows = h.fix('duplicate-skill')
+    assert.equal(rows[0].blocked, null)
+    h.put('.codex/skills/demo/scripts/check.sh', 'changed')
+    const run = applyIn(h, rows)
+    assert.equal(run.results[0].status, 'skipped-blocked')
+    assert.match(run.results[0].blocked, /manual/i)
+    assert.equal(run.backupDir, null)
+    assert.equal(h.read('.codex/skills/demo/scripts/check.sh'), 'changed')
+    assert.equal(h.read('.agents/skills/demo/scripts/check.sh'), 'original')
+  } finally { h.end() }
+})
+
+test('duplicate-skill restores an identical bundle with read-only parts', () => {
   const h = changeHome('tree')
   try {
-    for (const root of ['.agents', '.codex']) h.put(`${root}/skills/twin/SKILL.md`, 'same\n')
-    h.put('.codex/skills/twin/ref/a.md', 'a\n', 0o440)
+    for (const root of ['.agents', '.codex']) {
+      h.put(`${root}/skills/twin/SKILL.md`, 'same\n')
+      h.put(`${root}/skills/twin/ref/a.md`, 'a\n', 0o440)
+      h.put(`${root}/skills/twin/scripts/check.sh`, 'echo check', 0o755)
+      fs.mkdirSync(h.at(root, 'skills/twin/ref/nested'))
+      fs.symlinkSync('../SKILL.md', h.at(root, 'skills/twin/ref/link'))
+    }
     fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o555)
     const [row] = h.fix('duplicate-skill').filter(r => r.target.includes('.codex'))
     fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o755)
@@ -1117,6 +1173,10 @@ test('a folder with read-only parts is restored completely', () => {
     doc.items[0].entries.find(e => e.rel === 'ref').mode = 0o555
     fs.writeFileSync(manifest, JSON.stringify(doc))
     assert.equal(M.restoreBackup({ id: idOf(run), homeDir: h.homeDir, apply: true, discard: true }).discarded, true)
+    assert.ok(fs.lstatSync(h.at('.codex/skills/twin')).isDirectory())
+    assert.ok(fs.statSync(h.at('.codex/skills/twin/ref/nested')).isDirectory())
+    assert.equal(h.read('.codex/skills/twin/scripts/check.sh'), 'echo check')
+    assert.equal(fs.readlinkSync(h.at('.codex/skills/twin/ref/link')), '../SKILL.md')
     assert.deepEqual([modeOf(h.at('.codex/skills/twin/ref')), modeOf(h.at('.codex/skills/twin/ref/a.md')), h.read('.codex/skills/twin/ref/a.md')], [0o555, 0o440, 'a\n'])
     fs.chmodSync(h.at('.codex/skills/twin/ref'), 0o755)
   } finally { h.end() }
