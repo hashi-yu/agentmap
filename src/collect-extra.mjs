@@ -938,14 +938,16 @@ function diffProjects(beforeCount, afterCount, rows) {
   })
 }
 
+export class InvalidSnapshotDirectoryError extends Error {}
+
 export function collectDiff({ save = false } = {}) {
   const dir = path.join(os.tmpdir(), 'mamemop-cache')
   const file = path.join(dir, 'snapshot.json')
   const currentAt = new Date().toISOString()
-  const state = snapshotState()
-
-  if (!lstatSafe(dir)?.isDirectory()) throw new Error('Invalid snapshot directory')
+  // snapshotState can write other cache files, so validate the directory first.
+  if (!lstatSafe(dir)?.isDirectory()) throw new InvalidSnapshotDirectoryError('Invalid snapshot directory')
   fs.chmodSync(dir, 0o700)
+  const state = snapshotState()
   const stat = lstatSafe(file)
   const raw = stat?.isFile() ? readJson(file) : null
   const previous = raw?.state && typeof raw.state === 'object' ? raw : null

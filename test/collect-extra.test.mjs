@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { claudeConfigDir, codexHome, piAgentDir } from '../src/config-roots.mjs'
 
 const MODULE = new URL('../src/collect-extra.mjs', import.meta.url).href
@@ -326,4 +327,41 @@ test('collectHere skips blocked credential files without reading them', t => {
   assert.ok(here.instructions.some(i => i.path === '~/projects/app/CLAUDE.md'))
   assert.ok(!here.instructions.some(i => i.path === '~/alt-claude/CLAUDE.md' || i.path === '~/alt-pi/AGENTS.md'))
   assert.ok(!r.stdout.includes(sentinel))
+})
+
+function runDiff({ home, tmp, repo }, ...args) {
+  const cli = fileURLToPath(new URL('../mamemop.mjs', import.meta.url))
+  const env = { HOME: home, TMPDIR: tmp, PATH: '/usr/bin:/bin', NO_COLOR: '1' }
+  const result = spawnSync(process.execPath, [cli, 'diff', ...args], { cwd: repo, env, encoding: 'utf8', timeout: 15000 })
+  assert.ifError(result.error)
+  return result
+}
+
+for (const args of [[], ['--json']]) {
+  test(`${['diff', ...args].join(' ')} rejects a symlinked cache without writing through it`, t => {
+    const fx = configFixture(t, 'diff-link')
+    const target = path.join(fx.tmp, 'target')
+    const snapshot = fx.write(path.join(target, 'snapshot.json'), 'untouched')
+    fs.symlinkSync(target, path.join(fx.tmp, 'mamemop-cache'))
+    const result = runDiff(fx, ...args)
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, 'mamemop: Invalid snapshot directory\n')
+    assert.deepEqual(fs.readdirSync(target), ['snapshot.json'])
+    assert.equal(fs.readFileSync(snapshot, 'utf8'), 'untouched')
+  })
+}
+
+test('diff initializes a snapshot and diff --save replaces it in a regular cache', t => {
+  const fx = configFixture(t, 'diff-save')
+  const file = path.join(fx.tmp, 'mamemop-cache', 'snapshot.json')
+  const first = runDiff(fx)
+  assert.equal(first.status, 0, first.stderr)
+  assert.match(first.stdout, /first snapshot saved/)
+  const original = fs.readFileSync(file, 'utf8')
+  fx.write('.claude/skills/new-skill/SKILL.md', skillFile('new-skill'))
+  const saved = runDiff(fx, '--save')
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.match(saved.stdout, /saved as the new baseline/)
+  assert.notEqual(fs.readFileSync(file, 'utf8'), original)
 })
