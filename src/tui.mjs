@@ -387,9 +387,10 @@ export function runTui({ color = true, theme: wanted } = {}) {
       else {
         const c = caps[cap] && capability(tool, cap)
         if (!c) continue
-        if (c.state === 'set' && (found || [...c.extra, ...c.listed].some(x => x.scope === 'repo'))) set.push(to(cap, ...capFacts(tool, cap, c)))
+        const ready = found || cap === 'skills' // skills in a folder that tools share are there for a tool that is not
+        if (c.state === 'set' && (ready || [...c.extra, ...c.listed].some(x => x.scope === 'repo'))) set.push(to(cap, ...capFacts(tool, cap, c)))
+        else if (c.state === 'global' && ready) set.push(to(cap, C.forAll))
         else if (!found || c.state === 'set') continue
-        else if (c.state === 'global') set.push(to(cap, C.forAll))
         else if (c.spec.old || scope === 'repo' && !c.spec.main.repo) continue // never suggested, or not a thing a project can have
         else if (c.state === 'unsure') unsure.push(to(cap, C.notRead))
         else unset.push(to(cap, T.CAPABILITY[cap].short))

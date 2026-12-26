@@ -132,6 +132,56 @@ test('a file that cannot be read cleanly never makes anything "not set up"', t =
   assert.deepEqual(o.antigravity.caps.plugins.unsure.global, [{ path: '~/.gemini/config/plugins/', broken: false }])
 })
 
+// Every settings file there is, and every key anything looks at, with values nobody expects there.
+const FILES = ['.claude/settings.json', '.claude/settings.local.json', '.claude.json', '.claude/plugins/installed_plugins.json', '.codex/hooks.json', '.agents/.skill-lock.json', '.pi/agent/settings.json', '.pi/agent/mcp.json',
+  '.gemini/antigravity-cli/settings.json', '.gemini/settings.json', '.gemini/config/hooks.json', '.gemini/config/mcp_config.json', '.gemini/antigravity/mcp_config.json', '.config/opencode/opencode.json', '.config/opencode/opencode.jsonc', '.config/opencode/cli.json',
+  ...['.claude/settings.json', '.claude/settings.local.json', '.mcp.json', '.codex/hooks.json', '.pi/settings.json', '.pi/mcp.json', '.agents/mcp_config.json', '.agents/hooks.json', 'opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'].map(f => 'app/' + f)]
+const KEYS = ['top', 'sections', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'model', 'permissions', 'sandbox', 'outputStyle', 'hooks', 'env', 'enabledPlugins', 'skillOverrides', 'skillUsage', 'mcpServers', 'mcp', 'projects', 'disabledMcpjsonServers', 'plugins', 'plugin', 'skills', 'packages', 'extensions',
+  'prompts', 'themes', 'theme', 'agents', 'agent', 'commands', 'command', 'default_agent', 'defaultProvider', 'defaultModel', 'defaultThinkingLevel', 'agentMode', 'enableTerminalSandbox', 'colorScheme']
+const ODD = ['true', 'false', '0', '7', 'null', '""', '"x"', '[]', '{}', '[null]', '[true, 7, "x", [], {}]', '{"a":null}', '{"a":true}', '{"a":7}', '{"a":"x"}', '{"a":[null, true, {}]}', '{"a":[{"hooks":true}]}', '{"a":[{"hooks":[null, 7, {"command":7}, {"command":{"toString":1}}]}]}',
+  '{"a":{"command":true,"args":[{"toString":1}],"env":[1]}}', '{"a":{"version":{},"projectPath":7,"source":{},"installedAt":7}}', '{"a":{"usageCount":"3","lastUsedAt":"x"}}', '{"__proto__":{"a":1},"constructor":true}', '['.repeat(3000) + ']'.repeat(3000)]
+const oddDocs = () => [...ODD, ...ODD.map(v => `{${KEYS.map(k => `${JSON.stringify(k)}:${v}`).join()}}`), ...KEYS.map(k => `{${JSON.stringify(k)}:true}`)]
+
+test('a key or a value that nobody expects stops nothing, in any settings file', t => {
+  const { home, read } = setUp(t, Object.fromEntries(FILES.map(f => [f, '{}'])))
+  for (const doc of oddDocs()) {
+    for (const f of FILES) fs.writeFileSync(path.join(home, f), doc)
+    let o
+    assert.doesNotThrow(() => { o = read() }, doc.slice(0, 200))
+    for (const id of IDS) for (const c of Object.values(o[id].caps)) assert.ok(c.items.every(i => typeof i.label === 'string' && i.label), doc.slice(0, 200))
+  }
+  for (const f of FILES) fs.writeFileSync(path.join(home, f), '{"top":true}')
+  assert.deepEqual(values(read().opencode), { model: 'absent', agent: 'absent', theme: 'absent' })
+  assert.ok(free(read().opencode).includes('mcp'), 'an unknown key says nothing about what is set up')
+})
+
+test('and none of them stops the app from starting', t => {
+  const { home } = setUp(t, { ...Object.fromEntries(FILES.map(f => [f, '{}'])), '.agents/skills/a/SKILL.md': '---\nname: a\n---\n', '.codex/config.toml': 'top = true\nsections = 1\nhooks = true\nagents = 1\nplugins = []\nmcp_servers = 7\n[mcp_servers.a]\ncommand = true\nargs = 7\n' })
+  const script = `import fs from 'node:fs'; import path from 'node:path'
+    const { loadPhase1 } = await import(${JSON.stringify(new URL('../src/tui-loader.mjs', import.meta.url).href)}), [files, docs] = JSON.parse(fs.readFileSync(0, 'utf8')), failed = []
+    for (const doc of docs) { for (const f of files) fs.writeFileSync(path.join(process.env.HOME, f), doc); try { loadPhase1() } catch (e) { failed.push([doc.slice(0, 200), e.stack.split('\\n').slice(0, 2).join(' ')]) } }
+    process.stdout.write(JSON.stringify(failed))`
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: path.join(home, 'app'), env: { ...process.env, HOME: home, TMPDIR: home }, input: JSON.stringify([FILES, oddDocs()]), encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(out), [])
+})
+
+test('an output style that cannot be named is not called "not set up"', t => {
+  for (const outputStyle of [true, 7, ['x'], 'a name\nwith two lines']) assert.ok(!free(setUp(t, { '.claude/settings.json': { outputStyle } }).read()['claude-code']).includes('styles'))
+  for (const outputStyle of [null, '', 'default']) assert.ok(free(setUp(t, { '.claude/settings.json': { outputStyle } }).read()['claude-code']).includes('styles'))
+})
+
+test('a settings file that leads to a store of keys is neither read nor listed, however the links hide it', t => {
+  const { home, read } = setUp(t, { 'elsewhere/models.json': { defaultModel: 'in-the-store', packages: ['npm:in-the-store'] } })
+  fs.mkdirSync(path.join(home, '.pi'))
+  fs.symlinkSync(path.join(home, 'elsewhere'), path.join(home, '.pi/agent'))
+  fs.symlinkSync('models.json', path.join(home, 'elsewhere/settings.json'))
+  fs.symlinkSync('models.json', path.join(home, 'elsewhere/AGENTS.md'))
+  const { pi } = read()
+  assert.ok(!/in-the-store|models\.json/.test(JSON.stringify(pi)))
+  assert.equal(values(pi).model, 'unchecked')
+  assert.deepEqual([pi.files, pi.caps.instructions.items], [[], []])
+})
+
 test('a folder that may not be opened makes no claim', { skip: process.getuid?.() === 0 }, t => {
   const { home, read } = setUp(t, { '.claude/agents/a.md': '' }), dir = path.join(home, '.claude/agents')
   fs.chmodSync(dir, 0)

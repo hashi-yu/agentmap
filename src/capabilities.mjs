@@ -4,7 +4,7 @@
 // its capability is "unsure", never "not set up". All wording lives in tui-copy.mjs.
 import fs from 'node:fs'
 import path from 'node:path'
-import { redactInline } from './redact.mjs'
+import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { fileReader, jsonReader, parseTomlSections, tomlGet, tomlKeyNames } from './mcp.mjs'
 
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -80,6 +80,7 @@ const sourcesIn = (...keys) => doc => {
   const all = keys.flatMap(k => doc[k] ?? []), names = all.map(x => typeof x === 'string' ? x : [x?.source, x?.package].find(v => typeof v === 'string'))
   return keys.some(k => doc[k] != null && !Array.isArray(doc[k])) || names.includes(undefined) ? null : names.filter(n => !/^[-!*]/.test(n)) // "-name" and "*" only choose among others
 }
+class Toml { constructor(top, sections) { Object.assign(this, { top, sections }) } } // top: the lines above the first table
 // Tables of a TOML file directly below `name`: [name.x], [[name.x]] and [name.x.y] are all "x". keys: what [name] itself lists counts too.
 const tablesIn = (name, { skip = [], keys = false } = {}) => doc => {
   const below = doc.sections.filter(s => s.name.startsWith(name + '.')).map(s => /^(?:"([^"]*)"|'([^']*)'|([^.]+))/.exec(s.name.slice(name.length + 1)))
@@ -88,17 +89,17 @@ const tablesIn = (name, { skip = [], keys = false } = {}) => doc => {
   return [...new Set([...below.map(m => m[1] ?? m[2] ?? m[3]), ...inside])].filter(n => !skip.includes(n))
 }
 const CODEX_HOOKS = tablesIn('hooks', { skip: ['state'], keys: true })
-const filled = v => v !== null && typeof v === 'object' ? Object.values(v).some(filled) : v != null
+const filled = (v, depth = 0) => v !== null && typeof v === 'object' ? depth > 50 || Object.values(v).some(x => filled(x, depth + 1)) : v != null
 /** Does a file hold anything under one of these keys? Without keys: anything at all. */
-const holdsAny = (doc, keys) => doc.top ? keys.some(k => [...doc.sections.map(s => s.name), ...tomlKeyNames(doc.top)].some(n => n === k || n.startsWith(k + '.')))
+const holdsAny = (doc, keys) => doc instanceof Toml ? keys.some(k => [...doc.sections.map(s => s.name), ...tomlKeyNames(doc.top)].some(n => n === k || n.startsWith(k + '.')))
   : keys.length ? keys.some(k => filled(doc[k])) : filled(doc)
-const styleIn = doc => doc.outputStyle == null || doc.outputStyle === 'default' ? [] : [shortText(doc.outputStyle)]
+const styleIn = ({ outputStyle: style }) => { if (style == null || style === '' || style === 'default') return []; const name = shortText(style); return name === null ? null : [name] }
 const skills = at => dir(at, NOTHING, { folder: ['SKILL.md'], listed: true })
 const newSkills = at => dir(at, NOTHING, { folder: ['SKILL.md'] }) // the loader does not read these
 const each = (files, names) => files.map(f => part(f, names)), listedIn = (files, ...keys) => files.map(f => listed(f, ...keys))
 const OPENCODE_HOME = ['.config/opencode/opencode.json', '.config/opencode/opencode.jsonc'], OPENCODE_REPO = ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc']
 const CLAUDE_REPO = ['.claude/settings.json', '.claude/settings.local.json']
-const HOOK_EVENTS = doc => keysOf(isObject(doc.hooks) ? doc.hooks : doc)
+const HOOK_EVENTS = doc => keysOf(Object.hasOwn(doc, 'hooks') ? doc.hooks : doc)
 
 export const ORDER = Object.freeze(['instructions', 'rules', 'skills', 'agents', 'hooks', 'mcp', 'plugins', 'prompts', 'styles', 'themes', 'memory', 'files'])
 /**
@@ -185,17 +186,19 @@ export function tomlIsWhole(source) {
   return depth === 0 && lines.every(l => line.test(l.replace(/\r$/, '')))
 }
 
+/** Does this place lead, through links, to a file that is never opened? Judged from the folder it was asked for too: links can hide that one. */
+const isPrivate = at => { try { const real = fs.realpathSync(at); return [at, real, path.join(path.dirname(at), path.basename(real))].some(isBlockedCredentialFile) } catch { return false } }
 const COMMENTS = /\/opencode\.jsonc?$|\/opencode\/cli\.json$|\/\.gemini\/(?:antigravity-cli\/)?settings\.json$/ // as the tool itself reads them, and as mcp.mjs does
-/** One settings file: { state: 'absent' | 'ok' | 'broken', doc }. A TOML doc is { top: lines, sections }. */
+/** One settings file: { state: 'absent' | 'ok' | 'broken', doc }. A TOML doc is a Toml, so that no key of a JSON file can pass for one. */
 function openSettings(at, { blank = false } = {}, { read, json }) {
-  const toml = at.endsWith('.toml'), found = toml ? read(at) : json(at, { comments: COMMENTS.test(at) })
+  const toml = at.endsWith('.toml'), found = isPrivate(at) ? null : toml ? read(at) : json(at, { comments: COMMENTS.test(at) })
   if (!found) return { state: isMissing(at) ? 'absent' : 'broken' }
   if (!toml) return isObject(found.doc) ? { state: 'ok', doc: found.doc } : { state: blank && !found.text.trim() ? 'absent' : 'broken' }
   if (!tomlIsWhole(found.text)) return { state: 'broken' }
   const [top, ...sections] = parseTomlSections('[top]\n' + found.text.replace(/^(\s*)(["'])([\w-]+)\2(\s*=)/gm, '$1$3$4'))
-  return { state: 'ok', doc: { top: top.lines, sections } }
+  return { state: 'ok', doc: new Toml(top.lines, sections) }
 }
-const valuesOf = (doc, at) => doc.top ? { [at[0]]: tomlGet(doc.top, at[0]) ?? undefined } : doc
+const valuesOf = (doc, at) => doc instanceof Toml ? { [at[0]]: tomlGet(doc.top, at[0]) ?? undefined } : doc
 
 const MOST = 500, DEEPEST = 3
 /** Files of one folder: { items: [{ label, path }], unsure }. unsure: something is there that this cannot name, or the folder cannot be read. */
@@ -231,7 +234,7 @@ function listFolder({ at, match, folder = null, deep = false }, root) {
 export function readOverview({ home, root, tilde, read = fileReader(), json = jsonReader(read) }) {
   const io = { read, json }, real = p => { try { return fs.realpathSync(p) } catch { return p } }
   const show = p => redactInline(tilde(p))
-  const exists = p => { try { return fs.statSync(p).isFile() } catch { return false } }
+  const exists = p => { try { return fs.statSync(p).isFile() && !isPrivate(p) } catch { return false } }
   const homeReal = real(home), sameHome = real(root) === homeReal
 
   function settings(tool, scope) {

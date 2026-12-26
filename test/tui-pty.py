@@ -2503,6 +2503,9 @@ trust_level = "trusted"
     f(p + 'AGENTS.md', 'Notes.\n'); f(p + '.pi/prompts/review.md', f'token: {c("project prompt file")}\n')
 
 
+ODD_KEYS = ('top', 'sections', 'toString', 'model', 'permissions', 'sandbox', 'outputStyle', 'hooks', 'env', 'enabledPlugins', 'skillOverrides', 'skillUsage', 'mcpServers', 'mcp', 'projects', 'plugins', 'skills', 'packages', 'extensions', 'prompts', 'themes', 'theme', 'agents', 'commands', 'command', 'default_agent')
+
+
 def tool_overview(cols, rows):
     """The page of each tool: its key settings, what is set up, what is not, and none of the values that are not on the list."""
     tag, out = f'tool overview {cols}x{rows}', {}
@@ -2634,6 +2637,50 @@ def tool_overview(cols, rows):
         a.ready().goto('cat:agents').key(ENTER).goto('agent:pi').key(ENTER); t = a.text(); snapshot(a, 'overview-absent-in-project')
         ok('a tool that is not here, in a project with a file it reads, says so first and lists only that', 'Related' not in t and 0 < t.find('Not found on this Mac') < t.find('Set up') and N not in t and a.st['items'] == 1, t)
         a.finish(); out.update(a.verdicts(tag + ', a project file only'))
+    return out, {}, {}
+
+
+TOOL_IDS = ('claude-code', 'codex', 'antigravity', 'pi', 'opencode')
+
+
+def tool_overview_edges(cols, rows):
+    """The page of a tool that is not here but has shared skills, and of every tool when its files hold what nobody expects."""
+    tag, out = f'tool overview edges {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:1200]}', bool(v))
+    root = os.path.join(TMP, f'mock-overview-edges-{cols}-{rows}'); tmp = os.path.join(root, 'tmp'); os.makedirs(tmp)
+    flat, N = lambda t: re.sub(r'\s+', ' ', t), 'Not set up yet'
+    ready = os.path.join(root, 'ready'); write(os.path.join(ready, '.agents/skills/tidy/SKILL.md'), '---\nname: tidy\ndescription: Tidies.\n---\nBody.\n'); os.makedirs(os.path.join(ready, 'proj', '.git'))
+    with App(cols, rows, home=ready, tmpdir=tmp, secrets={}, cwd=os.path.join(ready, 'proj')) as a:
+        a.ready().goto('cat:agents').key(ENTER)
+        for tool in ('codex', 'pi', 'opencode'):
+            a.goto('agent:' + tool, UP).key(ENTER); t = a.text(); snapshot(a, 'overview-shared-skills-' + tool)
+            ok(f'{tool} is not here, but the skills in the folder it shares are set up', 'Not found on this Mac' in t and 'Set up' in t and N not in t and a.st['sel'] == f'cap:{tool}/skills' and a.st['items'] == 1, t)
+            a.key(TAB); ok(f'and {tool} still says so from the project', a.st['page'] == 'agent:' + tool and 'for all projects' in flat(a.text()), a.text()); a.key(TAB)
+            a.goto(f'cap:{tool}/skills').key(ENTER); ok(f'and they open from {tool}', a.st['items'] == 1 and a.st['sel'].startswith('skill:'), a.text())
+            a.key(ENTER); ok(f'down to the skill itself, from {tool}', a.st['page'].startswith('skill:') and 'tidy' in a.text(), a.text())
+            a.keys(LEFT, LEFT, LEFT)
+        a.finish(); out.update(a.verdicts(tag + ', shared skills only'))
+    ODD = ('{"top": true}', '[7]', '{%s}' % ', '.join(f'"{k}": true' for k in ODD_KEYS), '{%s}' % ', '.join(f'"{k}": {{"a": [null, true, {{"hooks": [null, {{"command": {{"toString": 1}}}}]}}], "constructor": {{"command": true, "version": {{}}}}, "__proto__": {{"command": "x", "args": 7}}}}' for k in ODD_KEYS))
+    for n, doc in enumerate(ODD):
+        odd = os.path.join(root, f'odd{n}'); proj = os.path.join(odd, 'proj'); os.makedirs(os.path.join(proj, '.git'))
+        for rel in ('.claude/settings.json', '.claude/settings.local.json', '.claude.json', '.claude/plugins/installed_plugins.json', '.codex/hooks.json', '.pi/agent/settings.json', '.pi/agent/mcp.json', '.gemini/settings.json', '.gemini/antigravity-cli/settings.json', '.gemini/config/hooks.json', '.gemini/config/mcp_config.json', '.config/opencode/opencode.json', '.config/opencode/cli.json', 'proj/opencode.json', 'proj/.mcp.json', 'proj/.claude/settings.json', 'proj/.codex/hooks.json', 'proj/.pi/settings.json'):
+            write(os.path.join(odd, rel), doc)
+        with App(cols, rows, home=odd, tmpdir=os.path.join(odd, 'tmp'), secrets={}, cwd=proj) as a:
+            a.ready(); opened = 0
+            a.goto('cat:agents').key(ENTER)
+            for tool in TOOL_IDS:
+                a.goto('agent:' + tool, UP).key(ENTER)
+                for scope in ('all projects', 'this one'):
+                    a.goto_first()
+                    for i in range(a.st['items']):
+                        a.keys(SPACE, SPACE, ENTER); opened += 1
+                        if a.st['items']: a.keys(ENTER, LEFT)
+                        a.keys(LEFT, DOWN)
+                    a.key(TAB)
+                a.key(LEFT)
+            a.key(LEFT)
+            ok(f'files with keys and values nobody expects ({n + 1} of {len(ODD)}): every page still opens', a.st['page'] == 'top' and opened > 20, (opened, a.st['page']))
+            a.finish(); out.update(a.verdicts(tag + f', unexpected values {n + 1}'))
     return out, {}, {}
 
 
@@ -2917,6 +2964,7 @@ OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in (*SIZES, (110, 30))}
 SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'restore')
 SCENARIO_DOCS = {
+    'tool_overview_edges': '80x24, 110x30 and 160x45 (--size picks one): a tool that is not here but shares skills, and settings files with keys and values nobody expects',
     'tool_overview': '80x24, 110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, in every theme and without colour, with 0 leaks',
     'list_design': '80x24, 110x30 and 160x45 (--size picks one): the first screen with its bean, and the rows of every list',
     'startup': '80x24 and 160x45 (--size picks one): first-frame latency for tui and bare mamemop',
@@ -3052,7 +3100,7 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
             task('themes', themes, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
         ]),
         group('tool_overview', 'the page of each tool', [
-            task('tool_overview', tool_overview, c, r, size=(c, r)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
+            task(key, fn, c, r, size=(c, r)) for key, fn in (('tool_overview', tool_overview), ('tool_overview_edges', tool_overview_edges)) for c, r in (sizes if single_size else (*sizes, (110, 30)))
         ]),
         group('finding_titles', 'repeated findings name their key or skill', [
             task('finding_titles', finding_titles, c, r, size=(c, r)) for c, r in sizes
