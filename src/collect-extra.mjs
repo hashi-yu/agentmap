@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
+import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 const HOME = os.homedir()
 const home = (...parts) => path.join(HOME, ...parts)
@@ -58,7 +59,18 @@ export function projectRoot(cwd) {
 }
 
 // Shared conventions from collect.mjs (SKILL_DIRS is not exported there).
-const SKILL_DIRS = ['.agents/skills', '.claude/skills', '.codex/skills', '.pi/agent/skills', '.config/opencode/skills', '.gemini/skills', '.gemini/config/skills']
+const claudeDir = () => claudeConfigDir(HOME)
+const codexDir = () => codexHome(HOME)
+const piDir = () => piAgentDir(HOME)
+const skillDirs = () => [
+  home('.agents/skills'),
+  path.join(claudeDir(), 'skills'),
+  path.join(codexDir(), 'skills'),
+  path.join(piDir(), 'skills'),
+  home('.config/opencode/skills'),
+  home('.gemini/skills'),
+  home('.gemini/config/skills'),
+]
 
 // ---- frontmatter ----
 function parseFrontmatter(text) {
@@ -112,7 +124,13 @@ const splitPluginName = full => {
 
 // ---- here ----
 const PROJECT_INSTRUCTIONS = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.cursorrules', '.claude/CLAUDE.md', '.codex/AGENTS.md']
-const GLOBAL_INSTRUCTIONS = ['~/.claude/CLAUDE.md', '~/.codex/AGENTS.md', '~/.gemini/GEMINI.md', '~/.pi/agent/AGENTS.md', '~/.config/opencode/AGENTS.md']
+const globalInstructions = () => [
+  path.join(claudeDir(), 'CLAUDE.md'),
+  path.join(codexDir(), 'AGENTS.md'),
+  home('.gemini/GEMINI.md'),
+  path.join(piDir(), 'AGENTS.md'),
+  home('.config/opencode/AGENTS.md'),
+].map(file => ({ name: tilde(file), file }))
 const PROJECT_CONFIGS = [
   ['.claude', 'claude-code'],
   ['.agents', 'shared'],
@@ -149,15 +167,17 @@ export function collectHere({ cwd = process.cwd() } = {}) {
 
   const candidates = [
     ...PROJECT_INSTRUCTIONS.map(name => ({ scope: 'project', name, file: path.join(root, name) })),
-    ...GLOBAL_INSTRUCTIONS.map(spec => ({ scope: 'global', name: spec, file: fromTilde(spec) })),
+    ...globalInstructions().map(item => ({ scope: 'global', name: item.name, file: item.file })),
   ]
   const instructions = []
   for (const item of candidates) {
     if (!isFile(item.file)) continue
+    if (isBlockedCredentialFile(item.file)) continue
     const linkStat = lstatSafe(item.file)
     const isLink = !!linkStat && linkStat.isSymbolicLink()
     let realPath = item.file
     try { realPath = fs.realpathSync(item.file) } catch {}
+    if (isBlockedCredentialFile(realPath)) continue
     const buf = fs.readFileSync(item.file)
     const text = buf.toString('utf8')
     const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
@@ -270,7 +290,7 @@ function discoverRepos() {
 }
 
 function codexProjectPaths() {
-  const text = readText(home('.codex/config.toml'))
+  const text = readText(path.join(codexDir(), 'config.toml'))
   return [...text.matchAll(/^\[projects\."([^"]+)"\]/gm)].map(m => fromTilde(m[1]))
 }
 
@@ -392,9 +412,9 @@ export function collectPlugins() {
   const rows = []
 
   // Claude Code: enabledPlugins + installed_plugins.json.
-  const settings = readJson(home('.claude/settings.json')) || {}
+  const settings = readJson(path.join(claudeDir(), 'settings.json')) || {}
   const enabledMap = settings.enabledPlugins && typeof settings.enabledPlugins === 'object' ? settings.enabledPlugins : {}
-  const installedDoc = readJson(home('.claude/plugins/installed_plugins.json')) || {}
+  const installedDoc = readJson(path.join(claudeDir(), 'plugins/installed_plugins.json')) || {}
   const installedMap = installedDoc.plugins && typeof installedDoc.plugins === 'object' ? installedDoc.plugins : {}
   const installedNames = new Set()
   const seenEntries = new Set()
@@ -442,8 +462,8 @@ export function collectPlugins() {
   }
 
   // Codex: [plugins."name@marketplace"] sections in config.toml.
-  const codexCache = home('.codex/plugins/cache')
-  for (const section of parseTomlSections(readText(home('.codex/config.toml')))) {
+  const codexCache = path.join(codexDir(), 'plugins/cache')
+  for (const section of parseTomlSections(readText(path.join(codexDir(), 'config.toml')))) {
     const m = /^plugins\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))$/.exec(section.name)
     if (!m) continue
     const full = m[1] || m[2] || m[3]
@@ -473,7 +493,7 @@ export function collectPlugins() {
   }
 
   // pi: extension files and folders.
-  const piExt = home('.pi/agent/extensions')
+  const piExt = path.join(piDir(), 'extensions')
   for (const name of list(piExt)) {
     const p = path.join(piExt, name)
     if (!exists(p)) continue
@@ -510,7 +530,7 @@ export function collectPlugins() {
     })
   }
 
-  const claudeStore = home('.claude/plugins')
+  const claudeStore = path.join(claudeDir(), 'plugins')
   const totals = {
     total: rows.length,
     enabled: rows.filter(r => r.enabled).length,
@@ -531,15 +551,18 @@ export function collectMcp({ cwd = process.cwd() } = {}) {
 }
 
 // ---- bloat ----
-const GLOBAL_INSTRUCTION_LOADS = [
-  { agent: 'claude-code', scope: 'global', name: '~/.claude/CLAUDE.md', file: '~/.claude/CLAUDE.md' },
-  { agent: 'codex', scope: 'global', name: '~/.codex/AGENTS.md', file: '~/.codex/AGENTS.md' },
-  { agent: 'antigravity', scope: 'global', name: '~/.gemini/GEMINI.md', file: '~/.gemini/GEMINI.md' },
-  { agent: 'pi', scope: 'global', name: '~/.pi/agent/AGENTS.md', file: '~/.pi/agent/AGENTS.md' },
-  { agent: 'opencode', scope: 'global', name: '~/.config/opencode/AGENTS.md', file: '~/.config/opencode/AGENTS.md' },
-]
+const globalInstructionLoads = () => [
+  { agent: 'claude-code', scope: 'global', file: path.join(claudeDir(), 'CLAUDE.md') },
+  { agent: 'codex', scope: 'global', file: path.join(codexDir(), 'AGENTS.md') },
+  { agent: 'antigravity', scope: 'global', file: home('.gemini/GEMINI.md') },
+  { agent: 'pi', scope: 'global', file: path.join(piDir(), 'AGENTS.md') },
+  { agent: 'opencode', scope: 'global', file: home('.config/opencode/AGENTS.md') },
+].map(item => ({ ...item, name: tilde(item.file) }))
 // What opencode reads while the file above does not exist.
-const OPENCODE_FALLBACK = { agent: 'opencode', scope: 'global', name: '~/.claude/CLAUDE.md', file: '~/.claude/CLAUDE.md', shared: true }
+const opencodeFallback = () => {
+  const file = path.join(claudeDir(), 'CLAUDE.md')
+  return { agent: 'opencode', scope: 'global', name: tilde(file), file, shared: true }
+}
 const PROJECT_INSTRUCTION_LOADS = [
   { agent: 'claude-code', scope: 'project', name: 'CLAUDE.md' },
   ...['codex', 'pi', 'opencode'].map(agent => ({ agent, scope: 'project', name: 'AGENTS.md' })),
@@ -583,7 +606,7 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
   let root = knownRoot
   if (!root) { const { abs, repoRoot } = projectRoot(cwd); root = repoRoot || abs }
   const instructionFiles = [
-    ...[...GLOBAL_INSTRUCTION_LOADS, ...(isFile(home('.config/opencode/AGENTS.md')) ? [] : [OPENCODE_FALLBACK])].map(item => ({ ...item, path: fromTilde(item.file) })),
+    ...[...globalInstructionLoads(), ...(isFile(home('.config/opencode/AGENTS.md')) ? [] : [opencodeFallback()])].map(item => ({ ...item, path: item.file })),
     ...PROJECT_INSTRUCTION_LOADS.map(item => ({ ...item, path: path.join(root, item.name) })),
   ]
   for (const item of instructionFiles) {
@@ -650,12 +673,12 @@ export function collectBloat({ cwd = process.cwd(), skills: sharedSkills = null,
 }
 
 // ---- audit ----
-const JSON_CONFIG_FILES = [
-  '~/.claude/settings.json',
-  '~/.claude/settings.local.json',
-  '~/.codex/hooks.json',
-  '~/.agents/.skill-lock.json',
-  '~/.claude/plugins/installed_plugins.json',
+const jsonConfigFiles = () => [
+  path.join(claudeDir(), 'settings.json'),
+  path.join(claudeDir(), 'settings.local.json'),
+  path.join(codexDir(), 'hooks.json'),
+  home('.agents/.skill-lock.json'),
+  path.join(claudeDir(), 'plugins/installed_plugins.json'),
 ]
 const RISK_PATTERNS = [
   { label: 'curl piped to sh/bash', re: /\bcurl\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/i },
@@ -674,12 +697,12 @@ function auditSecrets(root, rows) {
       hint: `remove the value from ${where} and export ${key} in your shell`,
     })
   }
-  for (const file of [home('.claude/settings.json'), home('.claude/settings.local.json')]) {
+  for (const file of [path.join(claudeDir(), 'settings.json'), path.join(claudeDir(), 'settings.local.json')]) {
     const json = readJson(file)
     const env = json && json.env && typeof json.env === 'object' ? json.env : null
     if (env) for (const key of Object.keys(env).sort()) if (SECRET_KEY.test(key)) add(key, file)
   }
-  const codexFile = home('.codex/config.toml')
+  const codexFile = path.join(codexDir(), 'config.toml')
   for (const section of parseTomlSections(readText(codexFile))) {
     const parsed = mcpSection(section.name)
     if (!parsed || parsed.sub !== 'env') continue
@@ -703,8 +726,7 @@ function auditSecrets(root, rows) {
 }
 
 function auditSymlinks(rows) {
-  for (const rel of SKILL_DIRS) {
-    const base = home(rel)
+  for (const base of skillDirs()) {
     for (const name of list(base)) {
       const p = path.join(base, name)
       const linkStat = lstatSafe(p)
@@ -715,8 +737,8 @@ function auditSymlinks(rows) {
         severity: 'warn',
         category: 'symlink',
         target: tilde(p),
-        summary: `broken symlink ${name} in ~/${rel} -> ${tilde(target)}`,
-        hint: `relink or remove ~/${rel}/${name}`,
+        summary: `broken symlink ${name} in ${tilde(base)} -> ${tilde(target)}`,
+        hint: `relink or remove ${tilde(base)}/${name}`,
       })
     }
   }
@@ -724,8 +746,7 @@ function auditSymlinks(rows) {
 
 function auditDuplicates(rows) {
   const byName = new Map()
-  for (const rel of SKILL_DIRS) {
-    const base = home(rel)
+  for (const base of skillDirs()) {
     for (const name of list(base)) {
       const p = path.join(base, name)
       if (!exists(path.join(p, 'SKILL.md'))) continue
@@ -748,7 +769,7 @@ function auditDuplicates(rows) {
 }
 
 function auditConfigs(root, rows) {
-  const broken = JSON_CONFIG_FILES.map(fromTilde).filter(file => {
+  const broken = jsonConfigFiles().filter(file => {
     if (!isFile(file)) return false
     try { JSON.parse(fs.readFileSync(file, 'utf8')); return false } catch { return true }
   })
@@ -1002,7 +1023,7 @@ export function collectStatus({ cwd = process.cwd() } = {}) {
   const leakedSkills = leakedNames.size
 
   const deadProjects = codexProjectPaths().filter(p => !exists(p)).length
-  const claudeSettings = readJson(home('.claude/settings.json')) || {}
+  const claudeSettings = readJson(path.join(claudeDir(), 'settings.json')) || {}
   const claudeDisabledPlugins = Object.values(claudeSettings.enabledPlugins || {}).filter(v => !v).length
   const claudeSecrets = Object.keys(claudeSettings.env || {}).filter(k => SECRET_KEY.test(k)).length
   const secretDetail = claudeSecrets ? `, ${claudeSecrets} plaintext secret${claudeSecrets === 1 ? '' : 's'}` : ''

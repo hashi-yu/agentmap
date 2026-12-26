@@ -5,6 +5,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { piAgentDir } from './config-roots.mjs'
 
 export const REDACTED = '<REDACTED>'
 const MAX_READ_BYTES = 256 * 1024
@@ -13,10 +14,73 @@ const MAX_FOCUS_BYTES = 8 * 1024 * 1024 // one part of a JSON file can only be c
 // ---- layer 1: files that are never opened ----
 const BLOCKED_FILE = /(?:^|\/)(?:\.?credentials(?:\.[^/]+)?|auth\.(?:json|lock|toml|ya?ml)(?:\.[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.envrc|\.env(?:\.[^/]+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]*\.(?:pem|key|p8|p12|pfx|enc|jks|keystore|gpg|asc)|secrets?\.[^/]+)$|\/\.(?:ssh|gnupg)\//i
 const MCP_CREDENTIALS = /(?:^|\/)(?:mcp-auth|mcp_oauth_tokens)\.json$/i
+const normalizeForMatch = input => {
+  let text = String(input).replaceAll('\\', '/')
+  if (text === '~') text = os.homedir()
+  else if (text.startsWith('~/')) text = path.join(os.homedir(), text.slice(2))
+  const normalized = path.posix.normalize(text)
+  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized
+}
+const blockedName = name => BLOCKED_FILE.test(name) || MCP_CREDENTIALS.test(name) ||
+  (/\/models\.json$/i.test(name) && /(?:^|\/)\.pi\//i.test(name))
+const modelsUnderRoot = (candidate, root) => {
+  const file = candidate.toLowerCase(), base = root.toLowerCase()
+  if (!file.endsWith('/models.json')) return false
+  const prefix = base === '/' ? '/' : base + '/'
+  return file.startsWith(prefix) && file.slice(prefix.length).split('/').pop() === 'models.json'
+}
+const realPathOrNull = p => { try { return fs.realpathSync(p) } catch { return null } }
+const MAX_SYMLINK_HOPS = 40
 export function isBlockedCredentialFile(file) {
-  const name = String(file).replaceAll('\\', '/')
-  return BLOCKED_FILE.test(name) || MCP_CREDENTIALS.test(name) ||
-    (/\/models\.json$/i.test(name) && /(?:^|\/)\.pi\//i.test(name))
+  const raw = String(file)
+  const name = normalizeForMatch(raw)
+  // Credential stores under $PI_CODING_AGENT_DIR, even when that folder has no .pi segment.
+  const roots = [normalizeForMatch(piAgentDir())]
+  const rootReal = realPathOrNull(piAgentDir())
+  if (rootReal) roots.push(normalizeForMatch(rootReal))
+  const blockedPath = candidate => {
+    const normalized = normalizeForMatch(candidate)
+    return blockedName(normalized) || roots.some(root => modelsUnderRoot(normalized, root))
+  }
+  if (blockedPath(name)) return true
+
+  const expanded = raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw
+  let abs = null
+  try { abs = path.resolve(expanded) } catch {}
+  if (!abs) return false
+  if (blockedPath(abs)) return true
+
+  // Follow every symlink hop, including directory links, and check each intermediate path.
+  let current = abs, hops = 0
+  const visited = new Set()
+  while (current) {
+    if (blockedPath(current)) return true
+    if (visited.has(current)) return false
+    visited.add(current)
+    const parsed = path.parse(current)
+    if (!parsed.root) break
+    const parts = current.slice(parsed.root.length).split(path.sep).filter(Boolean)
+    let prefix = parsed.root, next = null
+    for (let i = 0; i < parts.length; i++) {
+      prefix = path.join(prefix, parts[i])
+      if (blockedPath(prefix)) return true
+      let stat = null
+      try { stat = fs.lstatSync(prefix) } catch { continue }
+      if (!stat.isSymbolicLink()) continue
+      if (hops++ >= MAX_SYMLINK_HOPS) return false
+      let target = null
+      try { target = fs.readlinkSync(prefix) } catch { continue }
+      const targetAbs = path.resolve(path.dirname(prefix), target)
+      const rest = parts.slice(i + 1)
+      next = rest.length ? path.join(targetAbs, ...rest) : targetAbs
+      if (blockedPath(targetAbs) || blockedPath(next)) return true
+      break
+    }
+    if (next === null) break
+    current = next
+  }
+  const real = realPathOrNull(abs)
+  return !!real && blockedPath(real)
 }
 
 // Escape sequences and control characters (all but tab and newline) could corrupt or drive the terminal;

@@ -6,11 +6,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
+import { AGENTS, codexDisabled, parseCodexSkills, safeCodexSkill, tilde, APP_DIRS, ownerOf, appKey, detectSkillOrigin, isInStandardSkillDir, repoRoots, findProject, projectTest, skillFrontmatter, usageCacheName } from './collect.mjs'
 import { collectBloat } from './collect-extra.mjs'
 import { redactInline } from './redact.mjs'
 import { readOverview } from './capabilities.mjs'
 import { readMcp, fileReader, jsonReader, parseTomlSections, tomlBool } from './mcp.mjs'
+import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 const execFileAsync = promisify(execFile)
 // Browsing must not touch a repository: no index refresh, no fsmonitor daemon.
@@ -30,7 +31,18 @@ const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const entriesOf = v => isObject(v) ? Object.entries(v) : [], listOf = v => Array.isArray(v) ? v.filter(isObject) : [], textOf = v => typeof v === 'string' ? v : ''
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 
-const SKILL_DIRS = ['.agents/skills', '.claude/skills', '.codex/skills', '.pi/agent/skills', '.config/opencode/skills', '.gemini/skills', '.gemini/config/skills']
+const claudeDir = () => claudeConfigDir(HOME)
+const codexDir = () => codexHome(HOME)
+const piDir = () => piAgentDir(HOME)
+const skillDirSpecs = () => [
+  { rel: '.agents/skills', at: home('.agents/skills') },
+  { rel: '.claude/skills', at: path.join(claudeDir(), 'skills') },
+  { rel: '.codex/skills', at: path.join(codexDir(), 'skills') },
+  { rel: '.pi/agent/skills', at: path.join(piDir(), 'skills') },
+  { rel: '.config/opencode/skills', at: home('.config/opencode/skills') },
+  { rel: '.gemini/skills', at: home('.gemini/skills') },
+  { rel: '.gemini/config/skills', at: home('.gemini/config/skills') },
+]
 // Where each tool looks for skills, under HOME and under a project folder. Several tools read the shared folder themselves.
 export const TOOL_SKILL_DIRS = {
   'claude-code': ['.claude/skills'],
@@ -40,7 +52,10 @@ export const TOOL_SKILL_DIRS = {
   antigravity: ['.agents/skills', '.gemini/skills', '.gemini/config/skills'],
 }
 // Files a tool runs by itself, like hooks, but which are plugins to that tool: [agent, folder, what it calls them]
-const ADD_ON_DIRS = [['pi', '.pi/agent/extensions', 'extension'], ['opencode', '.config/opencode/plugins', 'plugin']]
+const addOnDirs = () => [
+  ['pi', path.join(piDir(), 'extensions'), 'extension'],
+  ['opencode', home('.config/opencode/plugins'), 'plugin'],
+]
 const REPO_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codex/skills', '.gemini/skills']
 const REPO_FILES = [
   ['CLAUDE.md', 'claude-code'], ['.claude/CLAUDE.md', 'claude-code'], ['.claude/settings.json', 'claude-code'], ['.claude/settings.local.json', 'claude-code'], ['.mcp.json', 'claude-code'],
@@ -89,18 +104,23 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const found = findProject(cwd)
   const project = { ...found, path: tilde(found.root) }
   const repo = (...parts) => path.join(project.root, ...parts)
+  const claude = claudeDir(), codex = codexDir(), pi = piDir()
+  const claudeSettingsFile = path.join(claude, 'settings.json'), claudeLocalFile = path.join(claude, 'settings.local.json'), claudeMdFile = path.join(claude, 'CLAUDE.md')
+  const claudePluginsFile = path.join(claude, 'plugins/installed_plugins.json')
+  const codexConfigFile = path.join(codex, 'config.toml'), codexAgentsFile = path.join(codex, 'AGENTS.md'), codexHooksFile = path.join(codex, 'hooks.json')
+  const piAgentsFile = path.join(pi, 'AGENTS.md')
   // Started in the home folder, a "project" file can be the same file as a global one: then it is global.
-  const globalReal = new Set(['.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.codex/config.toml', '.codex/AGENTS.md'].map(f => realOf(home(f))))
+  const globalReal = new Set([claudeSettingsFile, claudeLocalFile, claudeMdFile, codexConfigFile, codexAgentsFile].map(f => realOf(f)))
   const isRepoFile = rel => !!statSafe(repo(rel))?.isFile() && !globalReal.has(realOf(repo(rel)))
   const repoClaude = ['.claude/settings.json', '.claude/settings.local.json'].filter(isRepoFile).map(rel => ({ file: repo(rel), doc: json(repo(rel))?.doc || {} }))
   // Only this part of the file, and its lists of servers, are ever kept. It also holds account data.
   const { skillUsage } = json(home('.claude.json'))?.doc || {}
-  const claudeSettings = json(home('.claude/settings.json'))?.doc || {}
-  const claudeLocal = readJson(home('.claude/settings.local.json')) || {}
-  const codexTomlText = read(home('.codex/config.toml'))?.text || ''
+  const claudeSettings = json(claudeSettingsFile)?.doc || {}
+  const claudeLocal = readJson(claudeLocalFile) || {}
+  const codexTomlText = read(codexConfigFile)?.text || ''
   const codexSections = parseTomlSections(codexTomlText)
   const lock = (readJson(home('.agents/.skill-lock.json')) || {}).skills || {}
-  const usageCache = loadWarmCache('usage')?.value
+  const usageCache = loadWarmCache(usageCacheName(HOME))?.value
   const askCache = loadWarmCache('ask')?.value || {}
   const used = new Map() // the same skill can be recorded as "name" and "package:name"
   for (const [full, u] of entriesOf(skillUsage)) {
@@ -113,7 +133,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const byReal = new Map(), ownNames = new Map() // ownNames: what SKILL.md calls the skill
   const brokenLinks = []
   const visited = new Set()
-  const skillDirs = [...SKILL_DIRS.map(dir => ({ dir, at: home(dir), scope: 'global' })), ...REPO_SKILL_DIRS.map(dir => ({ dir, at: repo(dir), scope: 'repo' }))]
+  const skillDirs = [...skillDirSpecs().map(({ rel, at }) => ({ dir: rel, at, scope: 'global' })), ...REPO_SKILL_DIRS.map(dir => ({ dir, at: repo(dir), scope: 'repo' }))]
   for (const { dir, at, scope } of skillDirs) {
     if (scope === 'repo' && visited.has(realOf(at))) continue
     visited.add(realOf(at))
@@ -211,25 +231,24 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
       file: tilde(file),
     })
   }
-  for (const [file, doc, scope] of [[home('.claude/settings.json'), claudeSettings], [home('.claude/settings.local.json'), claudeLocal], ...repoClaude.map(c => [c.file, c.doc, 'repo'])]) {
+  for (const [file, doc, scope] of [[claudeSettingsFile, claudeSettings], [claudeLocalFile, claudeLocal], ...repoClaude.map(c => [c.file, c.doc, 'repo'])]) {
     for (const [event, groups] of entriesOf(doc.hooks)) {
       for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('claude-code', file, event, `${event}: ${textOf(h.command) || textOf(h.type)}`, scope)
     }
   }
-  const codexHooksFile = home('.codex/hooks.json')
   const codexHooksText = readText(codexHooksFile)
   const codexHooksDoc = readJson(codexHooksFile) || {}
   for (const [event, groups] of entriesOf(codexHooksDoc.hooks || codexHooksDoc)) {
     for (const g of listOf(groups)) for (const h of listOf(g.hooks)) addHook('codex', codexHooksFile, event, `${event}: ${textOf(h.command)}`)
   }
-  for (const name of list(home('.codex')).filter(n => n.endsWith('.sh'))) addHook('codex', home('.codex', name), 'script', name)
+  for (const name of list(codex).filter(n => n.endsWith('.sh'))) addHook('codex', path.join(codex, name), 'script', name)
 
   withIds(hooks, h => `${h.agent}:${h.event}:${h.script}:${h.file}`)
   for (const h of hooks) h.unused = h.event === 'script' && !codexHooksText.includes(h.script) && !codexTomlText.includes(h.script)
 
   // Listed as plugins, never as hooks, but an app can have added them all the same.
-  const addOns = ADD_ON_DIRS.flatMap(([agent, dir, event]) => list(home(dir)).map(name => {
-    const file = `~/${dir}/${name}`, by = ownerOf(`${event}: ${name}`)
+  const addOns = addOnDirs().flatMap(([agent, dir, event]) => list(dir).map(name => {
+    const file = tilde(path.join(dir, name)), by = ownerOf(`${event}: ${name}`)
     return { scope: 'global', agent, event, by, script: scriptName(redactInline(name)), file, plugin: { agent, name, marketplace: null, enabled: true, version: null, configFile: file, by } }
   }))
 
@@ -257,7 +276,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   // 4. Plugins (fs-only)
   const plugins = [] // enabled: null when the settings do not say
   const enabledMap = claudeSettings.enabledPlugins || {}
-  const installedDoc = readJson(home('.claude/plugins/installed_plugins.json')) || {}
+  const installedDoc = readJson(claudePluginsFile) || {}
   const installedMap = installedDoc.plugins || {}
   const seenClaude = new Set()
   for (const [full, rawEntries] of entriesOf(installedMap)) {
@@ -268,20 +287,20 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     const entries = Array.isArray(rawEntries) ? rawEntries : [rawEntries]
     for (const e of entries) {
       if (!e || typeof e !== 'object') continue
-      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: textOf(e.version) || null, project: textOf(e.projectPath) ? tilde(e.projectPath) : null, installed: true, configFile: '~/.claude/settings.json' })
+      plugins.push({ agent: 'claude-code', name, marketplace, enabled: enabledMap[full] === true, version: textOf(e.version) || null, project: textOf(e.projectPath) ? tilde(e.projectPath) : null, installed: true, configFile: tilde(claudeSettingsFile) })
     }
   }
   for (const [full, enabled] of entriesOf(enabledMap)) {
     if (seenClaude.has(full)) continue
     const at = full.lastIndexOf('@')
-    plugins.push({ agent: 'claude-code', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: enabled === true, version: null, configFile: '~/.claude/settings.json' })
+    plugins.push({ agent: 'claude-code', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: enabled === true, version: null, configFile: tilde(claudeSettingsFile) })
   }
   for (const sec of codexSections) {
     const m = /^plugins\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))$/.exec(sec.name)
     if (!m) continue
     const full = m[1] || m[2] || m[3]
     const at = full.lastIndexOf('@')
-    plugins.push({ agent: 'codex', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: tomlBool(sec.lines, 'enabled'), version: null, configFile: '~/.codex/config.toml' })
+    plugins.push({ agent: 'codex', name: at > 0 ? full.slice(0, at) : full, marketplace: at > 0 ? full.slice(at + 1) : null, enabled: tomlBool(sec.lines, 'enabled'), version: null, configFile: tilde(codexConfigFile) })
   }
   plugins.push(...addOns.map(a => a.plugin))
 
@@ -307,22 +326,23 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
   const deadProjects = codexProjectPaths.filter(p => !exists(p)).map(tilde)
 
   // 7. Config files
-  const configFiles = [
-    { path: '~/.claude/settings.json', agent: 'claude-code' },
-    { path: '~/.claude/settings.local.json', agent: 'claude-code' },
-    { path: '~/.codex/config.toml', agent: 'codex' },
-    { path: '~/.codex/hooks.json', agent: 'codex' },
-    ...list(home('.codex')).filter(n => n.endsWith('.sh')).map(n => ({ path: `~/.codex/${n}`, agent: 'codex' })),
-    { path: '~/.agents/.skill-lock.json', agent: 'shared' },
-    { path: '~/.claude/CLAUDE.md', agent: 'claude-code' },
-    { path: '~/.codex/AGENTS.md', agent: 'codex' },
-    { path: '~/.gemini/GEMINI.md', agent: 'antigravity' },
-    { path: '~/.pi/agent/AGENTS.md', agent: 'pi' },
-    { path: '~/.config/opencode/AGENTS.md', agent: 'opencode' },
-  ].filter(f => exists(fromTilde(f.path))).map(f => ({ ...f, scope: 'global' }))
+  const configCandidates = [
+    { file: claudeSettingsFile, agent: 'claude-code' },
+    { file: claudeLocalFile, agent: 'claude-code' },
+    { file: codexConfigFile, agent: 'codex' },
+    { file: codexHooksFile, agent: 'codex' },
+    ...list(codex).filter(n => n.endsWith('.sh')).map(n => ({ file: path.join(codex, n), agent: 'codex' })),
+    { file: home('.agents/.skill-lock.json'), agent: 'shared' },
+    { file: claudeMdFile, agent: 'claude-code' },
+    { file: codexAgentsFile, agent: 'codex' },
+    { file: home('.gemini/GEMINI.md'), agent: 'antigravity' },
+    { file: piAgentsFile, agent: 'pi' },
+    { file: home('.config/opencode/AGENTS.md'), agent: 'opencode' },
+  ]
+  const configFiles = configCandidates.filter(f => exists(f.file)).map(f => ({ path: tilde(f.file), agent: f.agent, scope: 'global' }))
   configFiles.push(...REPO_FILES.filter(([rel]) => isRepoFile(rel)).map(([rel, agent]) => ({ path: tilde(repo(rel)), agent, scope: 'repo' })))
 
-  const secretKeys = [{ file: '~/.claude/settings.json', doc: claudeSettings, scope: 'global' }, ...repoClaude.map(c => ({ file: tilde(c.file), doc: c.doc, scope: 'repo' }))]
+  const secretKeys = [{ file: tilde(claudeSettingsFile), doc: claudeSettings, scope: 'global' }, ...repoClaude.map(c => ({ file: tilde(c.file), doc: c.doc, scope: 'repo' }))]
     .flatMap(({ file, doc, scope }) => entriesOf(doc.env).map(([k]) => k).filter(k => SECRET_KEY_RE.test(k)).map(key => ({ key, file, scope })))
 
   const state = {
@@ -340,6 +360,7 @@ export function loadPhase1({ cwd = process.cwd() } = {}) {
     worktrees: [],
     deadProjects,
     codexProjectCount: codexProjectPaths.length,
+    codexConfigFile: tilde(codexConfigFile),
     brokenLinks,
     secretKeys,
     configFiles,
@@ -440,7 +461,7 @@ export function startPhase2(state, onUpdate, { runCodex = false } = {}) {
     }
     for (const r of repoRoots()) visit(r, 1)
     if (state.project.inRepo) candidates.push(state.project.root)
-    const codexToml = readText(home('.codex/config.toml'))
+    const codexToml = readText(path.join(codexDir(), 'config.toml'))
     for (const m of codexToml.matchAll(/^\[projects\."([^"]+)"\]/gm)) if (exists(m[1])) candidates.push(m[1])
 
     const claudeDoc = readJson(home('.claude.json'))

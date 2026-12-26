@@ -28,9 +28,20 @@ function assertClean(text, where) {
 }
 
 const realHome = process.env.HOME
+const CONFIG_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR']
+const realConfigEnv = Object.fromEntries(CONFIG_ENV.map(k => [k, process.env[k]]))
 let home
-before(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-redact-')); process.env.HOME = home })
-after(() => { process.env.HOME = realHome; fs.rmSync(home, { recursive: true, force: true }); console.log(`${secrets.length} secrets, ${checks} leak checks`) })
+before(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'mamemop-redact-'))
+  process.env.HOME = home
+  for (const k of CONFIG_ENV) delete process.env[k]
+})
+after(() => {
+  process.env.HOME = realHome
+  for (const k of CONFIG_ENV) { if (realConfigEnv[k] === undefined) delete process.env[k]; else process.env[k] = realConfigEnv[k] }
+  fs.rmSync(home, { recursive: true, force: true })
+  console.log(`${secrets.length} secrets, ${checks} leak checks`)
+})
 function preview(rel, content, opts) {
   const file = path.join(home, rel)
   fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -67,6 +78,124 @@ test('MCP and pi credential paths are blocked without hiding project models', ()
 test('MCP and pi credential files are withheld from previews', () => {
   for (const file of privateStores) {
     assert.equal(preview(file, JSON.stringify({ value: secret() })).blocked, true, file)
+  }
+})
+
+test('PI_CODING_AGENT_DIR models.json is blocked outside .pi, including nested paths, root aliases and symlinks', () => {
+  const custom = path.join(home, 'custom-agent-root') // no .pi segment
+  const nested = path.join(custom, 'sub', 'models.json')
+  const outside = path.join(home, 'project', 'models.json')
+  const sibling = path.join(home, 'custom-agent-root-other', 'models.json')
+  const payload = JSON.stringify({ defaultModel: 'hidden', apiKey: secret() })
+  for (const file of [path.join(custom, 'models.json'), nested, outside, sibling]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, payload)
+  }
+  const saved = process.env.PI_CODING_AGENT_DIR
+  try {
+    process.env.PI_CODING_AGENT_DIR = custom + '/'
+    for (const file of [path.join(custom, 'models.json'), nested, path.join(custom, 'sub', '..', 'models.json'), path.join(custom.toUpperCase(), 'MODELS.JSON')]) {
+      assert.equal(isBlockedCredentialFile(file), true, file)
+    }
+    for (const file of [outside, sibling, path.resolve(custom, '..', path.basename(custom) + '-other', 'models.json')]) {
+      assert.equal(isBlockedCredentialFile(file), false, file)
+    }
+    const blocked = safeReadPreview(path.join(custom, 'models.json'))
+    assert.equal(blocked.blocked, true)
+    assertClean(blocked.lines.join('\n'), 'custom PI models.json')
+    const allowed = safeReadPreview(outside)
+    assert.equal(allowed.blocked, false)
+    assert.ok(allowed.lines.join('\n').includes('defaultModel'))
+
+    // An innocently named link to the store is blocked by both its path and its realpath.
+    const link = path.join(home, 'innocent-models-link.json')
+    fs.symlinkSync(path.join(custom, 'models.json'), link)
+    assert.equal(isBlockedCredentialFile(link), true)
+    assert.equal(isBlockedCredentialFile(fs.realpathSync(link)), true)
+    const linkedPreview = safeReadPreview(link)
+    assert.equal(linkedPreview.blocked, true)
+    assertClean(linkedPreview.lines.join('\n'), 'linked custom PI models.json')
+
+    // When the configured root itself is a symlink, its real target is blocked too.
+    const realRoot = path.join(home, 'real-agent-root'), aliasRoot = path.join(home, 'alias-agent-root')
+    fs.mkdirSync(path.join(realRoot, 'deep'), { recursive: true })
+    fs.writeFileSync(path.join(realRoot, 'models.json'), payload)
+    fs.writeFileSync(path.join(realRoot, 'deep', 'models.json'), payload)
+    fs.symlinkSync(realRoot, aliasRoot)
+    process.env.PI_CODING_AGENT_DIR = aliasRoot
+    for (const file of [path.join(aliasRoot, 'models.json'), path.join(realRoot, 'models.json'), path.join(realRoot, 'deep', 'models.json')]) {
+      assert.equal(isBlockedCredentialFile(file), true, file)
+    }
+    const aliasPreview = safeReadPreview(path.join(realRoot, 'models.json'))
+    assert.equal(aliasPreview.blocked, true)
+    assertClean(aliasPreview.lines.join('\n'), 'aliased PI models.json')
+
+    // Blank or unset falls back to ~/.pi/agent and does not block unrelated projects.
+    for (const blank of ['', '   ', '\t\n']) {
+      process.env.PI_CODING_AGENT_DIR = blank
+      assert.equal(isBlockedCredentialFile(outside), false, JSON.stringify(blank))
+      assert.equal(isBlockedCredentialFile(path.join(home, '.pi/agent/models.json')), true, JSON.stringify(blank))
+      assert.equal(isBlockedCredentialFile(path.join(custom, 'models.json')), false, JSON.stringify(blank))
+    }
+  } finally {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = saved
+  }
+})
+
+test('multi-hop symlinks to credential files are blocked at every hop, and cycles terminate safely', () => {
+  const pi = path.join(home, 'pi')
+  const store = path.join(home, 'store.json')
+  const sentinel = secret()
+  fs.mkdirSync(pi, { recursive: true })
+  fs.writeFileSync(store, JSON.stringify({ defaultModel: 'hidden', apiKey: sentinel }))
+  fs.symlinkSync('../store.json', path.join(pi, 'models.json'))
+  fs.symlinkSync('models.json', path.join(pi, 'AGENTS.md'))
+  fs.symlinkSync(pi, path.join(home, 'alias-pi'))
+  const publicFile = path.join(home, 'harmless.txt')
+  fs.writeFileSync(publicFile, 'plain public text\n')
+  const chain = path.join(home, 'chain')
+  fs.mkdirSync(chain, { recursive: true })
+  fs.symlinkSync('../harmless.txt', path.join(chain, '.credentials.json'))
+  fs.symlinkSync('.credentials.json', path.join(chain, 'notes.md'))
+  const projectModels = path.join(home, 'project', 'models.json')
+  fs.mkdirSync(path.dirname(projectModels), { recursive: true })
+  fs.writeFileSync(projectModels, '{"name":"public"}\n')
+  fs.symlinkSync('models.json', path.join(path.dirname(projectModels), 'alias.md'))
+  const loops = path.join(home, 'loops')
+  fs.mkdirSync(loops, { recursive: true })
+  fs.symlinkSync('b.md', path.join(loops, 'a.md'))
+  fs.symlinkSync('a.md', path.join(loops, 'b.md'))
+  fs.symlinkSync('self.md', path.join(loops, 'self.md'))
+  const saved = process.env.PI_CODING_AGENT_DIR
+  try {
+    process.env.PI_CODING_AGENT_DIR = pi
+    for (const target of ['~/pi/AGENTS.md', path.join(pi, 'AGENTS.md'), path.join(home, 'alias-pi', 'AGENTS.md')]) {
+      assert.equal(isBlockedCredentialFile(target), true, target)
+      const r = safeReadPreview(target)
+      assert.equal(r.blocked, true, target)
+      assertClean(r.lines.join('\n'), target)
+    }
+    assert.equal(isBlockedCredentialFile(path.join(chain, 'notes.md')), true)
+    assert.equal(safeReadPreview(path.join(chain, 'notes.md')).blocked, true)
+    assert.equal(isBlockedCredentialFile(path.join(path.dirname(projectModels), 'alias.md')), false)
+    assert.equal(safeReadPreview(path.join(path.dirname(projectModels), 'alias.md')).blocked, false)
+    assert.equal(isBlockedCredentialFile(path.join(loops, 'a.md')), false)
+    assert.equal(isBlockedCredentialFile(path.join(loops, 'self.md')), false)
+    assert.equal(safeReadPreview(path.join(loops, 'a.md')).ok, false)
+    let prev = path.join(home, 'hop-end.txt')
+    fs.writeFileSync(prev, 'end\n')
+    const hopRoot = path.join(home, 'hops')
+    fs.mkdirSync(hopRoot, { recursive: true })
+    for (let i = 45; i >= 0; i--) {
+      const link = path.join(hopRoot, `l${i}.txt`)
+      fs.symlinkSync(prev, link)
+      prev = link
+    }
+    assert.equal(isBlockedCredentialFile(prev), false)
+  } finally {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = saved
   }
 })
 
@@ -526,6 +655,29 @@ function changeHome(name) {
 }
 const applyIn = (h, rows) => M.executePlan(rows, { apply: true, homeDir: h.homeDir, label: 'tui' })
 const idOf = run => path.basename(run.backupDir)
+
+test('custom PI_CODING_AGENT_DIR models.json stays out of exports, previews and inventories', () => {
+  const h = changeHome('pi-models-export')
+  const saved = process.env.PI_CODING_AGENT_DIR
+  try {
+    const custom = h.at('custom-agent-root')
+    h.put('custom-agent-root/models.json', JSON.stringify({ apiKey: secret(), defaultModel: 'hidden-model' }))
+    fs.rmSync(h.at('.claude/CLAUDE.md'), { force: true })
+    fs.symlinkSync(path.join(custom, 'models.json'), h.at('.claude/CLAUDE.md'))
+    process.env.PI_CODING_AGENT_DIR = custom
+    assert.equal(safeReadPreview(h.at('.claude/CLAUDE.md')).blocked, true)
+    const { backupDir } = M.createExportBackup({ homeDir: h.homeDir, apply: true })
+    assert.ok(!fs.existsSync(path.join(backupDir, 'files', 'claude-CLAUDE.md')))
+    for (const rel of fs.readdirSync(backupDir, { recursive: true })) {
+      const file = path.join(backupDir, rel)
+      if (fs.statSync(file).isFile()) assertClean(fs.readFileSync(file, 'utf8'), `export ${rel}`)
+    }
+  } finally {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = saved
+    h.end()
+  }
+})
 
 test('secret query values include semicolons and stop before the next parameter or fragment', () => {
   for (const tail of ['&v=1', '#view', '"', ' more', '']) {

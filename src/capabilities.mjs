@@ -6,8 +6,21 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isBlockedCredentialFile, redactInline } from './redact.mjs'
 import { fileReader, jsonReader, parseTomlSections, tomlGet, tomlKeyNames } from './mcp.mjs'
+import { claudeConfigDir, codexHome, piAgentDir } from './config-roots.mjs'
 
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const globalPath = (home, rel) => {
+  if (rel === '.claude' || rel.startsWith('.claude/')) return rel === '.claude' ? claudeConfigDir(home) : path.join(claudeConfigDir(home), rel.slice('.claude/'.length))
+  if (rel === '.codex' || rel.startsWith('.codex/')) return rel === '.codex' ? codexHome(home) : path.join(codexHome(home), rel.slice('.codex/'.length))
+  if (rel === '.pi/agent' || rel.startsWith('.pi/agent/')) return rel === '.pi/agent' ? piAgentDir(home) : path.join(piAgentDir(home), rel.slice('.pi/agent/'.length))
+  return path.join(home, rel)
+}
+const toolFolderPath = (home, tool, folder) => {
+  if (tool === 'claude-code' && folder === '.claude') return claudeConfigDir(home)
+  if (tool === 'codex' && folder === '.codex') return codexHome(home)
+  if (tool === 'pi' && folder === '.pi') return piAgentDir(home)
+  return path.join(home, folder)
+}
 
 // ---- the allowlist: every setting that can be shown, and nothing else ----
 // words: shown only when it is one of these. flag: true or false. text: a short name, see shortText().
@@ -202,26 +215,26 @@ const valuesOf = (doc, at) => doc instanceof Toml ? { [at[0]]: tomlGet(doc.top, 
 
 const MOST = 500, DEEPEST = 3
 /** Files of one folder: { items: [{ label, path }], unsure }. unsure: something is there that this cannot name, or the folder cannot be read. */
-function listFolder({ at, match, folder = null, deep = false }, root) {
+function listFolder({ at, match, folder = null, deep = false }, fullAt) {
   const out = { items: [], unsure: false }
-  const visit = (rel, depth) => {
+  const visit = (dir, prefix, depth) => {
     let entries
-    try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }) } catch (e) { if (depth || !missing(e)) out.unsure = true; return }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch (e) { if (depth || !missing(e)) out.unsure = true; return }
     for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (e.name.startsWith('.')) continue
       if (out.items.length >= MOST) { out.unsure = true; return }
-      const own = path.join(rel, e.name), full = path.join(root, own), label = own.slice(at.length + 1)
+      const label = prefix ? `${prefix}/${e.name}` : e.name, full = path.join(dir, e.name)
       let st = e
       if (e.isSymbolicLink()) try { st = fs.statSync(full) } catch { out.unsure = true; continue }
       if (st.isFile()) { if (match.test(e.name)) out.items.push({ label, path: full }) } else if (st.isDirectory()) {
         const inside = folder?.find(f => { try { return fs.statSync(path.join(full, f)).isFile() } catch { return false } })
         if (inside) out.items.push({ label, path: path.join(full, inside) })
-        else if (deep && !e.isSymbolicLink() && depth < DEEPEST) visit(own, depth + 1)
+        else if (deep && !e.isSymbolicLink() && depth < DEEPEST) visit(full, label, depth + 1)
         else out.unsure = true
       }
     }
   }
-  visit(at, 0)
+  visit(fullAt, '', 0)
   return out
 }
 
@@ -238,15 +251,16 @@ export function readOverview({ home, root, tilde, read = fileReader(), json = js
   const homeReal = real(home), sameHome = real(root) === homeReal
 
   function settings(tool, scope) {
-    const spec = SETTINGS[tool], side = scope === 'global' ? 'home' : 'repo', base = scope === 'global' ? home : root
+    const spec = SETTINGS[tool], side = scope === 'global' ? 'home' : 'repo'
     if (scope === 'repo' && sameHome) return null // the same files are global then
+    const resolve = rel => scope === 'global' ? globalPath(home, rel) : path.join(root, rel)
     const rows = [], used = new Map(), known = new Map()
     for (const row of spec.rows) {
       const files = row[side] || spec[side]
       if (!files.length) continue
       let best = { id: row.id, state: 'absent' }
       for (const rel of files) {
-        const at = path.join(base, rel), opened = openSettings(at, {}, io)
+        const at = resolve(rel), opened = openSettings(at, {}, io)
         known.set(rel, opened.state)
         if (opened.state === 'absent') continue
         if (opened.state === 'broken') { best = { id: row.id, state: 'unchecked' }; used.set(rel, 'broken'); break }
@@ -259,13 +273,14 @@ export function readOverview({ home, root, tilde, read = fileReader(), json = js
     // No value anywhere: name the files that were read, or else the one that would hold them.
     if (!used.size) for (const [rel, state] of known) if (state === 'ok') used.set(rel, 'ok')
     if (!used.size) used.set(spec[side].at(-1), 'absent')
-    return { rows, files: [...used].map(([rel, state]) => ({ path: show(path.join(base, rel)), state })) }
+    return { rows, files: [...used].map(([rel, state]) => ({ path: show(resolve(rel)), state })) }
   }
 
   function capability(tool, cap, spec) {
     const items = [], unsure = { global: [], repo: [] }, seen = new Set()
     for (const scope of ['global', 'repo']) for (const place of spec[scope === 'global' ? 'home' : 'repo']) {
-      const base = scope === 'global' || place.home ? home : root, at = path.join(base, place.at)
+      const global = scope === 'global' || place.home
+      const at = global ? globalPath(home, place.at) : path.join(root, place.at)
       if (scope === 'global') seen.add(real(at))
       else if (!place.home && (sameHome || seen.has(real(at)))) continue // a project file can be a global one
       const doubt = (where, broken = true) => unsure[scope].push({ path: show(where), broken })
@@ -273,7 +288,7 @@ export function readOverview({ home, root, tilde, read = fileReader(), json = js
       if (place.kind === 'file') {
         if (exists(at)) { if (!place.shared || !items.some(i => i.scope === scope)) add(path.basename(at), at, { shared: !!place.shared }) } else if (!isMissing(at)) doubt(at)
       } else if (place.kind === 'dir') {
-        const found = listFolder(place, base)
+        const found = listFolder(place, at)
         if (!place.listed) for (const i of found.items) add(i.label, i.path)
         if (found.unsure) unsure[scope].push({ path: show(at) + '/', broken: false })
       } else {
@@ -288,16 +303,20 @@ export function readOverview({ home, root, tilde, read = fileReader(), json = js
       const id = i.entry ? `entry:${tool}/${cap}/${i.scope}/${i.label}` : `file:${i.path}`, n = (taken.get(id) || 0) + 1
       taken.set(id, n); i.id = n > 1 ? `${id}#${n}` : id
     }
-    const main = { global: spec.main[0] && '~/' + spec.main[0], repo: spec.main[1] }
+    const globalMain = spec.main[0] && (spec.main[0].endsWith('/') ? spec.main[0].slice(0, -1) : spec.main[0])
+    const main = { global: globalMain && show(globalPath(home, globalMain)) + (spec.main[0].endsWith('/') ? '/' : ''), repo: spec.main[1] }
     return { items, unsure, main, example: spec.example || null, old: !!spec.old }
   }
 
   return Object.fromEntries(Object.entries(TOOLS).map(([tool, { folders, caps }]) => {
     const more = MORE_FILES[tool] || { home: [], repo: [] }
     return [tool, {
-      found: folders.some(f => { try { return fs.statSync(path.join(home, f)).isDirectory() } catch { return false } }),
+      found: folders.some(f => { try { return fs.statSync(toolFolderPath(home, tool, f)).isDirectory() } catch { return false } }),
       settings: { global: settings(tool, 'global'), repo: settings(tool, 'repo') },
-      files: [...more.home.map(f => [home, f, 'global']), ...(sameHome ? [] : more.repo.map(f => [root, f, 'repo']))].filter(([base, f]) => exists(path.join(base, f))).map(([base, f, scope]) => ({ path: show(path.join(base, f)), scope })),
+      files: [
+        ...more.home.map(f => ({ at: globalPath(home, f), scope: 'global' })),
+        ...(sameHome ? [] : more.repo.map(f => ({ at: path.join(root, f), scope: 'repo' }))),
+      ].filter(({ at }) => exists(at)).map(({ at, scope }) => ({ path: show(at), scope })),
       caps: Object.fromEntries(Object.entries(caps).map(([id, spec]) => [id, capability(tool, id, spec)])),
     }]
   }))

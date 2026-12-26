@@ -27,7 +27,7 @@ TMP = os.path.realpath(tempfile.mkdtemp(prefix='mamemop-pty-'))
 OWNER = os.getpid()
 atexit.register(lambda: os.getpid() == OWNER and shutil.rmtree(TMP, ignore_errors=True))
 SHIM, CODEX_LOG, GREP_LOG = os.path.join(TMP, 'bin'), os.path.join(TMP, 'codex-calls.log'), os.path.join(TMP, 'grep-calls.log')
-CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'XDG_CONFIG_HOME') and not k.startswith(('MAMEMOP_', 'GIT_'))}
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'FORCE_COLOR', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR') and not k.startswith(('MAMEMOP_', 'GIT_'))}
 DARWIN = sys.platform == 'darwin'
 REAL_HOME_BEFORE = None
 EXPECTED_CODEX_CALLS = 0
@@ -2166,6 +2166,91 @@ def redaction_smoke(cols, rows):
     return out, a.screens, a.summaries
 
 
+def config_roots(cols, rows):
+    """Custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR paths are read, and credential stores stay closed."""
+    tag, out = f'config roots {cols}x{rows}', {}
+    ok = lambda name, v, why='': out.__setitem__(f'{tag}: {name}{"" if v or not why else "  " + str(why)[:900]}', bool(v))
+    root = os.path.join(TMP, f'config-roots-{cols}-{rows}')
+    home, tmp = os.path.join(root, 'home'), os.path.join(root, 'tmp')
+    secrets, rng = {}, random.Random(7919)
+
+    def c(label):
+        secrets[label] = ''.join(rng.choice(string.ascii_letters + string.digits) for _ in range(32))
+        return secrets[label]
+    J = lambda v: json.dumps(v, indent=2)
+    hook = lambda cmd: [{'hooks': [{'type': 'command', 'command': cmd}]}]
+    f = lambda rel, text: write(os.path.join(home, rel), text)
+    custom_claude, custom_codex, custom_pi = 'custom-claude', 'custom-codex', 'custom-pi'  # custom-pi has no .pi segment
+    app = os.path.join(home, 'projects/app')
+    os.makedirs(tmp, exist_ok=True)
+    os.makedirs(app, exist_ok=True)
+    f(f'{custom_claude}/settings.json', J({
+        'model': 'opus-custom',
+        'env': {'CUSTOM_API_KEY': c('claude env')},
+        'hooks': {'Stop': hook(f'{home}/{custom_claude}/alt-claude-hook.sh --token {c("claude hook")}')},
+        'mcpServers': {'custom-claude-mcp': {'url': f'https://me:{c("claude mcp login")}@claude.example.com/mcp?token={c("claude mcp query")}', 'env': {'CLAUDE_MCP_KEY': c('claude mcp env')}}},
+        'enabledPlugins': {'custom-off@m': False, 'custom-on@m': True},
+    }))
+    f(f'{custom_claude}/CLAUDE.md', f'# Custom Claude\npassword: {c("claude md")}\n')
+    f(f'{custom_claude}/skills/custom-skill/SKILL.md', '---\nname: custom-skill\ndescription: Custom skill for env check.\n---\nBody.\n')
+    f(f'{custom_claude}/plugins/installed_plugins.json', J({'plugins': {'custom-on@m': [{'version': '1.0.0'}]}}))
+    f(f'{custom_codex}/config.toml', f'model = "gpt-custom"\napi_token = "{c("codex toml")}"\n[mcp_servers.custom-codex-mcp]\ncommand = "npx"\nargs = ["--token", "{c("codex mcp arg")}"]\n[projects."/no/such/custom-dead-folder"]\ntrust_level = "trusted"\n')
+    f(f'{custom_codex}/hooks.json', J({'hooks': {'Stop': hook(f'{home}/{custom_codex}/alt-codex-hook.sh --secret {c("codex hook")}')}}))
+    f(f'{custom_codex}/AGENTS.md', f'# Custom Codex\ntoken {c("codex agents")}\n')
+    f(f'{custom_pi}/settings.json', J({'defaultProvider': 'custom', 'defaultModel': 'custom-model', 'defaultThinkingLevel': 'high'}))
+    f(f'{custom_pi}/mcp.json', J({'mcpServers': {'custom-pi-mcp': {'url': f'https://u:{c("pi mcp login")}@pi.example.com/mcp', 'env': {'PI_MCP_KEY': c('pi mcp env')}}}}))
+    f(f'{custom_pi}/extensions/ext.ts', f'const apiKey: string = "{c("pi extension")}"\n')
+    f('store.json', J({'defaultModel': 'hidden-model', 'apiKey': c('pi models store')}))
+    os.symlink('../store.json', os.path.join(home, custom_pi, 'models.json'))
+    os.symlink('models.json', os.path.join(home, custom_pi, 'AGENTS.md'))  # two hops through models.json to the credential store
+    f('.claude/settings.json', J({'model': 'old-claude', 'hooks': {'Stop': hook('sh old-claude-hook.sh')}, 'mcpServers': {'old-claude-mcp': {'command': 'old'}}}))
+    f('.claude/CLAUDE.md', '# Old Claude\n')
+    f('.codex/config.toml', 'model = "old-codex"\n[mcp_servers.old-codex-mcp]\ncommand = "old"\n')
+    f('.codex/hooks.json', J({'hooks': {'Stop': hook('sh old-codex-hook.sh')}}))
+    f('.codex/AGENTS.md', '# Old Codex\n')
+    f('.pi/agent/settings.json', J({'defaultProvider': 'old', 'defaultModel': 'old-model'}))
+    f('.pi/agent/AGENTS.md', '# Old pi\n')
+    f('.pi/agent/mcp.json', J({'mcpServers': {'old-pi-mcp': {'command': 'old'}}}))
+    f('.pi/agent/extensions/old.ts', 'export default 1\n')
+    env = {'CLAUDE_CONFIG_DIR': f'~/{custom_claude}', 'CODEX_HOME': f'~/{custom_codex}', 'PI_CODING_AGENT_DIR': f'~/{custom_pi}'}
+    before = fingerprint(home)
+    flat = lambda a: re.sub(r'\s+', ' ', a.text()).replace('/ ', '/')
+    with App(cols, rows, home=home, tmpdir=tmp, secrets=secrets, cwd=app, env=env) as a:
+        a.ready()
+        ok(f'first frame in {a.first_ms:.0f} ms (under 500)', a.first_ms < 500)
+        a.goto('cat:files').key(ENTER)
+        files_text = flat(a)
+        ok('config files list custom roots only', all(x in files_text for x in (f'~/{custom_claude}/settings.json', f'~/{custom_claude}/CLAUDE.md', f'~/{custom_codex}/config.toml', f'~/{custom_codex}/AGENTS.md', f'~/{custom_pi}/AGENTS.md')) and not any(x in files_text for x in ('~/.claude/settings.json', '~/.codex/config.toml', '~/.pi/agent/AGENTS.md')), files_text)
+        a.goto(f'file:~/{custom_claude}/settings.json').key(ENTER)
+        t = flat(a)
+        ok('custom Claude settings open with secrets redacted', a.st['page'] == f'file:~/{custom_claude}/settings.json' and 'values hidden for safety' in t and 'CUSTOM_API_KEY' in t, t)
+        a.keys(ESC, ESC)
+        a.goto('cat:files').key(ENTER).goto(f'file:~/{custom_pi}/AGENTS.md').key(ENTER)
+        ok('a link to custom PI models.json is never opened', 'never opened here' in a.text() and 'hidden-model' not in flat(a), a.text())
+        a.keys(ESC, ESC)
+        a.goto('cat:hooks').key(ENTER); hooks_text = flat(a)
+        ok('hooks come from custom roots', 'alt-claude-hook.sh' in hooks_text and 'alt-codex-hook.sh' in hooks_text and 'old-claude-hook.sh' not in hooks_text and 'old-codex-hook.sh' not in hooks_text, hooks_text)
+        a.keys(ESC, ESC)
+        a.goto('cat:plugins').key(ENTER); plugins_text = flat(a)
+        ok('plugins and extensions come from custom roots', 'custom-on' in plugins_text and 'ext.ts' in plugins_text and 'old.ts' not in plugins_text, plugins_text)
+        a.keys(ESC, ESC)
+        a.goto('cat:mcp').key(ENTER); mcp_text = flat(a)
+        ok('MCP servers come from custom roots', 'custom-claude-mcp' in mcp_text and 'custom-codex-mcp' in mcp_text and 'custom-pi-mcp' in mcp_text and not any(x in mcp_text for x in ('old-claude-mcp', 'old-codex-mcp', 'old-pi-mcp')), mcp_text)
+        a.keys(ESC, ESC)
+        a.home().goto('cat:agents').key(ENTER).goto('agent:codex', UP).key(ENTER)
+        a.goto('cap:codex/files', UP).key(ENTER).goto('list:codex/folders', UP).key(ENTER)
+        a.goto('folder:/no/such/custom-dead-folder', UP).key(ENTER).key(ENTER)
+        ok('dead-project detail opens custom CODEX_HOME config.toml', a.st['page'] == f'file:~/{custom_codex}/config.toml' and '/no/such/custom-dead-folder' in flat(a) and 'api_token' in flat(a), a.text())
+        a.home().goto('cat:agents').key(ENTER).goto('agent:pi', UP).key(ENTER)
+        overview = re.sub(r'\s+', ' ', ' '.join(a.region(a.st['lists'][0]))).replace('/ ', '/')
+        ok('pi key settings are read from PI_CODING_AGENT_DIR', 'Provider custom' in overview and 'Model custom-model' in overview and f'Written in ~/{custom_pi}/settings.json' in overview, overview)
+        code = a.finish()
+        ok('q exits 0', code == 0)
+        out.update(a.verdicts(tag))
+    ok('0 changes under HOME', fingerprint(home) == before)
+    return out, a.screens, a.summaries
+
+
 def mcp_servers(cols, rows):
     """MCP servers of all 6 tools: grouped by tool, each opens, and each leads only to pages that exist."""
     tag, out = f'MCP servers {cols}x{rows}', {}
@@ -3021,7 +3106,7 @@ def codex_only_on_r(check):
 
 OTHER_SIZES = [(40, 12), (60, 16), (100, 30), (109, 30), (110, 30), (200, 60)]
 SIZE_OPTIONS = {f'{c}x{r}': (c, r) for c, r in (*SIZES, (110, 30))}
-SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'restore')
+SMOKE_KEYS = ('startup', 'real_scenario', 'redaction_smoke', 'config_roots', 'restore')
 SCENARIO_DOCS = {
     'tool_overview_edges': '80x24, 110x30 and 160x45 (--size picks one): a tool that is not here but shares skills, and settings files with keys and values nobody expects',
     'tool_overview': '80x24, 110x30 and 160x45 (--size picks one): key settings, Set up and Not set up yet of all 5 tools, in every theme and without colour, with 0 leaks',
@@ -3051,6 +3136,7 @@ SCENARIO_DOCS = {
     'restore': '--size (default 80x24): terminal restored after q, Ctrl+C, crash, SIGTERM, SIGHUP and bare q',
     'colorless': '80x24 and 160x45 (--size picks one): colour, --no-color and NO_COLOR output',
     'redaction_smoke': '80x24 and 160x45 (--size picks one): fast mock-HOME redaction and navigation (used by --smoke)',
+    'config_roots': '80x24 and 160x45 (--size picks one): custom CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR paths, credential exclusion and navigation (used by --smoke)',
     'invariants': 'no PTY: credentials loaded, no grep, Codex never started, sandbox denies HOME writes',
     'copy_checks': 'no PTY: copy, source and personal-path hygiene checks',
     'non_tty': 'no PTY: non-TTY guard and tui --help checks',
@@ -3188,6 +3274,9 @@ def build_catalog(sizes=SIZES, other_sizes=OTHER_SIZES, single_size=None):
         group('redaction_smoke', 'redaction smoke', [
             task('redaction_smoke', redaction_smoke, c, r, size=(c, r)) for c, r in sizes
         ], baseline=False),
+        group('config_roots', 'config root overrides', [
+            task('config_roots', config_roots, c, r, size=(c, r)) for c, r in sizes
+        ], baseline=False),
         group('invariants', 'invariants', [
             task('invariants', invariants_check)
         ], header=False),
@@ -3279,6 +3368,7 @@ TASK_WEIGHTS = {
     'restore': 0.45,
     'colorless': {(80, 24): 1.9, (160, 45): 2.2},
     'redaction_smoke': 1.5,
+    'config_roots': 1.5,
     'invariants': 0.05,
     'copy_checks': 0.7,
     'screen_checks': 0.6,

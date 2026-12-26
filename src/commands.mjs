@@ -4,7 +4,8 @@
 import path from 'node:path'
 import os from 'node:os'
 import { redactInline } from './redact.mjs'
-import { AGENTS, APP_STATES, LINK_DIR_AGENT, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
+import { AGENTS, APP_STATES, linkDirAgent, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
+import { claudeConfigDir } from './config-roots.mjs'
 import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
 import { PARTS } from './mcp.mjs'
@@ -40,7 +41,7 @@ const loadedGlyph = (row, id) => {
   if (loaded) return row.mode === 'user' ? red('●') : green('●')
   return row.mode === 'user' ? dim('·') : yellow('○')
 }
-const linkAgents = row => row.links.map(l => LINK_DIR_AGENT[path.dirname(l)] || '??').join(',') || dim('-')
+const linkAgents = row => row.links.map(l => linkDirAgent(path.dirname(l))).join(',') || dim('-')
 const leaks = row => row.mode === 'user' && Object.values(row.loaded).includes(true)
 
 const skills = {
@@ -496,7 +497,7 @@ const plugins = {
       const mine = rows.filter(r => r.agent === agent), off = mine.filter(r => r.enabled === false).length, unsaid = mine.filter(r => r.enabled == null).length
       stat(agent, n, `${bar(n / totals.total)} ${dim(`${n - off - unsaid} enabled${off ? ` · ${off} disabled` : ''}${unsaid ? ` · ${unsaid} not stated` : ''}`)}`)
     }
-    heading('STATE', `store ${human(totals.storeSize)} in ~/.claude/plugins`)
+    heading('STATE', `store ${human(totals.storeSize)} in ${tilde(path.join(claudeConfigDir(), 'plugins'))}`)
     stat('enabled', totals.enabled, totals.total ? bar(totals.enabled / totals.total) : '')
     stat('disabled', totals.disabled ? yellow(totals.disabled) : dim(0), totals.total ? bar(totals.disabled / totals.total) : '')
     const stale = rows.filter(r => r.enabled === false && r.onDisk)
