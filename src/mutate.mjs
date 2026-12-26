@@ -349,10 +349,16 @@ const skillReview = 'Skill directories differ or could not be verified — inspe
 function sameSkillTree(left, right) {
   const seen = new Set()
   const directoryId = st => `${st.dev}:${st.ino}`
-  function cyclicLink(link) {
-    // stat detects link chains that loop. Never descend into a linked directory.
-    const st = fs.statSync(link, { throwIfNoEntry: false })
-    return st?.isDirectory() && seen.has(directoryId(st))
+  function sameLink(a, b) {
+    const target = fs.readlinkSync(a)
+    if (target.includes('\uFFFD') || target !== fs.readlinkSync(b)) return false
+    // Resolve through intermediate links too. Broken links and loops fail closed.
+    const x = fs.realpathSync.native(a), y = fs.realpathSync.native(b)
+    if (seen.has(directoryId(fs.statSync(x))) || seen.has(directoryId(fs.statSync(y)))) return false
+    if (path.isAbsolute(target)) return x === y
+    const rel = path.relative(fs.realpathSync.native(left), x)
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) &&
+      rel === path.relative(fs.realpathSync.native(right), y)
   }
   function compare(a, b, root = false) {
     const x = fs.lstatSync(a), y = fs.lstatSync(b)
@@ -371,12 +377,9 @@ function sameSkillTree(left, right) {
       return same
     }
     if (root) return false
-    // Links are leaves. Compare their stored targets without traversing them.
-    if (x.isSymbolicLink() && y.isSymbolicLink()) {
-      const target = fs.readlinkSync(a)
-      return !target.includes('\uFFFD') && target === fs.readlinkSync(b) && !cyclicLink(a) && !cyclicLink(b)
-    }
-    return x.isFile() && y.isFile() && x.size === y.size && fs.readFileSync(a).equals(fs.readFileSync(b))
+    if (x.isSymbolicLink() && y.isSymbolicLink()) return sameLink(a, b)
+    return x.isFile() && y.isFile() && (x.mode & 0o111) === (y.mode & 0o111) &&
+      x.size === y.size && fs.readFileSync(a).equals(fs.readFileSync(b))
   }
   try { return compare(left, right, true) } catch { return false }
 }
