@@ -6,7 +6,7 @@ import os from 'node:os'
 import { redactInline } from './redact.mjs'
 import { AGENTS, APP_STATES, linkDirAgent, tilde, collectSkills, collectSkill, collectHooks, collectApps, collectUnused, collectAll } from './collect.mjs'
 import { claudeConfigDir } from './config-roots.mjs'
-import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff } from './collect-extra.mjs'
+import { collectStatus, collectHere, collectWorktrees, collectPlugins, collectMcp, collectBloat, collectAudit, collectDiff, InvalidSnapshotDirectoryError } from './collect-extra.mjs'
 import { CLEAN_KINDS, FIX_KINDS, planClean, planFix, executePlan, publicAction, listBackups, createExportBackup, restoreBackup } from './mutate.mjs'
 import { PARTS } from './mcp.mjs'
 import { runTui } from './tui.mjs'
@@ -697,7 +697,13 @@ const diff = {
   summary: 'what changed since the saved snapshot',
   flags: { save: 'save the current state as the new baseline snapshot' },
   collect: opts => {
-    const data = collectDiff({ save: !!opts.save })
+    let data
+    try {
+      data = collectDiff({ save: !!opts.save })
+    } catch (error) {
+      if (error instanceof InvalidSnapshotDirectoryError) fail(error.message)
+      throw error
+    }
     return { ...data, rows: data.rows.map(r => r.kind === 'mcp' ? { ...r, before: safeTarget(r.before), after: safeTarget(r.after) } : r) }
   },
   columns: diffColumns,
