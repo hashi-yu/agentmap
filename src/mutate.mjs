@@ -344,6 +344,53 @@ function makeSymlinkTarget(linkPath, realTarget, style) {
   return style === 'relative' ? path.relative(path.dirname(linkPath), realTarget) : realTarget
 }
 
+const skillReview = 'Skill directories differ or could not be verified — inspect manually'
+
+function sameSkillTree(left, right) {
+  const seen = new Set()
+  const directoryId = st => `${st.dev}:${st.ino}`
+  function sameLink(a, b) {
+    const target = fs.readlinkSync(a)
+    if (target.includes('\uFFFD') || target !== fs.readlinkSync(b)) return false
+    // Resolve through intermediate links too. Broken links and loops fail closed.
+    const x = fs.realpathSync.native(a), y = fs.realpathSync.native(b)
+    if (seen.has(directoryId(fs.statSync(x))) || seen.has(directoryId(fs.statSync(y)))) return false
+    if (path.isAbsolute(target)) return x === y
+    const rel = path.relative(fs.realpathSync.native(left), x)
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) &&
+      rel === path.relative(fs.realpathSync.native(right), y)
+  }
+  function compare(a, b, root = false) {
+    const x = fs.lstatSync(a), y = fs.lstatSync(b)
+    if (x.isDirectory() && y.isDirectory()) {
+      // Also reject two skill roots that alias the same directory through a parent link.
+      for (const st of [x, y]) {
+        const id = directoryId(st)
+        if (seen.has(id)) return false
+        seen.add(id)
+      }
+      const names = fs.readdirSync(a).sort(), other = fs.readdirSync(b).sort()
+      const same = names.length === other.length && names.every((name, i) =>
+        name === other[i] && !name.includes('\uFFFD') && compare(path.join(a, name), path.join(b, name)))
+      seen.delete(directoryId(x))
+      seen.delete(directoryId(y))
+      return same
+    }
+    if (root) return false
+    if (x.isSymbolicLink() && y.isSymbolicLink()) return sameLink(a, b)
+    return x.isFile() && y.isFile() && (x.mode & 0o111) === (y.mode & 0o111) &&
+      x.size === y.size && fs.readFileSync(a).equals(fs.readFileSync(b))
+  }
+  try { return compare(left, right, true) } catch { return false }
+}
+
+function blockChangedSkill({ a, r }) {
+  const op = a._op
+  if (op?.type !== 'replace-dir-with-symlink' || sameSkillTree(op.path, op.target)) return false
+  Object.assign(r, { status: 'skipped-blocked', blocked: skillReview, detail: skillReview, reversible: false })
+  return true
+}
+
 export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = null, backupRoot = path.join(homeDir, '.mamemop-backups') } = {}) {
   void backupRoot
   const wanted = normalizeKinds(kinds, FIX_KINDS, 'fix')
@@ -397,9 +444,9 @@ export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = n
         const st = lstatOrNull(copyPath)
         if (!st || st.isSymbolicLink() || !st.isDirectory()) continue
         const skillFile = path.join(copyPath, 'SKILL.md')
-        if (!fs.existsSync(skillFile)) continue
+        if (!existsLstat(skillFile)) continue
         if (!byName.has(name)) byName.set(name, [])
-        byName.get(name).push({ dirRel, path: copyPath, sha1: sha1File(skillFile) })
+        byName.get(name).push(copyPath)
       }
     }
     const duplicateNames = [...byName.keys()].sort().filter(name => byName.get(name).length > 1)
@@ -407,19 +454,19 @@ export function planFix({ homeDir = os.homedir(), cwd = process.cwd(), kinds = n
       const copies = byName.get(name)
       const canonical = copies[0]
       for (const copy of copies.slice(1)) {
-        const same = copy.sha1 === canonical.sha1
+        const same = sameSkillTree(copy, canonical)
         add('duplicate-skill', {
-          target: tilde(copy.path, homeDir),
+          target: tilde(copy, homeDir),
           summary: same
-            ? `replace duplicate skill ${name} with symlink to ${tilde(canonical.path, homeDir)}`
+            ? `replace duplicate skill ${name} with symlink to ${tilde(canonical, homeDir)}`
             : `resolve differing duplicate skill ${name}`,
           detail: same
-            ? `identical SKILL.md; link to ${tilde(canonical.path, homeDir)}`
-            : `${tilde(copy.path, homeDir)} differs from ${tilde(canonical.path, homeDir)}`,
-          sizeBytes: bytesOfTree(copy.path),
+            ? `identical skill directories; link to ${tilde(canonical, homeDir)}`
+            : skillReview,
+          sizeBytes: same ? bytesOfTree(copy) : null,
           reversible: same,
-          blocked: same ? null : 'SKILL.md differs — inspect manually',
-          _op: same ? { type: 'replace-dir-with-symlink', path: copy.path, target: canonical.path } : null,
+          blocked: same ? null : skillReview,
+          _op: same ? { type: 'replace-dir-with-symlink', path: copy, target: canonical } : null,
         })
       }
     }
@@ -667,7 +714,7 @@ export function executePlan(actions, { apply = false, homeDir = os.homedir(), ba
       e.r.error = 'missing operation'
     }
   }
-  const applicable = entries.filter(e => !e.a.blocked && e.a._op)
+  const applicable = entries.filter(e => !e.a.blocked && e.a._op && !blockChangedSkill(e))
   if (!applicable.length) {
     return { applied: true, backupDir: null, results }
   }
@@ -791,12 +838,8 @@ export function executePlan(actions, { apply = false, homeDir = os.homedir(), ba
         fs.mkdirSync(path.dirname(op.path), { recursive: true, mode: 0o700 })
         fs.symlinkSync(op.target, op.path)
       } else if (op.type === 'replace-dir-with-symlink') {
-        const st = lstatOrNull(op.path)
-        if (st) {
-          if (st.isDirectory()) fs.rmSync(op.path, { recursive: true, force: true })
-          else fs.unlinkSync(op.path)
-        }
-        fs.mkdirSync(path.dirname(op.path), { recursive: true, mode: 0o700 })
+        if (blockChangedSkill(e)) continue
+        fs.rmSync(op.path, { recursive: true })
         fs.symlinkSync(op.target, op.path)
       }
       e.r.status = 'applied'
