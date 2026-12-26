@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest } from './collect.mjs'
+import { tilde, AGENTS, collectSkills, collectHooks, collectApps, SECRET_KEY, repoRoots, findProject, projectTest, skillFrontmatter } from './collect.mjs'
 import { isBlockedCredentialFile } from './redact.mjs'
 import { readMcp, parseTomlSections, tomlBool, tomlKeyNames, mcpSection } from './mcp.mjs'
 
@@ -62,10 +62,8 @@ const SKILL_DIRS = ['.agents/skills', '.claude/skills', '.codex/skills', '.pi/ag
 
 // ---- frontmatter ----
 function parseFrontmatter(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)
-  if (!m) return { fields: {}, block: '' }
+  const { block, lines } = skillFrontmatter(text)
   const fields = {}
-  const lines = m[1].split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
     const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[i])
     if (!kv) continue
@@ -82,7 +80,7 @@ function parseFrontmatter(text) {
     }
     fields[kv[1]] = value
   }
-  return { fields, block: m[0] }
+  return { fields, block }
 }
 
 // Measured size of a skill's per-turn catalog entry: name plus description.
